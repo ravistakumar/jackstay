@@ -1,0 +1,112 @@
+package crashtest
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/jackstay-run/jackstay/cli"
+	"github.com/jackstay-run/jackstay/daemon"
+	"github.com/jackstay-run/jackstay/internal/shim"
+
+	// Every package that declares a failpoint, so that failpoint.Names
+	// lists them all. Most are imported anyway; the list is the contract.
+	_ "github.com/jackstay-run/jackstay/engine/effects"
+	_ "github.com/jackstay-run/jackstay/internal/journal"
+	_ "github.com/jackstay-run/jackstay/internal/mailbox"
+)
+
+// envMain makes the test binary act as the jackstay binary when the test, a
+// daemon or a shim re-executes it.
+const envMain = "JACKSTAY_CRASHTEST_MAIN"
+
+// envShimOnce names a file. A shim keeps the JACKSTAY_FAILPOINT it inherited
+// only if it is the first to create that file; every other shim drops it.
+//
+// Shims inherit the environment of the daemon that started them, and a
+// failpoint in a shim (attempt.spawn.after_fork) would otherwise kill every
+// shim that daemon starts, including the one that re-runs the attempt the
+// first kill lost. Shims never start a daemon in this suite (the `stopped`
+// marker is always present), so no daemon inherits a shim's failpoint.
+const envShimOnce = "JACKSTAY_CRASHTEST_SHIM_ONCE"
+
+const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(envMain) == "1" && len(os.Args) >= 2 {
+		os.Exit(mainAs(os.Args[1:]))
+	}
+	gitHome, err := os.MkdirTemp("", "jackstay-crashtest-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cfg := filepath.Join(gitHome, "gitconfig")
+	if err := os.WriteFile(cfg, []byte(testGitConfig), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for k, v := range map[string]string{
+		"HOME": gitHome, "XDG_CONFIG_HOME": filepath.Join(gitHome, "xdg"),
+		"GIT_CONFIG_GLOBAL": cfg, "GIT_CONFIG_NOSYSTEM": "1",
+		envMain: "1",
+	} {
+		os.Setenv(k, v)
+	}
+	for _, k := range []string{
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+		"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+		"JACKSTAY_FAILPOINT", "JACKSTAY_FAILPOINT_LOG", "JACKSTAY_HOME", "JACKSTAY_AGENT",
+		envShimOnce,
+	} {
+		os.Unsetenv(k)
+	}
+	code := m.Run()
+	os.RemoveAll(gitHome)
+	os.Exit(code)
+}
+
+// mainAs is the jackstay binary's main, as cmd/jackstay dispatches it.
+func mainAs(args []string) int {
+	switch args[0] {
+	case "shim":
+		if len(args) != 2 {
+			return 2
+		}
+		shimFailpoint()
+		return shim.Run(args[1])
+	case "daemon":
+		if len(args) != 1 {
+			return 2
+		}
+		return daemon.Main("crashtest", os.Stderr)
+	}
+	if cli.Has(args[0]) {
+		env, err := cli.FromOS(os.Stdin, os.Stdout, os.Stderr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "jackstay: %v\n", err)
+			return cli.ExitError
+		}
+		return cli.Main(args, env)
+	}
+	fmt.Fprintf(os.Stderr, "crashtest: unknown command %q\n", args[0])
+	return 2
+}
+
+// shimFailpoint drops JACKSTAY_FAILPOINT unless this shim is the one envShimOnce
+// lets keep it. The failpoint package reads the environment on the first
+// hit, which comes later.
+func shimFailpoint() {
+	if os.Getenv("JACKSTAY_FAILPOINT") == "" {
+		return
+	}
+	if once := os.Getenv(envShimOnce); once != "" {
+		if f, err := os.OpenFile(once, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			f.Close()
+			return
+		}
+	}
+	os.Unsetenv("JACKSTAY_FAILPOINT")
+}

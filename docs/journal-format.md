@@ -73,7 +73,12 @@ Each `<json>` is a record. Its members, in the order jackstay writes them:
 | `data` | object | The type's payload (section 6). Always an object; `{}` when there is nothing to say. |
 
 A reader SHOULD accept members it does not know, so that a newer writer
-of the same version can add one. Of the members above, `run`, `cause`,
+of the same version can add one. A writer MUST emit each member once, in
+the exact case shown, as valid UTF-8. A verifier SHOULD treat a record with
+a duplicate or case-variant envelope member as corrupt; jackstay M1 does
+not yet (it decodes with Go's `encoding/json`, which matches member names
+case-insensitively and lets the last duplicate win), which matters only
+for crafted records, since the hash still covers every byte. Of the members above, `run`, `cause`,
 `stage`, `visit`, `attempt`, `effect` and the actor's `principal`, `auth`
 and `via` are omitted when empty or zero; the others are always present.
 
@@ -91,8 +96,8 @@ turn. A frame is good when:
 
 The *head* of a journal is the hash and seq of its last good record.
 
-**Torn tail.** A final chunk of bytes with no line feed after it, no
-longer than one frame, is what a write interrupted by a crash leaves. It
+**Torn tail.** A final chunk of bytes with no line feed after it,
+shorter than a maximal frame (at most 1,048,641 bytes), is what a write interrupted by a crash leaves. It
 is not damage:
 
 - A reader that is not the writer MUST treat it as a write in progress
@@ -105,10 +110,10 @@ is not damage:
   damage.
 
 **Damage.** Anything else is damage: a line that ends in a line feed but
-is not a good frame (whatever follows it), or an unterminated tail longer
-than one frame. A verifier MUST report the
-journal as corrupt, naming the seq the bad frame should have had and its
-byte offset. The writer MUST NOT modify a damaged journal: a damaged run
+is not a good frame (whatever follows it), or an unterminated tail of
+1,048,642 bytes or more. A verifier MUST report the journal as corrupt,
+naming the seq the bad frame should have had, and SHOULD give its byte
+offset (jackstay M1's `verify` names the seq only). The writer MUST NOT modify a damaged journal: a damaged run
 journal is quarantined (left as it is and not opened), and a damaged
 ledger stops the daemon from starting.
 
@@ -125,6 +130,29 @@ ledger stops the daemon from starting.
 - A daemon start appends `daemon.started` with an epoch one higher than
   any the ledger holds, and stamps that epoch on every record it writes in
   any journal.
+
+**Ledger rules.** Besides the chain (section 4), a ledger MUST keep these
+rules. jackstay checks the first four when a daemon opens the data
+directory and when `verify` runs (check 1); a ledger that breaks one is
+corrupt, and the error names the record's seq. (`status` and the other
+readers take the ledger as it comes and ignore a record they cannot use.)
+
+1. Each record's data decodes into its type's members with the JSON
+   types they have: for `daemon.started`, `epoch` is an unsigned integer;
+   for `run.created`, `run` is a string and `genesis` any JSON value; for
+   `run.anchored`, `seq` is an unsigned integer and `run` and `hash` are
+   strings; for `run.sealed`, `last_seq` is an unsigned integer, `size` an
+   integer, and `run`, `head` and `file_sha256` strings. Other ledger
+   types' data is not decoded on reading.
+2. A `run.created` has a non-empty `run` and a non-empty `genesis`.
+3. No two `run.created` records name the same run.
+4. A `run.anchored` or `run.sealed` names a run that an earlier
+   `run.created` created. If a run has more than one `run.sealed`, the
+   last one counts.
+5. The data of the run's genesis record (its seq 1) is byte-identical to
+   the ledger `run.created`'s `genesis`. The writer guarantees this by
+   writing the one from the other; jackstay M1's verify does not check
+   it.
 
 ## 6. Record types
 
@@ -190,7 +218,9 @@ and a gate stage's gate `approve.1`.
 | `budget.exceeded` | `{scope, dim, limit, used}` |
 | `budget.extended` | `{limit, gate}` |
 
-Empty members are omitted. The run journal's terminal records are
+Members marked `omitempty` in `engine/event.go` are omitted when empty
+or zero; the others are always present, even when empty. The run
+journal's terminal records are
 `run.completed` and `run.cancelled`; a run rests after `run.failed`
 without being sealed, and `run.retried` resumes it.
 
@@ -308,14 +338,16 @@ reads and never writes, and needs no daemon. It prints:
   (or `commits not checked`), or `<run> FAIL <problem>`, where the problem
   names the file and the record's seq.
 
-It exits 1 if any line says FAIL, 2 for a usage error, and 0 otherwise.
+It exits 1 if any line says FAIL, or if the named run is not in the
+ledger (an error on stderr, with no FAIL line); 2 for a usage error; and
+0 otherwise.
 Notes do not change the exit status. For each run it stops at the first
 failure. The checks, in order:
 
 1. **Frames and chain.** The ledger and the run journal are read as in
-   section 4. Damage anywhere is a FAIL naming the seq. The ledger's
-   `run.created`, `run.anchored` and `run.sealed` records must have the
-   data their type requires. An unterminated tail of the run journal is a
+   section 4. Damage anywhere is a FAIL naming the seq. The ledger must
+   keep the ledger rules 1 to 4 of section 5. An unterminated tail of the
+   run journal is a
    note (a write in progress).
 2. **Ledger agreement.** The run's genesis `prev` is the hash of the
    ledger's `run.created` (checked through the root). Every ledger
@@ -339,9 +371,11 @@ failure. The checks, in order:
    `artifact.recorded` `blob`; and inside each intact manifest (up to
    1 MiB), `artifacts.*`, `diff.patch` and `results.*.stdout`. Anything
    else in a record, even if it looks like a reference, is not checked. A
-   listed field that holds something other than a reference is a FAIL. A
-   missing blob is a note and the run still verifies; a blob whose bytes
-   do not match is a FAIL.
+   listed field that is absent or JSON `null` is skipped; one that holds
+   anything else that is not a reference is a FAIL. A missing blob is a
+   note and the run still verifies; a blob whose bytes do not match is a
+   FAIL, and so is a manifest blob that is present and intact but is not
+   JSON.
 5. **Gate subjects.** For each `gate.opened` with a manifest, `digest`
    equals `manifest.sha256` (and check 4 has checked the manifest's
    bytes). For each `gate.decided`, `seen` equals that gate's

@@ -304,16 +304,17 @@ func TestEnvironment(t *testing.T) {
 	t.Setenv("JACKSTAY_SHIM_TEST_LEAK", "leaked")
 	envFile := filepath.Join(t.TempDir(), "env.json")
 	if err := WriteJSONAtomic(filepath.Dir(envFile), filepath.Base(envFile), map[string]string{
-		"PATH": "/usr/bin:/bin",
-		"FOO":  "from-file",
-		"OVER": "file",
+		"PATH":           "/usr/bin:/bin",
+		"FOO":            "from-file",
+		"OVER":           "file",
+		"JACKSTAY_AGENT": "0",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	dir := newAttempt(t, Launch{
 		Argv:    []string{"env"},
 		EnvFile: envFile,
-		EnvSet:  map[string]string{"OVER": "set", "JACKSTAY_AGENT": "1"},
+		EnvSet:  map[string]string{"OVER": "set", "JACKSTAY_AGENT": "no", "JACKSTAY_ATTEMPT_DIR": "/elsewhere"},
 	})
 	waitRun(t, runShim(t, dir), 5*time.Second)
 	env := parseEnv(readFile(t, filepath.Join(dir, StdoutFile)))
@@ -347,7 +348,12 @@ func TestEnvironmentWithoutEnvFile(t *testing.T) {
 	if env["JACKSTAY_ATTEMPT_DIR"] != dir {
 		t.Errorf("child JACKSTAY_ATTEMPT_DIR = %q", env["JACKSTAY_ATTEMPT_DIR"])
 	}
-	for _, k := range []string{"JACKSTAY_SHIM_TEST_LEAK", "HOME", "JACKSTAY_AGENT"} {
+	// Every child is an agent as far as the CLI is concerned: it may not
+	// record a gate decision.
+	if env["JACKSTAY_AGENT"] != "1" {
+		t.Errorf("child JACKSTAY_AGENT = %q, want 1", env["JACKSTAY_AGENT"])
+	}
+	for _, k := range []string{"JACKSTAY_SHIM_TEST_LEAK", "HOME"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("child has %s", k)
 		}

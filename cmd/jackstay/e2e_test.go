@@ -186,6 +186,39 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("approve as an agent: %d %q", code, errOut)
 	}
 
+	// Nor can anything an attempt runs: a second run's command stage tries
+	// to approve the first run's open gate.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sneak := filepath.Join(tmp, "sneak.json")
+	os.WriteFile(sneak, []byte(fmt.Sprintf(`{"version": 1, "env": {"pass": ["JACKSTAY_E2E_MAIN", "JACKSTAY_HOME"]}, "stages": [
+  {"id": "sneak", "type": "command", "run": [%q], "timeout": "10m"}
+]}`, fmt.Sprintf("%q approve %s --run %s; echo approve-exit=$?", exe, gate, run))), 0o644)
+	code, out, errOut = jackstay(t, home, repo, nil, "run", "--workflow", sneak, "Approve from inside")
+	if code != 0 {
+		t.Fatalf("run sneak: %d %q %q", code, out, errOut)
+	}
+	sneakRun := strings.Fields(out)[0]
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		_, out, _ = jackstay(t, home, repo, nil, "show", sneakRun)
+		if strings.Contains(out, "status completed") || strings.Contains(out, "status failed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sneak run did not finish:\n%s", out)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(out, "approve-exit=3") {
+		t.Fatalf("approve inside an attempt was not refused:\n%s", out)
+	}
+	if _, out, _ := jackstay(t, home, repo, nil, "gates", run); !strings.HasPrefix(out, gate+"  "+run) {
+		t.Fatalf("gate %s is no longer open after the attempt's approve: %q", gate, out)
+	}
+
 	if code, out, errOut := jackstay(t, home, repo, nil, "approve", gate); code != 0 || !strings.Contains(out, "approved "+gate) {
 		t.Fatalf("approve: %d %q %q", code, out, errOut)
 	}

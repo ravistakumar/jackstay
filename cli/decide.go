@@ -4,11 +4,12 @@ import (
 	"strings"
 
 	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/shim"
 )
 
 // AgentVar is the variable the harness sets in an agent's environment.
 // With it set to 1, approve and reject refuse.
-const AgentVar = "JACKSTAY_AGENT"
+const AgentVar = shim.AgentVar
 
 // inAgentSession reports whether the CLI runs inside an agent session.
 func (c *cmd) inAgentSession() bool { return c.env.Getenv(AgentVar) == "1" }

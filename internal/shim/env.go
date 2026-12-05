@@ -9,9 +9,14 @@ import (
 	"strings"
 )
 
+// AgentVar is set to 1 in every child's environment.
+const AgentVar = "JACKSTAY_AGENT"
+
 // childEnv builds the child's environment: the base from l.EnvFile (or PATH
 // alone, from the shim's environment, when there is none), then l.EnvSet,
-// then JACKSTAY_ATTEMPT_DIR. Nothing else of the shim's environment reaches
+// then JACKSTAY_ATTEMPT_DIR and JACKSTAY_AGENT=1, which neither can
+// override: JACKSTAY_AGENT=1 is how the CLI knows to refuse a gate decision
+// from anything an attempt runs. Nothing else of the shim's environment reaches
 // the child. The result is sorted by name.
 func childEnv(l Launch, attemptDir string) ([]string, error) {
 	env := map[string]string{}
@@ -29,6 +34,7 @@ func childEnv(l Launch, attemptDir string) ([]string, error) {
 		env[k] = v
 	}
 	env["JACKSTAY_ATTEMPT_DIR"] = attemptDir
+	env[AgentVar] = "1"
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {

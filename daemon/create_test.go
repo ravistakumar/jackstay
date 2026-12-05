@@ -57,10 +57,10 @@ func TestPrepareCreate(t *testing.T) {
 		t.Fatalf("workflow blob %q", got)
 	}
 	// The env blob holds only the non-secret vars, and the digest names it.
-	if rc.EnvDigest != "sha256:"+sha(t, blobs, rc.EnvDigest) {
+	if rc.EnvDigest != sha(t, blobs, rc.EnvDigest) {
 		t.Fatalf("env digest %q", rc.EnvDigest)
 	}
-	envBlob := readBlob(t, blobs, strings.TrimPrefix(rc.EnvDigest, "sha256:"))
+	envBlob := readBlob(t, blobs, rc.EnvDigest)
 	if envBlob != `{"A":"1","PATH":"/bin"}` {
 		t.Fatalf("env blob %q", envBlob)
 	}
@@ -87,14 +87,13 @@ func TestPrepareCreate(t *testing.T) {
 	}
 }
 
-// sha checks that digest names a stored blob and returns its hex.
+// sha checks that digest, bare hex, names a stored blob and returns it.
 func sha(t *testing.T, blobs *blob.Store, digest string) string {
 	t.Helper()
-	h := strings.TrimPrefix(digest, "sha256:")
-	if _, err := os.Stat(blobs.Path(h)); err != nil {
+	if _, err := os.Stat(blobs.Path(digest)); err != nil {
 		t.Fatalf("blob %s: %v", digest, err)
 	}
-	return h
+	return digest
 }
 
 func readBlob(t *testing.T, blobs *blob.Store, h string) string {

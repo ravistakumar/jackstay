@@ -183,11 +183,11 @@ func TestLoadInvalidNamesTheFile(t *testing.T) {
 
 func TestDigest(t *testing.T) {
 	// SHA-256("abc"), the FIPS 180 test vector.
-	const abc = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	const abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got := Digest([]byte("abc")); got != abc {
 		t.Errorf("Digest(abc) = %q, want %q", got, abc)
 	}
-	const empty = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	if got := Digest(nil); got != empty {
 		t.Errorf("Digest(nil) = %q, want %q", got, empty)
 	}
@@ -215,7 +215,7 @@ func TestDigestIsOfTheBytesAsRead(t *testing.T) {
 	if Digest(compact) == Digest(spaced) {
 		t.Errorf("digests of different bytes are equal")
 	}
-	if !strings.HasPrefix(Digest(compact), "sha256:") || len(Digest(compact)) != len("sha256:")+64 {
-		t.Errorf("Digest = %q, want sha256: and 64 hex digits", Digest(compact))
+	if d := Digest(compact); len(d) != 64 || strings.Trim(d, "0123456789abcdef") != "" {
+		t.Errorf("Digest = %q, want 64 lowercase hex digits", d)
 	}
 }

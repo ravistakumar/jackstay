@@ -152,7 +152,7 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		Branch:         "jackstay/" + gitws.Slug(a.Intent) + "-" + strings.ToLower(ulid[len(ulid)-4:]),
 		Worktree:       filepath.Join(home, "worktrees", run),
 		Intent:         a.Intent,
-		EnvDigest:      "sha256:" + envRef.SHA256,
+		EnvDigest:      envRef.SHA256,
 	}
 	out, err := json.Marshal(rc)
 	if err != nil {

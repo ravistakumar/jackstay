@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -121,7 +120,7 @@ func createCommand(t *testing.T, src string) engine.Command {
 	args, err := json.Marshal(engine.RunCreated{
 		Workflow:       wf,
 		WorkflowDigest: workflow.Digest([]byte(src)),
-		WorkflowBlob:   blob.Ref{SHA256: strings.TrimPrefix(workflow.Digest([]byte(src)), "sha256:"), Size: int64(len(src))},
+		WorkflowBlob:   blob.Ref{SHA256: workflow.Digest([]byte(src)), Size: int64(len(src))},
 		Repo:           "/repo",
 		BaseCommit:     "base0000",
 		Branch:         "jackstay/test",

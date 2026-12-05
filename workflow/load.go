@@ -82,10 +82,10 @@ func Load(repoRoot string) (wf *Workflow, raw []byte, path string, err error) {
 	return wf, raw, path, nil
 }
 
-// Digest names the exact bytes of a workflow file as "sha256:" and the SHA-256
-// of raw in lowercase hexadecimal. It is taken of the file as read, not of
+// Digest names the exact bytes of a workflow file: the SHA-256 of raw in bare
+// lowercase hexadecimal, as every digest jackstay writes is. It is taken of the file as read, not of
 // the parsed workflow, so reformatting a file changes it.
 func Digest(raw []byte) string {
 	sum := sha256.Sum256(raw)
-	return "sha256:" + hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
 }

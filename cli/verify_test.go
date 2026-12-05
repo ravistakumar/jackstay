@@ -152,6 +152,12 @@ func (x someEffects) Do(ctx context.Context, run string, s engine.RunState, id s
 // newEngineRun creates a run of wfBuildGate and waits for its gate.
 func newEngineRun(t *testing.T, commit commitFunc) *engineRun {
 	t.Helper()
+	return newEngineRunEnv(t, commit, "")
+}
+
+// newEngineRunEnv is newEngineRun with the run.created env_digest given.
+func newEngineRunEnv(t *testing.T, commit commitFunc, envDigest string) *engineRun {
+	t.Helper()
 	x := &engineRun{home: newHome(t), repo: initRepo(t, wfBuildGate)}
 	x.open(t, commit)
 	blobs := blob.New(x.home)
@@ -169,7 +175,7 @@ func newEngineRun(t *testing.T, commit commitFunc) *engineRun {
 	args, _ := json.Marshal(engine.RunCreated{
 		Workflow: wf, WorkflowDigest: workflow.Digest(src), WorkflowBlob: ref,
 		Repo: x.repo, BaseCommit: gitT(t, x.repo, "rev-parse", "HEAD"), Branch: "jackstay/test-" + x.run[len(x.run)-4:],
-		Worktree: filepath.Join(x.home, "worktrees", x.run), Intent: "engine run",
+		Worktree: filepath.Join(x.home, "worktrees", x.run), Intent: "engine run", EnvDigest: envDigest,
 	})
 	reply, err := x.eng.Submit(context.Background(), engine.Command{ID: cmdID, Type: engine.CmdRunCreate, Args: args,
 		Actor: journal.Actor{Kind: "human", Principal: "uid:1"}})
@@ -239,6 +245,36 @@ func TestVerifyWrongSeen(t *testing.T) {
 	r := cliRun(t, env, "verify", x.run)
 	if r.code != 1 || !strings.Contains(r.out, fmt.Sprintf("seq %d", recs[0].Seq)) || !strings.Contains(r.out, "gate.decided") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// env_digest is bare lowercase hex, as every digest is: verify checks the
+// blob it names, and fails the "sha256:"-prefixed form.
+func TestVerifyEnvDigest(t *testing.T) {
+	ref, err := blob.New(t.TempDir()).PutBytes([]byte(`{"A":"1"}`), "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		digest string
+		ok     bool
+	}{
+		{ref.SHA256, true},
+		{"sha256:" + ref.SHA256, false},
+	} {
+		x := newEngineRunEnv(t, nil, tc.digest)
+		if _, err := blob.New(x.home).PutBytes([]byte(`{"A":"1"}`), "application/json"); err != nil {
+			t.Fatal(err)
+		}
+		x.close()
+		env, _, _ := testEnv(t, x.home, x.repo)
+		r := cliRun(t, env, "verify", x.run)
+		if tc.ok && (r.code != 0 || !strings.Contains(r.out, x.run+" ok")) {
+			t.Fatalf("%s: %+v", tc.digest, r)
+		}
+		if !tc.ok && (r.code != 1 || !strings.Contains(r.out, "env_digest") && !strings.Contains(r.out, "not a SHA-256 digest")) {
+			t.Fatalf("%s: %+v", tc.digest, r)
+		}
 	}
 }
 

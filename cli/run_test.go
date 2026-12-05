@@ -109,7 +109,7 @@ func TestRunDetach(t *testing.T) {
 	if s.Created.WorkflowDigest != workflow.Digest([]byte(wfBuildGate)) {
 		t.Fatalf("workflow digest %s", s.Created.WorkflowDigest)
 	}
-	b, err := os.ReadFile(filepath.Join(home, "blobs", "sha256", s.Created.EnvDigest[7:9], s.Created.EnvDigest[7:]))
+	b, err := os.ReadFile(filepath.Join(home, "blobs", "sha256", s.Created.EnvDigest[:2], s.Created.EnvDigest))
 	if err != nil {
 		t.Fatal(err)
 	}

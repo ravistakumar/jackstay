@@ -154,7 +154,7 @@ and a gate stage's gate `approve.1`.
 
 | Type | Data |
 |---|---|
-| `run.created` | `{workflow, workflow_digest, workflow_blob`*ref*`, repo, base_commit, branch, worktree, intent, env_digest}`. `workflow_digest` and `env_digest` are `sha256:<hex>` strings; `env_digest` names a blob. |
+| `run.created` | `{workflow, workflow_digest, workflow_blob`*ref*`, repo, base_commit, branch, worktree, intent, env_digest}`. `workflow_digest` and `env_digest` are bare lowercase hex SHA-256 strings; `workflow_digest` is the digest of the workflow file's bytes (so it equals `workflow_blob.sha256`), and `env_digest` names a blob. |
 | `run.recovered` | `{epoch, ledger_seq, ledger_hash}`: the run's first record in a new epoch, citing the ledger head |
 | `run.failed` | `{reason}` |
 | `run.retried` | `{stage}` |
@@ -210,8 +210,10 @@ cites a blob with a reference object:
 
 `sha256` is bare hex, with no `sha256:` prefix. `type` is optional and is
 not part of the blob's identity. Two `run.created` members,
-`workflow_digest` and `env_digest`, cite by a `sha256:<hex>` string with
-no size instead.
+`workflow_digest` and `env_digest`, are digests written as a bare hex
+string with no size; verify checks `env_digest` as a blob reference
+(check 4). Every digest in a record is bare lowercase hex: no member
+carries a `sha256:` prefix.
 
 A blob is written before any record that cites it. A blob MAY be deleted
 later, for example because it leaked a secret: the chain does not include

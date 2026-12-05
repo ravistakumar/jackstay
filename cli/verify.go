@@ -177,7 +177,7 @@ const (
 	// refManifest is a refBlob whose blob is a gate manifest; the
 	// references inside it are checked too (manifestFields).
 	refManifest
-	// refDigest is a "sha256:<hex>" string with no size.
+	// refDigest is a bare lowercase hex SHA-256 string with no size.
 	refDigest
 )
 
@@ -244,10 +244,10 @@ func (v *verifier) checkField(x any, f refField, cite string) string {
 	}
 	if f.kind == refDigest {
 		s, ok := x.(string)
-		if !ok || !strings.HasPrefix(s, "sha256:") {
-			return fmt.Sprintf("%s: %s is %v, not a sha256:<hex> digest", cite, f.path, x)
+		if !ok || !isHex64(s) {
+			return fmt.Sprintf("%s: %s is %v, not a SHA-256 digest", cite, f.path, x)
 		}
-		return v.checkDigest(strings.TrimPrefix(s, "sha256:"), cite)
+		return v.checkDigest(s, cite)
 	}
 	m, _ := x.(map[string]any)
 	ref, ok := asRef(m)

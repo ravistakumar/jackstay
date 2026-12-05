@@ -111,7 +111,7 @@ func (w *world) create() {
 	args, err := json.Marshal(engine.RunCreated{
 		Workflow:       wf,
 		WorkflowDigest: digest,
-		WorkflowBlob:   blob.Ref{SHA256: strings.TrimPrefix(digest, "sha256:"), Size: int64(len(wfWiring))},
+		WorkflowBlob:   blob.Ref{SHA256: digest, Size: int64(len(wfWiring))},
 		Repo:           w.repo,
 		BaseCommit:     w.base,
 		Branch:         w.branch,

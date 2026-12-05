@@ -5,8 +5,10 @@ import (
 	"io"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/jackstay-run/jackstay/internal/failpoint"
 	"github.com/jackstay-run/jackstay/internal/id"
 )
 
@@ -49,7 +51,22 @@ type Options struct {
 	Create bool
 }
 
-// Failpoints. They are nil outside tests, which use them to stop the process
+// Failpoints a crash test can stop Append at (see package failpoint), in the
+// order Append hits them.
+var (
+	// fpBeforeWrite: the batch is built, nothing is written.
+	fpBeforeWrite = failpoint.Declare("journal.append.before_write")
+	// fpTorn: where the write happens. Torn writes the first half of the
+	// batch's bytes and kills the process; ENOSPC fails the write as a full
+	// disk would.
+	fpTorn = failpoint.Declare("journal.append.torn")
+	// fpBeforeSync: the batch is written, not yet fsynced.
+	fpBeforeSync = failpoint.Declare("journal.append.before_sync")
+	// fpAfterSync: the batch is durable, Head has not moved.
+	fpAfterSync = failpoint.Declare("journal.append.after_sync")
+)
+
+// Test hooks. They are nil outside tests, which use them to stop the process
 // at a precise point of Append (a panic or exit in the hook is a crash there),
 // and to make the write fail or stop short.
 var (
@@ -225,9 +242,19 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 	if testHookBeforeWrite != nil {
 		testHookBeforeWrite()
 	}
-	n, err := writeFn(f.f, buf)
-	if err == nil && n != len(buf) {
-		err = io.ErrShortWrite
+	fpBeforeWrite.Hit()
+	var n int
+	switch fpTorn.Hit() {
+	case failpoint.Torn:
+		f.f.Write(buf[:len(buf)/2])
+		failpoint.Kill()
+	case failpoint.ENOSPC:
+		err = syscall.ENOSPC
+	default:
+		n, err = writeFn(f.f, buf)
+		if err == nil && n != len(buf) {
+			err = io.ErrShortWrite
+		}
 	}
 	if err != nil {
 		f.failed = fmt.Errorf("%w: writing %s: %w", ErrFailed, f.path, err)
@@ -236,6 +263,7 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 	if testHookAfterWrite != nil {
 		testHookAfterWrite()
 	}
+	fpBeforeSync.Hit()
 	if err := syncFile(f.f, f.noSync); err != nil {
 		// After a failed fsync the kernel may have dropped the pages it could
 		// not write, and a retry could report success for data that is gone.
@@ -245,6 +273,7 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 	if testHookAfterSync != nil {
 		testHookAfterSync()
 	}
+	fpAfterSync.Hit()
 
 	f.head = head
 	f.size += int64(len(buf))

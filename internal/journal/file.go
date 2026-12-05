@@ -49,6 +49,12 @@ type Options struct {
 	// Create makes the file, with mode 0600, if it does not exist. The
 	// directory must exist. Without Create a missing file is an error.
 	Create bool
+
+	// anchorSeq and anchorHash, when anchorSeq is not 0, are a head the
+	// ledger anchored: the file must hold that seq with that hash, or Open
+	// fails with ErrRollback before it modifies anything. OpenDir sets them.
+	anchorSeq  uint64
+	anchorHash string
 }
 
 // Failpoints a crash test can stop Append at (see package failpoint), in the

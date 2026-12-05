@@ -116,15 +116,26 @@ func applyOpenRule(f *os.File, path string, opt Options, sealed bool) (*opened, 
 	}
 	size := info.Size()
 
-	var firstRun string
+	var firstRun, anchored string
 	rep, err := Scan(io.NewSectionReader(f, 0, size), opt.Root, func(r Record) error {
 		if r.Seq == 1 {
 			firstRun = r.Run
+		}
+		if r.Seq == opt.anchorSeq {
+			anchored = r.Hash
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("journal: opening %s: %w", path, err)
+	}
+	if opt.anchorSeq != 0 {
+		switch {
+		case rep.Head.Seq < opt.anchorSeq:
+			return nil, fmt.Errorf("%w: %s ends at seq %d, but the ledger anchored seq %d", ErrRollback, path, rep.Head.Seq, opt.anchorSeq)
+		case anchored != opt.anchorHash:
+			return nil, fmt.Errorf("%w: %s has hash %s at seq %d, but the ledger anchored %s", ErrRollback, path, anchored, opt.anchorSeq, opt.anchorHash)
+		}
 	}
 	if rep.GoodBytes+int64(len(rep.Pending)) != size {
 		return nil, fmt.Errorf("journal: opening %s: scanned %d bytes of %d", path, rep.GoodBytes+int64(len(rep.Pending)), size)

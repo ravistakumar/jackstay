@@ -1,6 +1,8 @@
 package journal
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,6 +10,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/jackstay-run/jackstay/internal/id"
 )
 
 // The crash tests run this test binary again as a child (TestHelperChild),
@@ -68,6 +73,34 @@ func TestHelperChild(t *testing.T) {
 // childModes are what TestHelperChild can do, by name. Each returns nil if it
 // finished as the test expects a surviving child to.
 var childModes = map[string]func() error{
+	// create opens JACKSTAY_TEST_HOME and creates run JACKSTAY_TEST_RUN.
+	"create": func() error {
+		d, err := OpenDir(os.Getenv("JACKSTAY_TEST_HOME"), DirOptions{Version: "test-1"})
+		if err != nil {
+			return err
+		}
+		_, err = d.CreateRun(os.Getenv("JACKSTAY_TEST_RUN"), ledgerData(), genesisDraft())
+		return errors.Join(errors.New("CreateRun returned"), err)
+	},
+	// seal opens JACKSTAY_TEST_HOME, creates run JACKSTAY_TEST_RUN, appends
+	// to it and seals it.
+	"seal": func() error {
+		d, err := OpenDir(os.Getenv("JACKSTAY_TEST_HOME"), DirOptions{Version: "test-1"})
+		if err != nil {
+			return err
+		}
+		run := os.Getenv("JACKSTAY_TEST_RUN")
+		f, err := d.CreateRun(run, ledgerData(), genesisDraft())
+		if err != nil {
+			return err
+		}
+		for i := range 3 {
+			if _, err := f.Append(uint64(i+1), sampleDraft(i, time.Time{})); err != nil {
+				return err
+			}
+		}
+		return errors.Join(errors.New("SealRun returned"), d.SealRun(run))
+	},
 	// append3 appends three records to JACKSTAY_TEST_PATH, one Append each.
 	"append3": func() error {
 		f, _, err := Open(os.Getenv("JACKSTAY_TEST_PATH"), crashOptions())
@@ -211,6 +244,67 @@ func TestCrash(t *testing.T) {
 		f, repair := reopen(t, path)
 		if repair != nil || f.Head().Seq != 2 {
 			t.Errorf("after ENOSPC: head %d, repair %+v; want 2 records, nothing torn", f.Head().Seq, repair)
+		}
+	})
+}
+
+// crashDir runs a Dir child that is to die at the failpoint spec, and returns
+// the home it left and the run it was making.
+func crashDir(t *testing.T, mode, spec string) (home, run string) {
+	t.Helper()
+	home = t.TempDir()
+	run = id.New("run")
+	ps := child(t, mode,
+		"JACKSTAY_TEST_HOME="+home,
+		"JACKSTAY_TEST_RUN="+run,
+		"JACKSTAY_FAILPOINT="+spec,
+	)
+	mustBeKilled(t, ps)
+	return home, run
+}
+
+func TestCrashDir(t *testing.T) {
+	t.Run("create_after_ledger", func(t *testing.T) {
+		home, run := crashDir(t, "create", "run.create.after_ledger")
+		if n := len(ofType(ledgerRecords(t, home), "run.created")); n != 1 {
+			t.Fatalf("ledger has %d run.created, want 1", n)
+		}
+		if b, err := os.ReadFile(runPath(home, run)); err == nil && len(b) > 0 {
+			t.Fatalf("the child wrote the genesis before dying")
+		}
+		d := openDir(t, home, dirOptions())
+		f, ok := d.Run(run)
+		if !ok || f.Head().Seq != 1 {
+			t.Fatalf("after recovery Run = %v, %v", f, ok)
+		}
+		lc := ofType(ledgerRecords(t, home), "run.created")[0]
+		recs, _ := readAll(t, runPath(home, run), lc.Hash)
+		var lg struct{ Genesis json.RawMessage }
+		json.Unmarshal(lc.Data, &lg)
+		g := recs[0]
+		if g.Type != "run.created" || g.Prev != lc.Hash || !bytes.Equal(g.Data, lg.Genesis) || g.Cause != lc.Cause {
+			t.Errorf("recovered genesis = %+v", g)
+		}
+		verifyClean(t, home, run)
+	})
+	t.Run("seal_before_ledger", func(t *testing.T) {
+		home, run := crashDir(t, "seal", "run.seal.before_ledger")
+		if perm := mustStat(t, runPath(home, run)).Mode().Perm(); perm != 0o444 {
+			t.Fatalf("the child did not seal the run file (mode %v)", perm)
+		}
+		if n := len(ofType(ledgerRecords(t, home), "run.sealed")); n != 0 {
+			t.Fatalf("the child wrote run.sealed before dying")
+		}
+		d := openDir(t, home, dirOptions())
+		if len(d.Runs()) != 0 {
+			t.Errorf("Runs = %v", d.Runs())
+		}
+		sealed := ofType(ledgerRecords(t, home), "run.sealed")
+		if len(sealed) != 1 || dataOf(t, sealed[0])["last_seq"] != 4.0 {
+			t.Fatalf("run.sealed after recovery = %v", sealed)
+		}
+		if rep := verifyClean(t, home, run); !rep.Sealed {
+			t.Errorf("Verify = %+v", rep)
 		}
 	})
 }

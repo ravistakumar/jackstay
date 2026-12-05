@@ -42,4 +42,15 @@
 //   - [ReadFile] and [Tail] are how every other process reads a journal, with
 //     no lock, while it is being appended to. Each read is a valid prefix.
 //   - [SyncDir] makes a directory entry durable, which creating a file needs.
+//
+// The data directory:
+//
+//   - [OpenDir] is how the daemon opens its home: it takes the daemon lock,
+//     opens the ledger (the global chain of daemon epochs and of runs
+//     created, anchored, repaired and sealed), starts a new epoch, and opens
+//     every unsealed run, finishing a creation or a seal that a crash
+//     interrupted and quarantining a run that is damaged or rolled back
+//     behind an anchor. The [Dir] it returns creates, anchors and seals runs.
+//   - [ProbeLock] tells another process whether a daemon holds the lock.
+//   - [Verify] checks a run against the ledger without a lock.
 package journal

@@ -90,3 +90,30 @@ func TestProbeIgnoresTempResidue(t *testing.T) {
 		t.Fatalf("verdict = %+v, want lost", v)
 	}
 }
+
+// LockHeld tells held from free and a missing file, and returns errors
+// other than contention instead of calling them "not held".
+func TestLockHeld(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.lock")
+	if held, err := LockHeld(path); held || err != nil {
+		t.Fatalf("missing: %v, %v", held, err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if held, err := LockHeld(path); held || err != nil {
+		t.Fatalf("free: %v, %v", held, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := LockHeld(path); !held || err != nil {
+		t.Fatalf("held: %v, %v", held, err)
+	}
+	if _, err := LockHeld(filepath.Join(path, "below-a-file")); err == nil {
+		t.Fatal("no error for a path below a regular file")
+	}
+}

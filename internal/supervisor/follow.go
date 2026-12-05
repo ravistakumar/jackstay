@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackstay-run/jackstay/engine"
@@ -32,7 +31,7 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 		}
 		switch v.State {
 		case shim.Exited:
-			if lostChildRunning(dir, v.Exit) {
+			if s.lostChildRunning(dir, v.Exit) {
 				// The child ran but its status is unknown: report it lost
 				// only once nothing it started is still running.
 				break
@@ -101,33 +100,17 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 // lostChildRunning reports whether e is an exit with no status (code -1)
 // for a child that did start (child.json exists: a Wait that failed, not a
 // spawn failure or a cancel before start) while child.lock is still held.
-func lostChildRunning(dir string, e *shim.Exit) bool {
+// A lock that cannot be probed counts as held: the next poll tries again.
+func (s *Supervisor) lostChildRunning(dir string, e *shim.Exit) bool {
 	if e.ExitCode != -1 || !exists(filepath.Join(dir, shim.ChildFile)) {
 		return false
 	}
-	return lockHeld(filepath.Join(dir, shim.ChildLockFile))
-}
-
-// lockHeld reports whether someone holds a lock on the file at path. It
-// takes a shared lock without blocking for an instant, as shim.Probe does;
-// a file it cannot open counts as not held.
-func lockHeld(path string) bool {
-	f, err := os.Open(path)
+	held, err := shim.LockHeld(filepath.Join(dir, shim.ChildLockFile))
 	if err != nil {
-		return false
+		s.opt.Logf("supervisor: %v; probing again", err)
+		return true
 	}
-	defer f.Close()
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
-		switch {
-		case err == nil:
-			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			return false
-		case errors.Is(err, syscall.EINTR):
-			continue
-		}
-		return errors.Is(err, syscall.EWOULDBLOCK)
-	}
+	return held
 }
 
 // tail finds the end of the last whole line of a growing file.

@@ -187,7 +187,9 @@ func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, 
 // then progress past from.Offset, then the end. An attempt that was never
 // started is reported lost, after a cancel request has made sure that no
 // shim still on its way can start it. Like StartAttempt it blocks until the
-// end was reported or ctx is done.
+// end was reported or ctx is done. It must not run concurrently with
+// StartAttempt for the same ref; the engine guarantees this by keeping one
+// in-flight key per attempt.
 func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
 	dir := AttemptDir(s.opt.Home, ref)
 	v, err := shim.Probe(dir)

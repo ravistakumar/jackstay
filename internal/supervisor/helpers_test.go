@@ -115,15 +115,16 @@ func reapAll(t *testing.T, home string) {
 		for _, dir := range dirs {
 			if held(filepath.Join(dir, shim.ShimLockFile)) {
 				var s shim.Started
-				if shim.ReadJSON(filepath.Join(dir, shim.StartedFile), &s) == nil && s.ShimPID > 0 {
+				if shim.ReadJSON(filepath.Join(dir, shim.StartedFile), &s) == nil && s.ShimPID > 1 {
 					syscall.Kill(s.ShimPID, syscall.SIGKILL)
 				}
 			}
 			// A free child.lock means the group may be gone and its id
-			// reused: never signal it then.
+			// reused: never signal it then. A pgid of 0 or 1 would make
+			// kill(-pgid) hit our own group or every process we own.
 			var c shim.Child
 			if held(filepath.Join(dir, shim.ChildLockFile)) &&
-				shim.ReadJSON(filepath.Join(dir, shim.ChildFile), &c) == nil && c.PGID > 0 {
+				shim.ReadJSON(filepath.Join(dir, shim.ChildFile), &c) == nil && c.PGID > 1 {
 				syscall.Kill(-c.PGID, syscall.SIGKILL)
 			}
 		}

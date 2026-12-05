@@ -541,7 +541,7 @@ func TestFailedWaitLostWaitsForChildLock(t *testing.T) {
 	}
 	for name, v := range map[string]any{
 		shim.StartedFile: shim.Started{V: shim.Version, ShimPID: 1},
-		shim.ChildFile:   shim.Child{ChildPID: 1, PGID: 1},
+		shim.ChildFile:   shim.Child{}, // pids 0: nothing a cleanup could signal
 		shim.ExitFile:    shim.Exit{V: shim.Version, ExitCode: -1, Error: "shim: waiting for the child: boom"},
 	} {
 		if err := shim.WriteJSONAtomic(dir, name, v); err != nil {

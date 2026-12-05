@@ -246,10 +246,12 @@ func lockExclusive(f *os.File) error {
 	}
 }
 
-// lockHeld reports whether someone holds a lock on the file at path. It
-// takes LOCK_SH without blocking on a fresh descriptor and drops it at once;
-// it never creates the file.
-func lockHeld(path string) (bool, error) {
+// LockHeld reports whether someone holds a lock on the file at path, such
+// as an attempt's child.lock. It takes LOCK_SH without blocking on a fresh
+// descriptor and drops it at once; it never creates the file. A missing
+// file is not held. Any other failure is returned as an error, never
+// reported as "not held".
+func LockHeld(path string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil

@@ -66,7 +66,7 @@ func Probe(attemptDir string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	held, err := lockHeld(filepath.Join(attemptDir, ShimLockFile))
+	held, err := LockHeld(filepath.Join(attemptDir, ShimLockFile))
 	if err != nil {
 		return Verdict{}, err
 	}
@@ -87,7 +87,7 @@ func Probe(attemptDir string) (Verdict, error) {
 		}
 		return Verdict{State: NotStarted}, nil
 	}
-	childHeld, err := lockHeld(filepath.Join(attemptDir, ChildLockFile))
+	childHeld, err := LockHeld(filepath.Join(attemptDir, ChildLockFile))
 	if err != nil {
 		return Verdict{}, err
 	}

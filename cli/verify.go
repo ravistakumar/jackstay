@@ -168,54 +168,125 @@ func (v *verifier) readRecords() string {
 	return ""
 }
 
-// recordBlobs checks every blob r cites: any object in its data with a
-// 64-hex "sha256" and a "size", the "sha256:<hex>" of an env_digest, and,
-// inside a manifest that is intact, the blobs the manifest cites.
+// refKind is how a blob reference field is written and checked.
+type refKind int
+
+const (
+	// refBlob is a {"sha256","size"} object.
+	refBlob refKind = iota
+	// refManifest is a refBlob whose blob is a gate manifest; the
+	// references inside it are checked too (manifestFields).
+	refManifest
+	// refDigest is a "sha256:<hex>" string with no size.
+	refDigest
+)
+
+// refField is one blob reference field: a dotted path into the data, where
+// "*" stands for every value of a map.
+type refField struct {
+	path string
+	kind refKind
+}
+
+// blobFields lists, per event type, the fields of its data that the event
+// schema (engine/event.go) defines as blob references. Nothing else in a
+// record is read as one: free-form data (a note, a comment, an agent's
+// structured output or tool arguments) may hold anything, and a look-alike
+// reference there is not a citation.
+var blobFields = map[string][]refField{
+	engine.EventRunCreated:       {{"workflow_blob", refBlob}, {"env_digest", refDigest}},
+	engine.EventAttemptExited:    {{"stdout", refBlob}},
+	engine.EventGateOpened:       {{"subject.manifest", refManifest}},
+	engine.EventEffectRequested:  {{"params.results.*.stdout", refBlob}},
+	engine.EventEffectSucceeded:  {{"result.manifest", refManifest}},
+	engine.EventArtifactRecorded: {{"blob", refBlob}},
+}
+
+// manifestFields lists the blob reference fields of a gate manifest
+// (effects.Manifest).
+var manifestFields = []refField{
+	{"artifacts.*", refBlob},
+	{"diff.patch", refBlob},
+	{"results.*.stdout", refBlob},
+}
+
+// recordBlobs checks every blob r cites in the fields blobFields lists for
+// its type, and, inside a manifest that is intact, the blobs the manifest
+// cites.
 func (v *verifier) recordBlobs(r journal.Record) string {
+	fields := blobFields[r.Type]
+	if len(fields) == 0 {
+		return ""
+	}
 	var data any
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return fmt.Sprintf("%s: record seq %d (%s): data: %v", v.file(), r.Seq, r.Type, err)
 	}
-	cite := fmt.Sprintf("record seq %d (%s)", r.Seq, r.Type)
-	return v.walk(data, "", cite)
+	return v.checkFields(data, fields, fmt.Sprintf("record seq %d (%s)", r.Seq, r.Type))
 }
 
-// walk checks the blob references in x, found under key.
-func (v *verifier) walk(x any, key, cite string) string {
-	switch t := x.(type) {
-	case map[string]any:
-		if ref, ok := asRef(t); ok {
-			raw, p := v.checkRef(ref, cite)
-			if p != "" || raw == nil || key != "manifest" {
-				return p
-			}
-			var m any
-			if json.Unmarshal(raw, &m) != nil {
-				return fmt.Sprintf("manifest blob %s cited by %s is not JSON", ref.SHA256, cite)
-			}
-			return v.walk(m, "", "manifest "+ref.SHA256+" cited by "+cite)
-		}
-		for _, k := range sortedKeys(t) {
-			if k == "env_digest" {
-				if s, ok := t[k].(string); ok && strings.HasPrefix(s, "sha256:") {
-					if p := v.checkDigest(strings.TrimPrefix(s, "sha256:"), cite); p != "" {
-						return p
-					}
-				}
-				continue
-			}
-			if p := v.walk(t[k], k, cite); p != "" {
-				return p
-			}
-		}
-	case []any:
-		for _, e := range t {
-			if p := v.walk(e, key, cite); p != "" {
+// checkFields checks the references fields name in data.
+func (v *verifier) checkFields(data any, fields []refField, cite string) string {
+	for _, f := range fields {
+		for _, x := range lookup(data, strings.Split(f.path, ".")) {
+			if p := v.checkField(x, f, cite); p != "" {
 				return p
 			}
 		}
 	}
 	return ""
+}
+
+// checkField checks one reference field's value x.
+func (v *verifier) checkField(x any, f refField, cite string) string {
+	if x == nil {
+		return ""
+	}
+	if f.kind == refDigest {
+		s, ok := x.(string)
+		if !ok || !strings.HasPrefix(s, "sha256:") {
+			return fmt.Sprintf("%s: %s is %v, not a sha256:<hex> digest", cite, f.path, x)
+		}
+		return v.checkDigest(strings.TrimPrefix(s, "sha256:"), cite)
+	}
+	m, _ := x.(map[string]any)
+	ref, ok := asRef(m)
+	if !ok {
+		return fmt.Sprintf("%s: %s is not a blob reference", cite, f.path)
+	}
+	raw, p := v.checkRef(ref, cite)
+	if p != "" || raw == nil || f.kind != refManifest {
+		return p
+	}
+	var man any
+	if json.Unmarshal(raw, &man) != nil {
+		return fmt.Sprintf("manifest blob %s cited by %s is not JSON", ref.SHA256, cite)
+	}
+	return v.checkFields(man, manifestFields, "manifest "+ref.SHA256+" cited by "+cite)
+}
+
+// lookup returns the values at path in x; "*" matches every value of a map,
+// in key order. A path that is not there gives nothing.
+func lookup(x any, path []string) []any {
+	if len(path) == 0 {
+		return []any{x}
+	}
+	m, ok := x.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if path[0] != "*" {
+		next, ok := m[path[0]]
+		if !ok {
+			return nil
+		}
+		return lookup(next, path[1:])
+	}
+	var out []any
+	for _, k := range sortedKeys(m) {
+		out = append(out, lookup(m[k], path[1:])...)
+	}
+	return out
 }
 
 // asRef reads a blob reference out of a JSON object.

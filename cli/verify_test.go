@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +84,42 @@ func TestVerifyBlobs(t *testing.T) {
 	r = cliRun(t, f.env, "verify", f.run)
 	if r.code != 1 || !strings.Contains(r.out, "seq 1") || !strings.Contains(r.out, s.Created.WorkflowBlob.SHA256) {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Every blob a real run stores is cited by a field of blobFields or
+// manifestFields: a changed byte in any of them fails verify, naming it.
+func TestVerifyEveryBlobField(t *testing.T) {
+	f := newFixture(t, true)
+	var paths []string
+	filepath.WalkDir(filepath.Join(f.home, "blobs", "sha256"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	// The workflow, the environment, the build's output, the manifest and
+	// its patch.
+	if len(paths) != 5 {
+		t.Fatalf("%d blobs: %q", len(paths), paths)
+	}
+	for _, p := range paths {
+		orig, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := slices.Clone(orig)
+		bad[len(bad)-1] ^= 1
+		os.Chmod(p, 0o644)
+		os.WriteFile(p, bad, 0o644)
+		r := cliRun(t, f.env, "verify", f.run)
+		if r.code != 1 || !strings.Contains(r.out, "FAIL") || !strings.Contains(r.out, filepath.Base(p)) {
+			t.Errorf("blob %s changed: %+v", filepath.Base(p), r)
+		}
+		os.WriteFile(p, orig, 0o644)
+	}
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 || !strings.Contains(r.out, "5 blobs") {
+		t.Fatalf("restored: %+v", r)
 	}
 }
 
@@ -200,6 +238,42 @@ func TestVerifyWrongSeen(t *testing.T) {
 	env, _, _ := testEnv(t, x.home, x.repo)
 	r := cliRun(t, env, "verify", x.run)
 	if r.code != 1 || !strings.Contains(r.out, fmt.Sprintf("seq %d", recs[0].Seq)) || !strings.Contains(r.out, "gate.decided") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A look-alike blob reference in data the schema does not define as one
+// (here extra fields of a note, as an agent's free-form structured output
+// could carry) is not checked: a wrong size or a bad env_digest there is
+// not tampering.
+func TestVerifyLookAlikeRefs(t *testing.T) {
+	x := newEngineRun(t, nil)
+	s, _ := x.eng.State(x.run)
+	sha := s.Created.WorkflowBlob.SHA256
+	x.close()
+	dir, err := journal.OpenDir(x.home, journal.DirOptions{Version: "test", NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := dir.Run(x.run)
+	if !ok {
+		t.Fatal("run not open")
+	}
+	lookAlike := map[string]any{"sha256": sha, "size": 1}
+	if _, err := f.Append(f.Head().Seq, journal.Draft{
+		Type: engine.EventNoteAdded, Actor: journal.Actor{Kind: "system"}, Cause: "cmd:" + id.New("cmd"),
+		Data: map[string]any{
+			"text":       "a note",
+			"structured": map[string]any{"ref": lookAlike, "manifest": lookAlike, "env_digest": "sha256:nothex"},
+			"stdout":     lookAlike,
+			"env_digest": "sha256:nothex",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir.Close(true)
+	env, _, _ := testEnv(t, x.home, x.repo)
+	if r := cliRun(t, env, "verify", x.run); r.code != 0 || !strings.Contains(r.out, x.run+" ok") {
 		t.Fatalf("%+v", r)
 	}
 }

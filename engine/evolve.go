@@ -682,8 +682,8 @@ func applyEffectRequested(s *RunState, r journal.Record, d EffectRequested) erro
 	switch {
 	case !exists && d.Try != 1:
 		return illegal(r, "effect %s is (none), so try must be 1, not %d", r.Effect, d.Try)
-	case exists && prev.Status != EffectStatusFailed:
-		return illegal(r, "effect %s is %s, want (none) or failed", r.Effect, prev.Status)
+	case exists && prev.Status != EffectStatusFailed && prev.Status != EffectStatusAmbiguous:
+		return illegal(r, "effect %s is %s, want (none), failed or ambiguous", r.Effect, prev.Status)
 	case exists && (d.Try != prev.Spec.Try+1 || d.Kind != prev.Spec.Kind):
 		return illegal(r, "effect %s: try %d of %q follows try %d of %q", r.Effect, d.Try, d.Kind, prev.Spec.Try, prev.Spec.Kind)
 	}

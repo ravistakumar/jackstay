@@ -561,3 +561,17 @@ func TestEvolveDoesNotMutateInput(t *testing.T) {
 		t.Fatal("Clone shares Effects")
 	}
 }
+
+func TestAgentOnlyRecordsAreFolded(t *testing.T) {
+	c := startedChain(t, wfMain)
+	buildAttempt(c)
+	c.illegal(onAttempt(dr(EventAttemptParked, AttemptParked{}), "build", 1, 1))
+	c.must(onAttempt(dr(EventAttemptParked, AttemptParked{Gate: "build.1.q1"}), "build", 1, 1))
+	if a := c.s.Attempts["build.1.a1"]; a.Gate != "build.1.q1" {
+		t.Fatalf("attempt = %+v", a)
+	}
+	c.illegal(onAttempt(dr(EventAttemptToolAnswered, AttemptToolAnswered{OutSeq: 1}), "build", 1, 1))
+	c.must(dr(EventBudgetExceeded, BudgetExceeded{Scope: "visit", Dim: "usd", Limit: 5, Used: 6}))
+	c.must(dr(EventBudgetExtended, BudgetExtended{Limit: 10}))
+	c.illegal(dr(EventArtifactRecorded, ArtifactRecorded{}))
+}

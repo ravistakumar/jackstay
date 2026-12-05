@@ -90,10 +90,13 @@ func (l *ledgerView) resolve(arg string) (*ledgerRun, error) {
 type runView struct {
 	*ledgerRun
 	Records []journal.Record
-	// State is the fold of Records by engine.Evolve. If Evolve refused a
+	// State is the fold of Records by engine.Evolve. A record of a type
+	// this version does not know is skipped (engine.Skip) and listed in
+	// Skipped; the fold goes on after it. If Evolve or Skip refused a
 	// record, FoldErr says why and State is the fold of the records before
 	// it.
 	State   engine.RunState
+	Skipped []journal.Record
 	FoldErr error
 }
 
@@ -111,15 +114,31 @@ func (lr *ledgerRun) open(home string) (*runView, error) {
 	if err != nil {
 		return v, fmt.Errorf("cli: reading run %s: %w", lr.ID, err)
 	}
-	for _, r := range v.Records {
-		s, err := engine.Evolve(v.State, r)
-		if err != nil {
-			v.FoldErr = err
-			break
-		}
-		v.State = s
-	}
+	v.State, v.Skipped, v.FoldErr = fold(v.Records)
 	return v, nil
+}
+
+// fold folds recs as a reader does: with engine.Evolve, skipping (with
+// engine.Skip) each record whose type engine.IsKnownType does not know, so
+// a journal a later version wrote can still be read. It stops at the first
+// record it cannot fold or skip, and returns the state before it and why.
+func fold(recs []journal.Record) (s engine.RunState, skipped []journal.Record, err error) {
+	for _, r := range recs {
+		var n engine.RunState
+		if engine.IsKnownType(r.Type) {
+			n, err = engine.Evolve(s, r)
+		} else {
+			n, err = engine.Skip(s, r)
+			if err == nil {
+				skipped = append(skipped, r)
+			}
+		}
+		if err != nil {
+			return s, skipped, err
+		}
+		s = n
+	}
+	return s, skipped, nil
 }
 
 // loadRun reads the run arg names in home.

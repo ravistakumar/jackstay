@@ -128,9 +128,16 @@ func (v *verifier) verify() string {
 	if p := v.readRecords(); p != "" {
 		return p
 	}
-	// 3: replay.
+	// 3: replay. A record of a type this version does not know is skipped,
+	// with a note.
 	for _, r := range v.recs {
-		s, err := engine.Evolve(v.state, r)
+		var s engine.RunState
+		var err error
+		if engine.IsKnownType(r.Type) {
+			s, err = engine.Evolve(v.state, r)
+		} else if s, err = engine.Skip(v.state, r); err == nil {
+			v.note("unknown type %s at seq %d, skipped", r.Type, r.Seq)
+		}
 		if err != nil {
 			return fmt.Sprintf("%s: record seq %d (%s) is not a legal transition: %v", v.file(), r.Seq, r.Type, err)
 		}

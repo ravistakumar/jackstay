@@ -194,9 +194,17 @@ Empty members are omitted. The run journal's terminal records are
 `run.completed` and `run.cancelled`; a run rests after `run.failed`
 without being sealed, and `run.retried` resumes it.
 
-A verifier that replays a run (section 10, check 3) MUST know every type
-it meets. jackstay M1 treats an unknown type in a run journal as a
-failure. The ledger's unknown types are skipped.
+A reader MUST NOT fail on a record of a type it does not know, as long as
+the record is well framed and follows the chain: a later version may add
+types. jackstay's readers (`status`, `show`, `attach` and `verify`) skip
+such a run record and fold on after it (`log` prints it like any other
+record); it must still follow the
+chain, come after `run.created` and come before `run.completed` or
+`run.cancelled`. `verify` notes each one (`unknown type <t> at seq N,
+skipped`) and still exits 0. The ledger's unknown types are skipped too.
+The jackstay daemon is stricter: it folds a run with the state machine
+alone, so a run journal with a type it does not know fails that run
+closed.
 
 ## 7. Blobs
 
@@ -317,10 +325,13 @@ failure. The checks, in order:
    that is missing while the ledger anchored or sealed it is a FAIL; one
    that is missing otherwise is a note (not written yet).
 3. **Replay.** Every record is folded through jackstay's state machine
-   (`engine.Evolve`): it must follow the chain, be of a known type, have
-   data that decodes, be a legal transition for the run, stage, attempt,
-   gate and effect it touches, and have a cause not seen before. An
-   unknown record type is a FAIL here.
+   (`engine.Evolve`; the transitions are those of design.md appendix B):
+   it must follow the chain, have data that decodes, be a legal
+   transition for the run, stage, attempt, gate and effect it touches,
+   and have a cause not seen before. Seq 1 MUST be `run.created`, and no
+   record may follow `run.completed` or `run.cancelled`. A record of an
+   unknown type is skipped with a note, not a FAIL, if it follows the
+   chain within those bounds (section 6).
 4. **Blobs.** Exactly these fields are read as blob references:
    `run.created` `workflow_blob` and `env_digest`; `attempt.exited`
    `stdout`; `gate.opened` `subject.manifest`; `effect.requested`

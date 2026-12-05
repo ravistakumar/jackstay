@@ -55,6 +55,38 @@ func Evolve(s RunState, r journal.Record) (RunState, error) {
 	return n, nil
 }
 
+// IsKnownType reports whether Evolve knows event type t.
+func IsKnownType(t string) bool {
+	_, ok := appliers[t]
+	return ok
+}
+
+// Skip moves s past r, a record of a type Evolve does not know, without
+// applying it: r must follow the chain s has folded, come after run.created
+// and before the run ended, and then only s's chain position (Last, Epoch)
+// changes. Readers (jackstay status, show, verify) skip records a later
+// version may write this way; the daemon does not, and folds with Evolve
+// alone, so an unknown type still fails its run closed. On error Skip
+// returns s unchanged.
+func Skip(s RunState, r journal.Record) (RunState, error) {
+	if IsKnownType(r.Type) {
+		return s, fmt.Errorf("engine: seq %d: %s is a known event type and is not skipped", r.Seq, r.Type)
+	}
+	if err := checkChain(s, r); err != nil {
+		return s, err
+	}
+	switch {
+	case s.Status == StatusNone:
+		return s, illegal(r, "the run has no run.created yet")
+	case s.Status.Terminal():
+		return s, illegal(r, "the run is %s", s.Status)
+	}
+	n := s.Clone()
+	n.Epoch = r.Epoch
+	n.Last = Head{Seq: r.Seq, Hash: r.Hash, TS: r.TS}
+	return n, nil
+}
+
 // checkChain checks that r is the record after the last one s folded.
 func checkChain(s RunState, r journal.Record) error {
 	if r.Seq != s.Last.Seq+1 {

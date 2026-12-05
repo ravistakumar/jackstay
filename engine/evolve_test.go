@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -207,6 +208,51 @@ func TestUnknownEventTypeIsAnError(t *testing.T) {
 	err := c.apply(dr("run.exploded", nil))
 	if err == nil || !strings.Contains(err.Error(), "run.exploded") {
 		t.Fatalf("err = %v, want an error naming the type", err)
+	}
+}
+
+// Readers skip a record of a type they do not know: Skip checks it follows
+// the chain and moves past it without applying it. Evolve, which the daemon
+// folds with, still refuses it.
+func TestSkipUnknownType(t *testing.T) {
+	if !IsKnownType(EventRunCreated) || !IsKnownType(EventNoteAdded) || IsKnownType("run.exploded") || IsKnownType("") {
+		t.Fatal("IsKnownType is wrong")
+	}
+	c := startedChain(t, wfMain)
+	r := c.build(dr("run.exploded", map[string]any{"why": "a later version"}))
+	before := deepCopy(c.s)
+	s, err := Skip(c.s, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, c.s) {
+		t.Fatal("Skip changed its input state")
+	}
+	if s.Last != (Head{Seq: r.Seq, Hash: r.Hash, TS: r.TS}) || s.Status != c.s.Status || s.Stage != c.s.Stage {
+		t.Fatalf("after Skip: last %+v status %s stage %d", s.Last, s.Status, s.Stage)
+	}
+	// The fold goes on after it.
+	c.s, c.head = s, r.Head()
+	c.must(dr(EventNoteAdded, NoteAdded{Text: "after"}))
+
+	// A known type is not skipped, nor a record off the chain.
+	if _, err := Skip(c.s, c.build(dr(EventNoteAdded, NoteAdded{Text: "x"}))); err == nil {
+		t.Fatal("Skip of a known type succeeded")
+	}
+	r = c.build(dr("run.exploded", nil))
+	r.Seq++
+	if _, err := Skip(c.s, r); !errors.Is(err, ErrIllegal) {
+		t.Fatalf("gap: err = %v, want ErrIllegal", err)
+	}
+	// Nor before run.created, nor after the run has ended.
+	n := newChain(t)
+	if _, err := Skip(n.s, n.build(dr("run.exploded", nil))); !errors.Is(err, ErrIllegal) {
+		t.Fatalf("first record: err = %v, want ErrIllegal", err)
+	}
+	c.must(dr(EventRunCancelRequested, RunCancelRequested{Reason: "stop"}))
+	c.must(dr(EventRunCancelled, nil))
+	if _, err := Skip(c.s, c.build(dr("run.exploded", nil))); !errors.Is(err, ErrIllegal) {
+		t.Fatalf("after run.cancelled: err = %v, want ErrIllegal", err)
 	}
 }
 

@@ -418,3 +418,51 @@ func commitTreeAs(t *testing.T, repo, committer, tree, parent, msg string) strin
 	}
 	return strings.TrimSpace(string(out))
 }
+
+// A hash-correct record of a type this version does not know, in the middle
+// of a journal (as a later version might write), is skipped by the readers:
+// status folds past it, and verify notes it and exits 0.
+func TestReadersSkipUnknownType(t *testing.T) {
+	x := newEngineRun(t, nil)
+	s, _ := x.eng.State(x.run)
+	digest := s.Gates["approve.1"].Subject.Digest
+	x.close()
+	dir, err := journal.OpenDir(x.home, journal.DirOptions{Version: "test", NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := dir.Run(x.run)
+	if !ok {
+		t.Fatal("run not open")
+	}
+	recs, err := f.Append(f.Head().Seq, journal.Draft{
+		Type: "run.from_the_future", Actor: journal.SystemActor, Data: map[string]any{"x": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := recs[0].Seq
+	if _, err := f.Append(f.Head().Seq, journal.Draft{
+		Type: engine.EventGateDecided, Actor: journal.Actor{Kind: "human", Principal: "uid:1"}, Cause: "cmd:" + id.New("cmd"),
+		Stage: "approve", Visit: 1, Data: engine.GateDecided{Gate: "approve.1", Choice: "approve", Seen: digest},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir.Close(true)
+	env, _, _ := testEnv(t, x.home, x.repo)
+
+	r := cliRun(t, env, "verify", x.run)
+	if r.code != 0 || !strings.Contains(r.out, x.run+" ok") ||
+		!strings.Contains(r.out, fmt.Sprintf("unknown type run.from_the_future at seq %d, skipped", unknown)) {
+		t.Fatalf("verify: %+v", r)
+	}
+	r = cliRun(t, env, "status", "--json", x.run)
+	var got statusJSON
+	decodeJSON(t, r.out, &got)
+	if r.code != 0 || got.Error != "" || got.Status != "running" || len(got.OpenGates) != 0 {
+		t.Fatalf("status: %+v", r)
+	}
+	if r := cliRun(t, env, "log", x.run); r.code != 0 || !strings.Contains(r.out, "run.from_the_future") {
+		t.Fatalf("log: %+v", r)
+	}
+}

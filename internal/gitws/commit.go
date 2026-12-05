@@ -37,9 +37,10 @@ type CommitSpec struct {
 	// Repo is the user's repository, the one that registered Worktree. It is
 	// never read from the worktree, whose .git file the agent can rewrite.
 	Repo string
-	// Worktree is the run's worktree. It must be a linked worktree registered
-	// in Repo: Commit refuses to touch the main working tree, which is the
-	// user's checkout, and any directory git does not list.
+	// Worktree is the run's worktree, an absolute path. It must be a linked
+	// worktree registered in Repo: Commit refuses to touch the main working
+	// tree, which is the user's checkout, and any directory git has no single
+	// registration for.
 	Worktree string
 	// Message is the commit's subject and body. The trailers are added after it.
 	Message string
@@ -128,13 +129,14 @@ func committerEnv(ctx context.Context, g call) ([]string, error) {
 // Commit is the stage-boundary commit effect. It is safe to run again after a
 // crash, because it checks before it acts:
 //
-//  0. It binds c.Worktree to c.Repo: git must list the path as a linked
-//     worktree of that repository (never its main working tree), and the
-//     worktree's .git file must still point at the administrative directory
-//     git registered, or ErrDiverged is returned and nothing is run in the
+//  0. It binds c.Worktree to c.Repo. The directory it works in is c.Worktree,
+//     resolved; nothing the agent can write chooses a path. The main working
+//     tree is refused. Exactly one administrative directory of c.Repo must be
+//     registered for the path, git must list it, and the worktree's .git file
+//     and that directory's commondir file must point back at what git
+//     registered, or ErrDiverged is returned and nothing is run in the
 //     worktree. Every git command that follows is pinned to that repository,
-//     administrative directory and work tree, whatever the agent has written
-//     into .git or the worktree's config.
+//     administrative directory and work tree (see bindWorktree).
 //  1. If HEAD is detached, is not on c.Branch, or does not descend from
 //     InputCommit, it returns ErrDiverged and changes nothing. This comes
 //     first, so a lost branch is never reported as a finished commit.
@@ -309,11 +311,11 @@ func trailers(ctx context.Context, g call, sha string) (map[string]string, error
 // worktree, its index and its branch are not disturbed. It returns the
 // snapshot's SHA.
 //
-// The worktree is bound to repo as Commit binds it (see there): a path git
-// does not list as a linked worktree of repo is refused, ErrDiverged is
-// returned if the worktree's links were rewritten, and ErrDiverged again
-// unless HEAD of the worktree is the run's branch. The snapshot ref is written
-// to repo, never to a repository the worktree names.
+// The worktree is bound to repo as Commit binds it (see there): the main
+// working tree is refused, ErrDiverged is returned for a path with no single
+// registration or whose links were rewritten, and ErrDiverged again unless
+// HEAD of the worktree is the run's branch. The snapshot ref is written to
+// repo, never to a repository the worktree names.
 //
 // It is safe to repeat: if the ref already exists its commit is returned and
 // nothing is rewritten, so a snapshot taken before a crash is never replaced
@@ -383,9 +385,9 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 //
 // The worktree is bound to repo as Commit binds it: it refuses the main
 // working tree of a repository, which is the user's checkout, and any path
-// git does not list as a linked worktree of repo (a subdirectory included);
-// it returns ErrDiverged if the worktree's links were rewritten, and again
-// unless HEAD of the worktree is the run's branch.
+// that is not a registered linked worktree of repo (a subdirectory included,
+// which is ErrDiverged); it returns ErrDiverged if the worktree's links were
+// rewritten, and again unless HEAD of the worktree is the run's branch.
 func ResetHard(ctx context.Context, repo, worktree, branch, sha string) error {
 	if sha == "" || strings.HasPrefix(sha, "-") {
 		return fmt.Errorf("gitws: invalid commit %q", sha)

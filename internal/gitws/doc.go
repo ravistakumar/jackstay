@@ -9,19 +9,21 @@
 // (Commit, ResetHard) refuse the main working tree of a repository.
 //
 // The agent can write inside its worktree, including the .git file that says
-// which repository and administrative directory git uses there, and the
-// worktree's own config, which can name the work tree. So nothing in the
-// worktree is allowed to choose the repository. Commit, ResetHard and
-// SnapshotFailed take the user's repository (CommitSpec.Repo, or the repo
-// argument), ask git there which linked worktree the path is and which
-// administrative directory it has, refuse a path git does not list (or the
-// main working tree), return ErrDiverged if the worktree's .git file or the
-// directory's commondir file no longer point back at what git registered, and
-// run every command with GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE set to the
-// registered values. They also return ErrDiverged unless HEAD is the run's
-// branch. The commit reconcile trusts only commits that jackstay made and
-// whose trailers match the effect, run, stage and journal hash: a trailer the
-// agent can copy from the preamble is not enough.
+// which repository and administrative directory git uses there, the worktree's
+// own config, which can name the work tree, and the administrative directory
+// itself, whose gitdir file registers the worktree's path (with ".." and
+// symbolic links, if it likes). So nothing read from there is allowed to choose
+// a path or a repository. Commit, ResetHard and SnapshotFailed take the user's
+// repository (CommitSpec.Repo, or the repo argument) and work in the caller's
+// worktree path, resolved. They refuse the main working tree, find the one
+// administrative directory of the repository registered for that path (none,
+// or several, is ErrDiverged), return ErrDiverged if the worktree's .git file
+// or the directory's commondir file no longer point back at what git
+// registered, and run every command with GIT_DIR, GIT_COMMON_DIR and
+// GIT_WORK_TREE set to the registered values. They also return ErrDiverged
+// unless HEAD is the run's branch. The commit reconcile trusts only commits
+// that jackstay made and whose trailers match the effect, run, stage and
+// journal hash: a trailer the agent can copy from the preamble is not enough.
 //
 // Each side effect is written to be repeated safely after a crash, so it first
 // looks at git to see whether its work is already done, and only then acts:

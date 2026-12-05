@@ -67,17 +67,23 @@ func Slug(intent string) string {
 	return s
 }
 
-// canonical resolves symbolic links in p. The tail of p that does not exist
-// yet is kept as written, so a worktree that has not been created compares
-// equal to the same path spelled through a symlink (macOS's /tmp, for one).
+// canonical resolves symbolic links in p, before any ".." in it is applied: a
+// path is never cleaned first, because cleaning turns link/.. into the link's
+// parent and not into the parent of the directory the link points at. The tail
+// of p that does not exist yet (nothing there can be a link) is kept as
+// written, so a worktree that has not been created compares equal to the same
+// path spelled through a symlink (macOS's /tmp, for one).
 func canonical(p string) string {
-	p = filepath.Clean(p)
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
 	}
-	dir, base := filepath.Split(p)
-	if dir = filepath.Clean(dir); dir == p {
-		return p
+	trimmed := strings.TrimRight(p, string(filepath.Separator))
+	if trimmed == "" {
+		return filepath.Clean(p)
+	}
+	dir, base := filepath.Split(trimmed)
+	if dir == "" {
+		return filepath.Clean(trimmed)
 	}
 	return filepath.Join(canonical(dir), base)
 }
@@ -331,11 +337,18 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 		return err
 	}
 	g := call{dir: repo}
+	want := canonical(path)
 	for _, e := range list {
-		if e.Prunable || !samePath(e.Path, path) {
+		if e.Prunable {
 			continue // a directory that is already gone is left to prune
 		}
-		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", e.Path); err != nil {
+		// The registered path is compared, resolved, with the caller's and
+		// never used: the agent can rewrite what git lists (see bindWorktree).
+		have, ok := resolveListed(e.Path)
+		if !ok || !sameDir(have, want) {
+			continue
+		}
+		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", have); err != nil {
 			return err
 		}
 	}

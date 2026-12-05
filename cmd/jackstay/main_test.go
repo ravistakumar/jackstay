@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,5 +25,37 @@ func TestUnknownCommandExitsTwo(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), `unknown command "frobnicate"`) {
 		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+func TestShimNeedsOneArgument(t *testing.T) {
+	for _, args := range [][]string{{"shim"}, {"shim", "a", "b"}} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 {
+			t.Fatalf("run(%q) = %d, want 2", args, code)
+		}
+		if !strings.Contains(errOut.String(), "usage: jackstay shim <attempt-dir>") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	}
+}
+
+// With no launch.json the shim claims the attempt and records a spawn
+// failure, which shows the subcommand reaches shim.Run.
+func TestShimRunsTheShim(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if code := run([]string{"shim", dir}, &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d, stderr %q", code, errOut.String())
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "exit.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"exit_code":-1`) {
+		t.Fatalf("exit.json = %s", b)
+	}
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("shim wrote to the terminal: %q %q", out.String(), errOut.String())
 	}
 }

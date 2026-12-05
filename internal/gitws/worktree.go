@@ -1,0 +1,324 @@
+package gitws
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// ErrBranchUnmerged is returned by RemoveWorktree, after it has finished
+// everything else, when it was asked to delete a branch and kept it because
+// the branch is not merged into the repository's HEAD and force was not set.
+var ErrBranchUnmerged = errors.New("gitws: branch kept: it is not merged")
+
+// Worktree names the workspace of one run.
+type Worktree struct {
+	// Path is the absolute path of the worktree directory.
+	Path string
+	// Branch is the run's branch, without the refs/heads/ prefix.
+	Branch string
+	// Base is the commit the branch starts from. Callers pin it to a full SHA
+	// when the run begins, so that a branch found after a crash can be checked
+	// against it.
+	Base string
+}
+
+func (w Worktree) validate() error {
+	switch {
+	case !filepath.IsAbs(w.Path):
+		return fmt.Errorf("gitws: worktree path %q is not absolute", w.Path)
+	case w.Branch == "" || strings.HasPrefix(w.Branch, "-"):
+		return fmt.Errorf("gitws: invalid worktree branch %q", w.Branch)
+	case w.Base == "" || strings.HasPrefix(w.Base, "-"):
+		return fmt.Errorf("gitws: invalid worktree base %q", w.Base)
+	}
+	return nil
+}
+
+var (
+	nonSlug   = regexp.MustCompile(`[^a-z0-9]+`)
+	slugLimit = 40
+)
+
+// Slug turns a run's intent into the readable part of its branch name: lower
+// case, only a-z, 0-9 and "-", at most 40 characters, no leading or trailing
+// "-", and "run" when nothing is left. The caller builds the branch name
+// jackstay/<slug>-<id4>.
+func Slug(intent string) string {
+	s := nonSlug.ReplaceAllString(strings.ToLower(intent), "-")
+	s = strings.Trim(s, "-")
+	if len(s) > slugLimit {
+		s = strings.TrimRight(s[:slugLimit], "-")
+	}
+	if s == "" {
+		return "run"
+	}
+	return s
+}
+
+// canonical resolves symbolic links in p. The tail of p that does not exist
+// yet is kept as written, so a worktree that has not been created compares
+// equal to the same path spelled through a symlink (macOS's /tmp, for one).
+func canonical(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	dir, base := filepath.Split(p)
+	if dir = filepath.Clean(dir); dir == p {
+		return p
+	}
+	return filepath.Join(canonical(dir), base)
+}
+
+// samePath reports whether a and b name the same file system location. Git
+// prints worktree paths with symbolic links resolved, so they are not always
+// spelled the way the caller spelled them.
+func samePath(a, b string) bool {
+	if canonical(a) == canonical(b) {
+		return true
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
+}
+
+// listed is one entry of `git worktree list --porcelain`.
+type listed struct {
+	Path     string
+	Head     string
+	Branch   string // full ref name; "" when detached
+	Locked   bool
+	Prunable bool
+}
+
+// listWorktrees returns every worktree git has registered for repo.
+func listWorktrees(ctx context.Context, repo string) ([]listed, error) {
+	out, err := call{dir: repo}.run(ctx, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, notRepo(repo, err)
+	}
+	var (
+		res []listed
+		cur *listed
+	)
+	for _, tok := range strings.Split(string(out), "\x00") {
+		if tok == "" { // a blank field ends a record
+			cur = nil
+			continue
+		}
+		key, val, _ := strings.Cut(tok, " ")
+		if key == "worktree" {
+			res = append(res, listed{Path: val})
+			cur = &res[len(res)-1]
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		switch key {
+		case "HEAD":
+			cur.Head = val
+		case "branch":
+			cur.Branch = val
+		case "locked":
+			cur.Locked = true
+		case "prunable":
+			cur.Prunable = true
+		}
+	}
+	return res, nil
+}
+
+// branchExists reports whether refs/heads/<branch> exists in repo.
+func branchExists(ctx context.Context, repo, branch string) (bool, error) {
+	_, err := call{dir: repo}.run(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	}
+	return false, err
+}
+
+// isAncestor reports whether commit a is an ancestor of (or equal to) b.
+func isAncestor(ctx context.Context, dir, a, b string) (bool, error) {
+	_, err := call{dir: dir}.run(ctx, "merge-base", "--is-ancestor", a, b)
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	}
+	return false, err
+}
+
+// EnsureWorktree makes sure the run's worktree exists on its branch, without
+// touching the user's checkout, index or current branch. It returns the
+// worktree's current HEAD. It is safe to call again after a crash:
+//
+//   - If git already lists wt.Path on wt.Branch, nothing is done and
+//     reconciled is true; headSHA is the worktree's HEAD now, which is ahead of
+//     wt.Base once the agent has committed.
+//   - If the branch exists but has no worktree (the crash fell between making
+//     the branch and checking it out), the worktree is added for that branch.
+//     The branch must descend from wt.Base, or ErrDiverged is returned.
+//   - Otherwise `git worktree add --no-track -b` creates both from wt.Base.
+//
+// A failed add is retried once after `git worktree prune`, which clears
+// registrations left by an interrupted add or by a worktree directory deleted
+// by hand. A directory at wt.Path that is not a worktree and is not empty is
+// never touched; the add fails and the error says why.
+//
+// A registered worktree that is locked is reported as ErrRetryable: git locks
+// a worktree while `worktree add` is still checking it out, and an interrupted
+// add leaves it locked, so it may be half populated and is not handed out.
+func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA string, reconciled bool, err error) {
+	if err := wt.validate(); err != nil {
+		return "", false, err
+	}
+	list, err := listWorktrees(ctx, repo)
+	if err != nil {
+		return "", false, err
+	}
+	for _, e := range list {
+		if e.Prunable || !samePath(e.Path, wt.Path) {
+			continue
+		}
+		switch {
+		case e.Branch != "refs/heads/"+wt.Branch:
+			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, e.Branch, wt.Branch)
+		case e.Locked:
+			return "", false, fmt.Errorf("%w: worktree %s is locked: an add is still running or was interrupted", ErrRetryable, wt.Path)
+		}
+		return e.Head, true, nil
+	}
+
+	g := call{dir: repo}
+	for attempt := 0; ; attempt++ {
+		exists, err := branchExists(ctx, repo, wt.Branch)
+		if err != nil {
+			return "", false, err
+		}
+		args := []string{"worktree", "add", "--no-track", "-b", wt.Branch, wt.Path, wt.Base}
+		if exists {
+			descends, err := isAncestor(ctx, repo, wt.Base, "refs/heads/"+wt.Branch)
+			if err != nil {
+				return "", false, err
+			}
+			if !descends {
+				return "", false, fmt.Errorf("%w: branch %s exists but does not descend from %s", ErrDiverged, wt.Branch, wt.Base)
+			}
+			args = []string{"worktree", "add", wt.Path, wt.Branch}
+		}
+		_, err = g.run(ctx, args...)
+		if err == nil {
+			break
+		}
+		if attempt > 0 || ctx.Err() != nil || errors.Is(err, ErrRetryable) {
+			return "", false, err
+		}
+		if _, perr := g.run(ctx, "worktree", "prune"); perr != nil {
+			return "", false, perr
+		}
+	}
+	out, err := call{dir: wt.Path}.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return "", false, err
+	}
+	return oneLine(out), false, nil
+}
+
+var refComponent = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+
+// checkRefComponent rejects names that could not be one safe component of a
+// ref: it keeps run and attempt IDs from escaping refs/jackstay/.
+func checkRefComponent(what, s string) error {
+	if !refComponent.MatchString(s) || strings.Contains(s, "..") || strings.HasSuffix(s, ".lock") || strings.HasSuffix(s, ".") {
+		return fmt.Errorf("gitws: invalid %s %q for a ref name", what, s)
+	}
+	return nil
+}
+
+// DeleteRunRefs deletes every ref under refs/jackstay/<run>/ in repo, which is
+// where failed-attempt snapshots are kept. It is not an error for there to be
+// none.
+func DeleteRunRefs(ctx context.Context, repo, run string) error {
+	if err := checkRefComponent("run", run); err != nil {
+		return err
+	}
+	g := call{dir: repo}
+	out, err := g.run(ctx, "for-each-ref", "--format=%(refname)", "refs/jackstay/"+run+"/")
+	if err != nil {
+		return err
+	}
+	refs := splitLines(out)
+	if len(refs) == 0 {
+		return nil
+	}
+	var in bytes.Buffer
+	for _, ref := range refs {
+		fmt.Fprintf(&in, "delete %s\n", ref)
+	}
+	g.stdin = in.Bytes()
+	_, err = g.run(ctx, "update-ref", "--stdin")
+	return err
+}
+
+// RemoveWorktree is `jackstay clean` for one run: it removes the worktree
+// (even with uncommitted changes, even if git has it locked), prunes stale
+// registrations, and deletes the run's refs/jackstay/<run>/ refs, where <run>
+// is the last element of path (the layout is <root>/<run>; use DeleteRunRefs
+// directly for any other). It is safe to call again.
+//
+// With deleteBranch set it then deletes branch, but only if the branch is
+// merged into the HEAD of repo or force is set. When it keeps an unmerged
+// branch it still does everything above and returns an error wrapping
+// ErrBranchUnmerged. A branch that does not exist is not an error.
+func RemoveWorktree(ctx context.Context, repo, path string, deleteBranch bool, branch string, force bool) error {
+	list, err := listWorktrees(ctx, repo)
+	if err != nil {
+		return err
+	}
+	g := call{dir: repo}
+	for _, e := range list {
+		if e.Prunable || !samePath(e.Path, path) {
+			continue // a directory that is already gone is left to prune
+		}
+		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", e.Path); err != nil {
+			return err
+		}
+	}
+	if _, err := g.run(ctx, "worktree", "prune"); err != nil {
+		return err
+	}
+	if run := filepath.Base(path); checkRefComponent("run", run) == nil {
+		if err := DeleteRunRefs(ctx, repo, run); err != nil {
+			return err
+		}
+	}
+	if !deleteBranch || branch == "" {
+		return nil
+	}
+	exists, err := branchExists(ctx, repo, branch)
+	if err != nil || !exists {
+		return err
+	}
+	if !force {
+		merged, err := isAncestor(ctx, repo, "refs/heads/"+branch, "HEAD")
+		if err != nil && exitCode(err) != 128 { // 128: HEAD is unborn, so nothing is merged
+			return err
+		}
+		if !merged {
+			return fmt.Errorf("%w: %s", ErrBranchUnmerged, branch)
+		}
+	}
+	_, err = g.run(ctx, "branch", "-D", branch)
+	return err
+}

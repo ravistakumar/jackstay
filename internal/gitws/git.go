@@ -1,0 +1,177 @@
+package gitws
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// ErrRetryable marks a git failure that comes from another git process holding
+// index.lock. The lock is never removed here: the other process is usually a
+// git child of a killed daemon that is still finishing, so the caller should
+// wait and reconcile again.
+var ErrRetryable = errors.New("gitws: git is busy; retry")
+
+// harnessArgs is put in front of every git command the harness runs. It keeps
+// the user's hooks and signing setup out of harness commits, and stops git
+// from running a garbage collection in the middle of a run. The user's own
+// global config is left alone: it is where the author identity comes from.
+var harnessArgs = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "commit.gpgsign=false",
+	"-c", "gc.auto=0",
+}
+
+// inheritedGitVars are variables that would point git at some other
+// repository, index or object store than the one a call names. A daemon
+// started from inside a git hook inherits them.
+var inheritedGitVars = map[string]bool{
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_NAMESPACE":                    true,
+	"GIT_PREFIX":                       true,
+}
+
+// Error is a failed git command. Its message names the command and carries
+// git's own stderr. It unwraps to the underlying cause, to ErrRetryable when
+// index.lock was the problem, and to the context's error when the context
+// ended first.
+type Error struct {
+	// Args are the git arguments, without the harness's -c overrides.
+	Args []string
+	// ExitCode is git's exit status, or -1 when git did not run to completion.
+	ExitCode int
+	// Stderr is what git printed to stderr, trimmed.
+	Stderr string
+
+	cause     error
+	ctxErr    error
+	retryable bool
+}
+
+func (e *Error) Error() string {
+	msg := e.Stderr
+	switch {
+	case msg == "":
+		msg = e.cause.Error()
+	case e.ExitCode < 0:
+		msg += " (" + e.cause.Error() + ")"
+	}
+	return fmt.Sprintf("gitws: git %s: %s", strings.Join(e.Args, " "), msg)
+}
+
+func (e *Error) Unwrap() []error {
+	errs := []error{e.cause}
+	if e.retryable {
+		errs = append(errs, ErrRetryable)
+	}
+	if e.ctxErr != nil {
+		errs = append(errs, e.ctxErr)
+	}
+	return errs
+}
+
+// exitCode reports git's exit status carried by err, or -1.
+func exitCode(err error) int {
+	var ge *Error
+	if errors.As(err, &ge) {
+		return ge.ExitCode
+	}
+	return -1
+}
+
+// stderrOf reports git's stderr carried by err, or "".
+func stderrOf(err error) string {
+	var ge *Error
+	if errors.As(err, &ge) {
+		return ge.Stderr
+	}
+	return ""
+}
+
+// call is one way of running git: where, with what extra environment, and
+// with what on stdin.
+type call struct {
+	dir   string   // working directory; "" means this process's
+	env   []string // extra KEY=VALUE pairs, after the inherited environment
+	stdin []byte
+}
+
+// run runs `git <harnessArgs> <args...>` and returns its stdout. On failure it
+// still returns what git wrote to stdout, with an *Error.
+func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
+	full := make([]string, 0, len(harnessArgs)+len(args))
+	full = append(full, harnessArgs...)
+	full = append(full, args...)
+
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = c.dir
+	cmd.Env = gitEnv(c.env)
+	if c.stdin != nil {
+		cmd.Stdin = bytes.NewReader(c.stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	// When the context ends, ask git to stop (it removes its lock files on
+	// SIGTERM) and kill it only if it has not exited five seconds later. The
+	// same delay bounds the wait on pipes a stray grandchild might hold open.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+
+	if err := cmd.Run(); err != nil {
+		ge := &Error{Args: args, ExitCode: -1, Stderr: strings.TrimSpace(stderr.String()), cause: err, ctxErr: ctx.Err()}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			ge.ExitCode = ee.ExitCode()
+		}
+		ge.retryable = strings.Contains(ge.Stderr, "index.lock")
+		return stdout.Bytes(), ge
+	}
+	return stdout.Bytes(), nil
+}
+
+// gitEnv builds a git child's environment: the caller's, minus variables that
+// redirect git, plus the settings every harness call needs. LC_ALL=C keeps
+// git's messages in English so that the few places that read them work under
+// any locale. GIT_OPTIONAL_LOCKS=0 stops read-only commands such as status
+// from refreshing (and so rewriting) the user's index.
+func gitEnv(extra []string) []string {
+	inherited := os.Environ()
+	env := make([]string, 0, len(inherited)+len(extra)+3)
+	for _, kv := range inherited {
+		name, _, _ := strings.Cut(kv, "=")
+		if inheritedGitVars[name] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	return append(env, extra...)
+}
+
+// splitLines splits git output into its non-empty lines.
+func splitLines(out []byte) []string {
+	var res []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimRight(l, "\r"); l != "" {
+			res = append(res, l)
+		}
+	}
+	return res
+}
+
+// oneLine returns git output that is expected to be a single line.
+func oneLine(out []byte) string {
+	return strings.TrimRight(string(out), "\r\n")
+}

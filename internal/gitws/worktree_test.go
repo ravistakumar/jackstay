@@ -1,0 +1,481 @@
+package gitws
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSlug(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Add rate limiting to POST /login", "add-rate-limiting-to-post-login"},
+		{"  Fix: the bug!!  ", "fix-the-bug"},
+		{"ALREADY-slug_ish.v2", "already-slug-ish-v2"},
+		{"---", "run"},
+		{"", "run"},
+		{"   ", "run"},
+		{"日本語", "run"},
+		{"café au lait", "caf-au-lait"},
+		{strings.Repeat("a", 60), strings.Repeat("a", 40)},
+		// Cutting at 40 must not leave a trailing dash.
+		{strings.Repeat("a", 39) + " tail", strings.Repeat("a", 39)},
+		{strings.Repeat("word ", 20), "word-word-word-word-word-word-word-word"},
+	} {
+		got := Slug(tc.in)
+		if got != tc.want {
+			t.Errorf("Slug(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if len(got) > 40 || strings.HasPrefix(got, "-") || strings.HasSuffix(got, "-") {
+			t.Errorf("Slug(%q) = %q breaks the format", tc.in, got)
+		}
+	}
+}
+
+func TestSamePath(t *testing.T) {
+	dir := t.TempDir()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(dir, real) || !samePath(link, real) || !samePath(link+"/", real) {
+		t.Error("symlinked spellings of one directory must compare equal")
+	}
+	// A path that does not exist yet still compares through its parent.
+	if !samePath(filepath.Join(link, "new"), filepath.Join(real, "new")) {
+		t.Error("missing leaf under a symlink must compare equal")
+	}
+	if samePath(filepath.Join(real, "a"), filepath.Join(real, "b")) {
+		t.Error("different paths compared equal")
+	}
+}
+
+func TestEnsureWorktreeCreates(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/add-thing-ab12", Base: base}
+
+	head, reconciled, err := EnsureWorktree(t.Context(), repo, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled {
+		t.Error("first call reported reconciled")
+	}
+	if head != base {
+		t.Errorf("head = %s, want base %s", head, base)
+	}
+	if got := gitT(t, wt.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != wt.Branch {
+		t.Errorf("worktree is on %q, want %q", got, wt.Branch)
+	}
+	if got := gitT(t, wt.Path, "rev-parse", "HEAD"); got != base {
+		t.Errorf("worktree HEAD = %s, want %s", got, base)
+	}
+	if b, err := os.ReadFile(filepath.Join(wt.Path, "a.txt")); err != nil || string(b) != "one\ntwo\nthree\n" {
+		t.Errorf("worktree is missing the checked-out files: %v %q", err, b)
+	}
+	// --no-track: the branch has no upstream.
+	if out := gitT(t, repo, "for-each-ref", "--format=%(upstream)", "refs/heads/"+wt.Branch); out != "" {
+		t.Errorf("branch tracks %s", out)
+	}
+}
+
+func TestEnsureWorktreeIdempotent(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+
+	head, reconciled, err := EnsureWorktree(t.Context(), r.repo, r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reconciled || head != r.base {
+		t.Errorf("second call = %s, %v; want %s, true", head, reconciled, r.base)
+	}
+
+	// After the agent's work the reconcile reports the branch's current head.
+	writeFile(t, r.wt.Path, "work.txt", "work\n")
+	gitT(t, r.wt.Path, "add", "-A")
+	gitT(t, r.wt.Path, "commit", "-q", "-m", "work")
+	want := gitT(t, r.wt.Path, "rev-parse", "HEAD")
+	head, reconciled, err = EnsureWorktree(t.Context(), r.repo, r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reconciled || head != want {
+		t.Errorf("third call = %s, %v; want %s, true", head, reconciled, want)
+	}
+	if n := strings.Count(gitT(t, r.repo, "worktree", "list", "--porcelain"), "worktree "); n != 2 {
+		t.Errorf("%d worktrees listed, want 2", n)
+	}
+}
+
+func TestEnsureWorktreeRecoversBranchWithoutWorktree(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	// The crash left the branch behind: `git worktree add -b` made it, then died.
+	gitT(t, repo, "branch", wt.Branch, base)
+
+	head, reconciled, err := EnsureWorktree(t.Context(), repo, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled || head != base {
+		t.Errorf("got %s, %v; want %s, false", head, reconciled, base)
+	}
+	if got := gitT(t, wt.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != wt.Branch {
+		t.Errorf("worktree is on %q, want %q", got, wt.Branch)
+	}
+}
+
+func TestEnsureWorktreeRefusesForeignBranch(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	// A branch of that name exists but holds unrelated history.
+	gitT(t, repo, "checkout", "-q", "--orphan", "jackstay/x-ab12")
+	gitT(t, repo, "commit", "-q", "--allow-empty", "-m", "unrelated")
+	gitT(t, repo, "checkout", "-q", "main")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+
+	_, _, err := EnsureWorktree(t.Context(), repo, wt)
+	if !errors.Is(err, ErrDiverged) {
+		t.Fatalf("err = %v, want ErrDiverged", err)
+	}
+	if _, statErr := os.Stat(wt.Path); statErr == nil {
+		t.Error("a worktree was created on the unrelated branch")
+	}
+}
+
+func TestEnsureWorktreeRecoversDeletedDirectory(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// Someone removed the directory by hand; git still has it registered.
+	if err := os.RemoveAll(r.wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	head, reconciled, err := EnsureWorktree(t.Context(), r.repo, r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled || head != r.base {
+		t.Errorf("got %s, %v; want %s, false", head, reconciled, r.base)
+	}
+	if _, err := os.Stat(filepath.Join(r.wt.Path, "a.txt")); err != nil {
+		t.Errorf("worktree was not restored: %v", err)
+	}
+}
+
+func TestEnsureWorktreeRecoversStaleRegistrationElsewhere(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// The branch is still registered at an old path that no longer exists, and
+	// we are asked for a new path: git refuses until the old entry is pruned.
+	if err := os.RemoveAll(r.wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	moved := r.wt
+	moved.Path = filepath.Join(t.TempDir(), "run_01_moved")
+	head, reconciled, err := EnsureWorktree(t.Context(), r.repo, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled || head != r.base {
+		t.Errorf("got %s, %v; want %s, false", head, reconciled, r.base)
+	}
+	if got := gitT(t, moved.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != moved.Branch {
+		t.Errorf("worktree is on %q", got)
+	}
+}
+
+func TestEnsureWorktreeUsesEmptyLeftoverDirectory(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	// A half-finished add left the directory behind, not registered.
+	if err := os.MkdirAll(wt.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, repo, "branch", wt.Branch, base)
+	head, _, err := EnsureWorktree(t.Context(), repo, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != base {
+		t.Errorf("head = %s", head)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "README.md")); err != nil {
+		t.Errorf("checkout missing: %v", err)
+	}
+}
+
+func TestEnsureWorktreeKeepsForeignDirectory(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	writeFile(t, wt.Path, "precious.txt", "not ours\n")
+
+	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err == nil {
+		t.Fatal("want an error: the directory is occupied by something that is not a worktree")
+	}
+	if b, err := os.ReadFile(filepath.Join(wt.Path, "precious.txt")); err != nil || string(b) != "not ours\n" {
+		t.Errorf("the occupant was damaged: %v %q", err, b)
+	}
+}
+
+func TestEnsureWorktreeLockedIsRetryable(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	// An add that is still running (or died mid-checkout) leaves its worktree
+	// locked; returning it as done could hand out a half-populated tree.
+	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+
+	_, _, err := EnsureWorktree(t.Context(), repo, wt)
+	if !errors.Is(err, ErrRetryable) {
+		t.Errorf("err = %v, want ErrRetryable", err)
+	}
+	gitT(t, repo, "worktree", "unlock", wt.Path)
+	if _, reconciled, err := EnsureWorktree(t.Context(), repo, wt); err != nil || !reconciled {
+		t.Errorf("after unlock: reconciled=%v err=%v", reconciled, err)
+	}
+}
+
+func TestEnsureWorktreeWrongBranchAtPath(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	other := r.wt
+	other.Branch = "jackstay/other-cd34"
+	if _, _, err := EnsureWorktree(t.Context(), r.repo, other); err == nil {
+		t.Error("want an error when the path holds a different branch")
+	}
+}
+
+func TestEnsureWorktreeValidatesInput(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	abs := filepath.Join(t.TempDir(), "w")
+	for name, wt := range map[string]Worktree{
+		"relative path": {Path: "w", Branch: "b", Base: base},
+		"no branch":     {Path: abs, Base: base},
+		"no base":       {Path: abs, Branch: "b"},
+		"option branch": {Path: abs, Branch: "-x", Base: base},
+		"option base":   {Path: abs, Branch: "b", Base: "--detach"},
+	} {
+		if _, _, err := EnsureWorktree(t.Context(), repo, wt); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// snapshot captures everything about the user's checkout that the harness
+// promises not to disturb.
+type checkoutState struct {
+	headFile, branch, head, status string
+	index                          []byte
+	files                          map[string]string
+}
+
+func captureCheckout(t *testing.T, repo string) checkoutState {
+	t.Helper()
+	idx, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hf, err := os.ReadFile(filepath.Join(repo, ".git", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, name := range []string{"README.md", "a.txt", "staged.txt", "untracked.txt"} {
+		if b, err := os.ReadFile(filepath.Join(repo, name)); err == nil {
+			files[name] = string(b)
+		}
+	}
+	return checkoutState{
+		headFile: string(hf),
+		branch:   gitT(t, repo, "symbolic-ref", "HEAD"),
+		head:     gitT(t, repo, "rev-parse", "HEAD"),
+		status:   gitT(t, repo, "status", "--porcelain"),
+		index:    idx,
+		files:    files,
+	}
+}
+
+func TestEnsureWorktreeLeavesUserCheckoutAlone(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	// Make the checkout as awkward as possible: unstaged, staged and untracked work.
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\nfour\n")
+	writeFile(t, repo, "staged.txt", "staged\n")
+	gitT(t, repo, "add", "staged.txt")
+	writeFile(t, repo, "untracked.txt", "u\n")
+	before := captureCheckout(t, repo)
+
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	for i := 0; i < 2; i++ { // create, then reconcile
+		if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Harness work inside the worktree must not leak out either.
+	writeFile(t, wt.Path, "work.txt", "w\n")
+	if _, _, _, err := Commit(t.Context(), CommitSpec{
+		Worktree: wt.Path, Message: "work", InputCommit: base, EffectID: "e.1",
+		Run: "run_01", Stage: "implement", Journal: "j1", Branch: wt.Branch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	after := captureCheckout(t, repo)
+	if before.headFile != after.headFile || before.branch != after.branch || before.head != after.head {
+		t.Errorf("HEAD moved: %+v -> %+v", before, after)
+	}
+	if before.status != after.status {
+		t.Errorf("status changed:\n%s\n--\n%s", before.status, after.status)
+	}
+	if !bytes.Equal(before.index, after.index) {
+		t.Error("the user's index was rewritten")
+	}
+	for name, content := range before.files {
+		if after.files[name] != content {
+			t.Errorf("%s changed in the user's checkout", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(repo, "work.txt")); err == nil {
+		t.Error("worktree file appeared in the user's checkout")
+	}
+}
+
+func TestRemoveWorktreeMerged(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	writeFile(t, r.wt.Path, "work.txt", "w\n")
+	if _, _, _, err := Commit(t.Context(), r.spec("e.1")); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, r.repo, "merge", "-q", "--ff-only", r.wt.Branch)
+
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, true, r.wt.Branch, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.wt.Path); err == nil {
+		t.Error("worktree directory still exists")
+	}
+	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); strings.Contains(out, "run_01") {
+		t.Errorf("worktree still registered:\n%s", out)
+	}
+	if out := gitT(t, r.repo, "branch", "--list", r.wt.Branch); out != "" {
+		t.Errorf("merged branch was kept: %s", out)
+	}
+}
+
+func TestRemoveWorktreeUnmergedKeepsBranch(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	writeFile(t, r.wt.Path, "work.txt", "w\n")
+	tip, _, _, err := Commit(t.Context(), r.spec("e.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = RemoveWorktree(t.Context(), r.repo, r.wt.Path, true, r.wt.Branch, false)
+	if !errors.Is(err, ErrBranchUnmerged) {
+		t.Fatalf("err = %v, want ErrBranchUnmerged", err)
+	}
+	// Everything else was still cleaned up, and the work is safe on the branch.
+	if _, statErr := os.Stat(r.wt.Path); statErr == nil {
+		t.Error("worktree directory still exists")
+	}
+	if got := gitT(t, r.repo, "rev-parse", r.wt.Branch); got != tip {
+		t.Errorf("branch = %s, want %s", got, tip)
+	}
+
+	// Forced: the branch goes too. A second call is a no-op for the worktree.
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, true, r.wt.Branch, true); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "branch", "--list", r.wt.Branch); out != "" {
+		t.Errorf("forced removal kept the branch: %s", out)
+	}
+}
+
+func TestRemoveWorktreeKeepsBranchUnlessAsked(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, false, r.wt.Branch, true); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "branch", "--list", r.wt.Branch); out == "" {
+		t.Error("branch deleted although deleteBranch was false")
+	}
+}
+
+func TestRemoveWorktreeDirtyAndRunRefs(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// Uncommitted work and a failed-attempt snapshot: both go with `clean`.
+	writeFile(t, r.wt.Path, "wip.txt", "wip\n")
+	if _, err := SnapshotFailed(t.Context(), r.wt.Path, "run_01", "implement.1.a1"); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, r.repo, "update-ref", "refs/jackstay/run_02/failed/x", r.base) // another run's ref
+	if out := gitT(t, r.repo, "for-each-ref", "refs/jackstay/run_01/"); out == "" {
+		t.Fatal("fixture: snapshot ref missing")
+	}
+
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, true, r.wt.Branch, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.wt.Path); err == nil {
+		t.Error("dirty worktree was not removed")
+	}
+	if out := gitT(t, r.repo, "for-each-ref", "refs/jackstay/run_01/"); out != "" {
+		t.Errorf("run refs left behind:\n%s", out)
+	}
+	if out := gitT(t, r.repo, "for-each-ref", "refs/jackstay/run_02/"); out == "" {
+		t.Error("another run's refs were deleted")
+	}
+}
+
+func TestRemoveWorktreeAlreadyGone(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// Directory deleted behind git's back, then cleaned: prune handles it.
+	if err := os.RemoveAll(r.wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, false, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); strings.Contains(out, "run_01") {
+		t.Errorf("stale registration remains:\n%s", out)
+	}
+	// And never registered at all.
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, false, "", false); err != nil {
+		t.Errorf("second removal: %v", err)
+	}
+}
+
+func TestDeleteRunRefsRejectsBadNames(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	for _, run := range []string{"", ".", "..", "a/b", "x y", "-r", "a..b", "x.lock"} {
+		if err := DeleteRunRefs(t.Context(), repo, run); err == nil {
+			t.Errorf("DeleteRunRefs(%q): want an error", run)
+		}
+	}
+}

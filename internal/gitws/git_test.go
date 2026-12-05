@@ -1,0 +1,285 @@
+package gitws
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// testGitConfig is the throwaway global config every test runs under.
+const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
+
+// scrubbedGitEnv is every variable that could make git behave differently on
+// one machine than another, or act on a repository the test did not make.
+var scrubbedGitEnv = []string{
+	"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+	"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+	"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+}
+
+// TestMain gives the whole test binary a hermetic git: a global config with
+// the user's identity, no system config, and no inherited GIT_* variable.
+// Tests that need to change any of that use isolatedEnv; every other test
+// shares this environment and can run in parallel.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "gitws-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cfg := filepath.Join(home, "gitconfig")
+	if err := os.WriteFile(cfg, []byte(testGitConfig), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for k, v := range map[string]string{
+		"HOME":                home,
+		"XDG_CONFIG_HOME":     filepath.Join(home, "xdg"),
+		"GIT_CONFIG_GLOBAL":   cfg,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_OPTIONAL_LOCKS":  "0",
+	} {
+		os.Setenv(k, v)
+	}
+	for _, k := range scrubbedGitEnv {
+		os.Unsetenv(k)
+	}
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
+// testEnv marks the test as safe to run in parallel under the shared hermetic
+// git environment from TestMain. A test that must change that environment
+// (set a variable, edit the global config) calls isolatedEnv instead.
+func testEnv(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+}
+
+// isolatedEnv gives the test its own copy of the global git config and the
+// right to set environment variables, at the price of running serially. It
+// returns the path of the config so a test can append to it.
+func isolatedEnv(t *testing.T) string {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte(testGitConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	for _, k := range scrubbedGitEnv {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	return cfg
+}
+
+// gitT runs plain git (not the harness runner) in dir and returns trimmed
+// stdout; tests use it to build fixtures and to inspect results independently.
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s (in %s): %v\n%s", strings.Join(args, " "), dir, err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// initRepo makes a repository with one commit on main and returns its path.
+func initRepo(t *testing.T) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, repo, "init", "-q", "-b", "main", "--template=")
+	writeFile(t, repo, "README.md", "hello\n")
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+	return repo
+}
+
+// run is a repository with a run worktree already created from its first commit.
+type run struct {
+	repo string
+	base string
+	wt   Worktree
+}
+
+func newRun(t *testing.T) run {
+	t.Helper()
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/test-ab12", Base: base}
+	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
+		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	return run{repo: repo, base: base, wt: wt}
+}
+
+func (r run) spec(effect string) CommitSpec {
+	return CommitSpec{
+		Worktree:    r.wt.Path,
+		Message:     "implement: add feature",
+		InputCommit: r.base,
+		EffectID:    effect,
+		Run:         "run_01",
+		Stage:       "implement",
+		Journal:     "ab12cd34",
+		Branch:      r.wt.Branch,
+	}
+}
+
+func TestRunPrependsHarnessOverrides(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	for key, want := range map[string]string{
+		"core.hookspath": "/dev/null",
+		"commit.gpgsign": "false",
+		"gc.auto":        "0",
+	} {
+		out, err := call{dir: repo}.run(t.Context(), "config", "--get", key)
+		if err != nil {
+			t.Fatalf("config --get %s: %v", key, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestRunKeepsUserGlobalConfig(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	out, err := call{dir: repo}.run(t.Context(), "config", "--get", "user.email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "ada@example.com" {
+		t.Errorf("user.email = %q: the user's global config must stay visible", got)
+	}
+}
+
+func TestRunEnvironment(t *testing.T) {
+	isolatedEnv(t)
+	repo := initRepo(t)
+	other := initRepo(t)
+	// A daemon started from inside a git hook inherits these; they must not
+	// redirect harness git at some other repository.
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+
+	out, err := call{dir: repo}.run(t.Context(), "-c", "alias.printenv=!env", "printenv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(out)
+	for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("git environment lacks %s", want)
+		}
+	}
+	for _, bad := range []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE="} {
+		if strings.Contains(env, bad) {
+			t.Errorf("git environment still has %s", bad)
+		}
+	}
+	root, err := RepoRoot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(root, repo) {
+		t.Errorf("RepoRoot = %s, want %s: inherited GIT_DIR leaked", root, repo)
+	}
+}
+
+func TestRunErrorNamesCommandAndStderr(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	_, err := call{dir: repo}.run(t.Context(), "rev-parse", "--verify", "no-such-rev")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{"gitws:", "rev-parse --verify no-such-rev", "fatal:"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if errors.Is(err, ErrRetryable) {
+		t.Error("an unrelated failure must not be retryable")
+	}
+	var ge *Error
+	if !errors.As(err, &ge) || ge.ExitCode != 128 {
+		t.Errorf("want *Error with exit code 128, got %#v", ge)
+	}
+}
+
+func TestRunHonoursContext(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := call{dir: repo}.run(ctx, "status")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestRunStopsGitWhenContextEnds(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// An alias that would run for half a minute.
+	_, err := call{dir: repo}.run(ctx, "-c", "alias.slow=!sleep 30", "slow")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("run returned after %v: git was not stopped when the context ended", took)
+	}
+}
+
+func TestRunIndexLockIsRetryable(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	lockPath := gitT(t, r.wt.Path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+	if err := os.WriteFile(lockPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := call{dir: r.wt.Path}.run(t.Context(), "add", "-A")
+	if !errors.Is(err, ErrRetryable) {
+		t.Fatalf("err = %v, want ErrRetryable", err)
+	}
+	if !strings.Contains(err.Error(), "index.lock") {
+		t.Errorf("error should carry git's complaint, got %v", err)
+	}
+	// The harness never deletes someone else's lock.
+	if _, statErr := os.Stat(lockPath); statErr != nil {
+		t.Errorf("lock file was removed: %v", statErr)
+	}
+}

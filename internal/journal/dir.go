@@ -85,8 +85,9 @@ type Dir struct {
 
 	mu          sync.Mutex
 	ledger      *File
-	runs        map[string]*File // open runs
-	known       map[string]bool  // every run the ledger has created
+	runs        map[string]*File  // open runs
+	known       map[string]bool   // every run the ledger has created
+	roots       map[string]string // each known run's root: the hash of its ledger run.created
 	quarantined map[string]error
 	closed      bool
 }
@@ -130,6 +131,7 @@ func OpenDir(home string, opt DirOptions) (*Dir, error) {
 		lock:        lock,
 		runs:        map[string]*File{},
 		known:       map[string]bool{},
+		roots:       map[string]string{},
 		quarantined: map[string]error{},
 	}
 	ok := false
@@ -177,6 +179,7 @@ func OpenDir(home string, opt DirOptions) (*Dir, error) {
 	for _, run := range st.order {
 		d.known[run] = true
 		lr := st.runs[run]
+		d.roots[run] = lr.root
 		if lr.seal != nil {
 			continue
 		}
@@ -314,6 +317,7 @@ func (d *Dir) CreateRun(run string, ledgerData map[string]any, genesis Draft) (*
 		return nil, err
 	}
 	d.known[run] = true
+	d.roots[run] = recs[0].Hash
 	fpCreateAfterLedger.Hit()
 
 	f, err := d.writeGenesis(run, recs[0].Hash, genesis)
@@ -356,6 +360,22 @@ func (d *Dir) Runs() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Sorted(maps.Keys(d.runs))
+}
+
+// ReadRun reads the journal of any run the ledger created, open, sealed or
+// quarantined, as ReadFile does: it checks every link of the chain from the
+// run's root and calls fn for each good record. An unfinished last line is
+// not an error (it is a write in progress). A run the ledger never created
+// is an error matching fs.ErrNotExist.
+func (d *Dir) ReadRun(run string, fn func(Record) error) error {
+	d.mu.Lock()
+	root, ok := d.roots[run]
+	d.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("journal: no run %s: %w", run, fs.ErrNotExist)
+	}
+	_, err := ReadFile(d.runPath(run), root, fn)
+	return err
 }
 
 // Quarantined returns the runs OpenDir (or CreateRun) could not open, each

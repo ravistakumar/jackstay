@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -695,4 +696,36 @@ func TestCloseIsIdempotentAndReleasesEverything(t *testing.T) {
 		t.Errorf("daemon.stopped written %d times", n)
 	}
 	_ = run
+}
+
+// ReadRun reads any run the ledger created, open or sealed, verified from
+// its root, across a reopen; an unknown run is fs.ErrNotExist.
+func TestReadRun(t *testing.T) {
+	home := t.TempDir()
+	d := openDir(t, home, dirOptions())
+	open, f := createRun(t, d)
+	appendTo(t, f, 2)
+	sealed, g := createRun(t, d)
+	appendTo(t, g, 1)
+	if err := d.SealRun(sealed); err != nil {
+		t.Fatal(err)
+	}
+	check := func(d *Dir) {
+		t.Helper()
+		for run, n := range map[string]int{open: 3, sealed: 2} {
+			var got []Record
+			if err := d.ReadRun(run, func(r Record) error { got = append(got, r); return nil }); err != nil {
+				t.Fatalf("ReadRun(%s): %v", run, err)
+			}
+			if len(got) != n || got[0].Type != "run.created" || got[0].Run != run {
+				t.Fatalf("ReadRun(%s) = %v", run, types(got))
+			}
+		}
+		if err := d.ReadRun(id.New("run"), nil); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadRun(unknown) = %v, want fs.ErrNotExist", err)
+		}
+	}
+	check(d)
+	closeDir(t, d, true)
+	check(openDir(t, home, dirOptions()))
 }

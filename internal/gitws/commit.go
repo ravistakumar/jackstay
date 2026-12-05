@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -27,6 +25,10 @@ const (
 // effect's commit and found none, before anything is staged. Tests use it to
 // play a git child of a killed daemon finishing its commit at that moment.
 var afterReconcile func()
+
+// afterBranchCheck is a test seam: it runs right after the agent's HEAD was
+// found on the run branch.
+var afterBranchCheck func()
 
 // committerName is who the committer is on harness commits. The author stays
 // the user.
@@ -129,45 +131,76 @@ func committerEnv(ctx context.Context, g call) ([]string, error) {
 // Commit is the stage-boundary commit effect. It is safe to run again after a
 // crash, because it checks before it acts:
 //
-//  0. It binds c.Worktree to c.Repo. The directory it works in is c.Worktree,
-//     resolved; nothing the agent can write chooses a path. The main working
-//     tree is refused. Exactly one administrative directory of c.Repo must be
-//     registered for the path, git must list it, and the worktree's .git file
-//     and that directory's commondir file must point back at what git
-//     registered, or ErrDiverged is returned and nothing is run in the
-//     worktree. Every git command that follows is pinned to that repository,
-//     administrative directory and work tree (see bindWorktree).
-//  1. If HEAD is detached, is not on c.Branch, or does not descend from
-//     InputCommit, it returns ErrDiverged and changes nothing. This comes
-//     first, so a lost branch is never reported as a finished commit.
-//  2. If a commit in InputCommit..HEAD was made by jackstay and carries the
+//  0. It binds c.Worktree to c.Repo (see bindWorktree): the main working tree
+//     is refused, exactly one admin dir of c.Repo must be registered for the
+//     path, git must list it, and the worktree's .git file and the admin dir's
+//     commondir must point back at what git registered, or ErrDiverged is
+//     returned and nothing is run in the worktree.
+//  1. The agent's HEAD must name c.Branch (it is read once, as a regular file,
+//     and only compared), or ErrDiverged. While the agent's index.lock exists
+//     the result wraps ErrRetryable.
+//  2. old is the tip of refs/heads/<c.Branch>. If it does not descend from
+//     InputCommit, ErrDiverged, and nothing changes. This comes first, so a
+//     lost branch is never reported as a finished commit.
+//  3. If a commit in InputCommit..old was made by jackstay and carries the
 //     trailers Jackstay-Run, Jackstay-Stage and Jackstay-Effect equal to the
 //     spec's and a Jackstay-Journal that is one of c.Journals, that commit is
-//     the effect's result: it is returned with reconciled true and nothing is
-//     staged or committed. A commit that merely copies some of those trailers
-//     (the agent can commit with any message) does not count.
-//  3. Otherwise everything in the worktree is staged (`git add -A`). If nothing
-//     is staged it looks for the effect's commit once more (a git child of a
-//     killed daemon may have just made it) and, finding none, returns HEAD with
-//     empty true. If something is staged, it commits it with Message and the
-//     four trailers, the user as author and jackstay as committer, and returns
-//     the new commit.
+//     the effect's result: it is returned with reconciled true. A commit that
+//     merely copies some of those trailers (the agent can commit with any
+//     message) does not count.
+//  4. Otherwise, in a private GIT_DIR (see privateGit), old's tree is read
+//     into a private index and everything in the worktree is staged over it
+//     (`add -A`). If the tree is old's tree, nothing changed: it looks for the
+//     effect's commit once more (a git child of a killed daemon may have just
+//     made it) and, finding none, returns old with empty true. Otherwise it
+//     makes the commit with `commit-tree` (Message and the four trailers, the
+//     user as author and jackstay as committer, parent old) and moves the
+//     branch with `update-ref refs/heads/<c.Branch> <new> <old>`. If the
+//     branch moved meanwhile, the effect's commit is looked for again and
+//     returned if found; otherwise ErrDiverged.
+//  5. The agent's index is replaced, by a rename, with the private index, so
+//     the agent's `git status` is clean against the new commit.
 //
-// Hooks and signing are off. A failure caused by index.lock wraps ErrRetryable
-// and nothing is removed.
+// Harness git never runs with the agent's admin dir as GIT_DIR, so no file the
+// agent planted there (a symbolic link in place of index, COMMIT_EDITMSG or
+// logs/HEAD, or a config.worktree) is read or written by it, and the agent's
+// HEAD, even if rewritten after step 1, is not what moves: refs/heads/<Branch>
+// is named explicitly. Hooks and signing are off.
 func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconciled bool, err error) {
 	if err := c.validate(); err != nil {
 		return "", false, false, err
 	}
-	g, err := bindWorktree(ctx, c.Repo, c.Worktree)
+	b, err := bindWorktree(ctx, c.Repo, c.Worktree)
 	if err != nil {
 		return "", false, false, err
 	}
-	if err := checkNotDiverged(ctx, g, c); err != nil {
+	if err := b.requireOnBranch(c.Branch); err != nil {
 		return "", false, false, err
 	}
+	if err := b.requireIndexUnlocked(); err != nil {
+		return "", false, false, err
+	}
+	g, err := b.openPrivate(c.Branch)
+	if err != nil {
+		return "", false, false, err
+	}
+	defer g.close()
+	old, err := g.tip(ctx, c.Branch)
+	if err != nil {
+		return "", false, false, err
+	}
+	if afterBranchCheck != nil {
+		afterBranchCheck()
+	}
+	descends, err := isAncestor(ctx, g.call, c.InputCommit, old)
+	if err != nil {
+		return "", false, false, err
+	}
+	if !descends {
+		return "", false, false, fmt.Errorf("%w: the run branch %s does not descend from %s", ErrDiverged, c.Branch, c.InputCommit)
+	}
 
-	found, err := findEffectCommit(ctx, g, c)
+	found, err := findEffectCommit(ctx, g.call, c, old)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -178,51 +211,68 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 		afterReconcile()
 	}
 
-	if _, err := g.run(ctx, "add", "-A"); err != nil {
+	tree, err := g.stage(ctx, old)
+	if err != nil {
 		return "", false, false, err
 	}
-	// Submodule-ignore settings (diff.ignoreSubmodules, .gitmodules) must not
-	// make a changed gitlink look like no change.
-	_, err = g.run(ctx, "diff", "--cached", "--quiet", "--ignore-submodules=none")
-	switch {
-	case err == nil: // nothing staged
-		if found, err := findEffectCommit(ctx, g, c); err != nil {
-			return "", false, false, err
-		} else if found != "" {
-			return found, false, true, nil
-		}
-		head, err := g.run(ctx, "rev-parse", "HEAD")
-		if err != nil {
-			return "", false, false, err
-		}
-		return oneLine(head), true, false, nil
-	case exitCode(err) != 1: // 1 means there are staged changes
+	oldTree, err := g.treeOf(ctx, old)
+	if err != nil {
 		return "", false, false, err
+	}
+	if tree == oldTree { // nothing to commit
+		found, err := findRacingCommit(ctx, g, c, old)
+		if err != nil || found != "" {
+			return found, false, found != "", err
+		}
+		return old, true, false, nil
 	}
 
-	env, err := committerEnv(ctx, g)
+	sha, err = g.commitTree(ctx, tree, old, c.message())
 	if err != nil {
 		return "", false, false, err
 	}
-	committer := g.with(env...).feeding(c.message())
-	if _, err := committer.run(ctx, "commit", "--no-verify", "--cleanup=verbatim", "-F", "-"); err != nil {
+	if err := g.moveBranch(ctx, c.Branch, sha, old, "jackstay: commit "+c.EffectID); err != nil {
+		if errors.Is(err, ErrDiverged) {
+			if found, ferr := findRacingCommit(ctx, g, c, old); ferr == nil && found != "" {
+				return found, false, true, nil
+			}
+		}
 		return "", false, false, err
 	}
-	head, err := g.run(ctx, "rev-parse", "HEAD")
-	if err != nil {
+	if err := b.installIndex(g.index()); err != nil {
 		return "", false, false, err
 	}
-	return oneLine(head), false, false, nil
+	return sha, false, false, nil
 }
 
-// findEffectCommit looks in InputCommit..HEAD for the commit this effect made:
+// findRacingCommit is the second look for the effect's commit, made when the
+// harness is about to report an empty commit or has lost the race to move the
+// branch. If the branch is still at old it returns "". If it has moved, it
+// returns the effect's commit in InputCommit..<new tip>, or ErrDiverged when
+// there is none.
+func findRacingCommit(ctx context.Context, g privateGit, c CommitSpec, old string) (string, error) {
+	now, err := g.tip(ctx, c.Branch)
+	if err != nil {
+		return "", err
+	}
+	if now == old {
+		return "", nil
+	}
+	found, err := findEffectCommit(ctx, g.call, c, now)
+	if err != nil || found != "" {
+		return found, err
+	}
+	return "", fmt.Errorf("%w: the run branch %s moved from %s to %s during the commit", ErrDiverged, c.Branch, old, now)
+}
+
+// findEffectCommit looks in InputCommit..tip for the commit this effect made:
 // committed by jackstay, with this run, stage and effect, and a journal hash
 // from the request list. --grep only narrows the search; each candidate's
 // trailers are then read the way git reads them and compared exactly, so "a.1"
 // never matches "a.10" and a mention in the message body never counts.
-func findEffectCommit(ctx context.Context, g call, c CommitSpec) (string, error) {
+func findEffectCommit(ctx context.Context, g call, c CommitSpec, tip string) (string, error) {
 	out, err := g.run(ctx, "log", "--format=%H%x00%cn", "--fixed-strings",
-		"--grep="+TrailerEffect+": "+c.EffectID, c.InputCommit+"..HEAD", "--")
+		"--grep="+TrailerEffect+": "+c.EffectID, c.InputCommit+".."+tip, "--")
 	if err != nil {
 		return "", err
 	}
@@ -241,42 +291,6 @@ func findEffectCommit(ctx context.Context, g call, c CommitSpec) (string, error)
 		}
 	}
 	return "", nil
-}
-
-// requireOnBranch returns ErrDiverged unless HEAD, in the worktree g is bound
-// to, is the branch refs/heads/<branch>. The agent can check out another
-// branch in its worktree, and the harness must not commit to that one.
-func requireOnBranch(ctx context.Context, g call, branch string) error {
-	if branch == "" || strings.HasPrefix(branch, "-") {
-		return fmt.Errorf("gitws: invalid run branch %q", branch)
-	}
-	out, err := g.run(ctx, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil {
-		if exitCode(err) == 1 {
-			return fmt.Errorf("%w: HEAD is detached", ErrDiverged)
-		}
-		return notRepo(g.dir, err)
-	}
-	if ref := oneLine(out); ref != "refs/heads/"+branch {
-		return fmt.Errorf("%w: HEAD is on %s, not on the run branch %s", ErrDiverged, ref, branch)
-	}
-	return nil
-}
-
-// checkNotDiverged returns ErrDiverged unless HEAD is on the run branch and
-// descends from the stage's starting commit.
-func checkNotDiverged(ctx context.Context, g call, c CommitSpec) error {
-	if err := requireOnBranch(ctx, g, c.Branch); err != nil {
-		return err
-	}
-	descends, err := isAncestor(ctx, g, c.InputCommit, "HEAD")
-	if err != nil {
-		return err
-	}
-	if !descends {
-		return fmt.Errorf("%w: HEAD does not descend from %s", ErrDiverged, c.InputCommit)
-	}
-	return nil
 }
 
 // Trailers returns the trailers of commit sha in repo, as git parses them
@@ -306,16 +320,15 @@ func trailers(ctx context.Context, g call, sha string) (map[string]string, error
 
 // SnapshotFailed saves the whole state of a failed attempt's worktree, staged,
 // unstaged and untracked files alike (ignored files excepted), as a commit on
-// top of HEAD that no branch points at, and keeps it alive with the ref
-// refs/jackstay/<run>/failed/<attempt>. It uses a temporary index, so the
-// worktree, its index and its branch are not disturbed. It returns the
-// snapshot's SHA.
+// top of the run branch's tip that no branch points at, and keeps it alive with
+// the ref refs/jackstay/<run>/failed/<attempt>. It returns the snapshot's SHA.
 //
-// The worktree is bound to repo as Commit binds it (see there): the main
-// working tree is refused, ErrDiverged is returned for a path with no single
-// registration or whose links were rewritten, and ErrDiverged again unless
-// HEAD of the worktree is the run's branch. The snapshot ref is written to
-// repo, never to a repository the worktree names.
+// The worktree is bound to repo as Commit binds it (see there), and the
+// agent's HEAD must name branch, or ErrDiverged. The tree is built in a private
+// GIT_DIR with a private index (read-tree of the branch tip, `add -A`,
+// write-tree, commit-tree), so the worktree, the agent's index and HEAD, and
+// the branch are not disturbed, and nothing in the agent's admin dir is read
+// or written. The ref is created in repo, create-only.
 //
 // It is safe to repeat: if the ref already exists its commit is returned and
 // nothing is rewritten, so a snapshot taken before a crash is never replaced
@@ -327,12 +340,24 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 	if err := checkRefComponent("attempt", attempt); err != nil {
 		return "", err
 	}
-	g, err := bindWorktree(ctx, repo, worktree)
+	b, err := bindWorktree(ctx, repo, worktree)
 	if err != nil {
 		return "", err
 	}
-	if err := requireOnBranch(ctx, g, branch); err != nil {
+	if err := b.requireOnBranch(branch); err != nil {
 		return "", err
+	}
+	g, err := b.openPrivate(branch)
+	if err != nil {
+		return "", err
+	}
+	defer g.close()
+	old, err := g.tip(ctx, branch)
+	if err != nil {
+		return "", err
+	}
+	if afterBranchCheck != nil {
+		afterBranchCheck()
 	}
 	ref := "refs/jackstay/" + run + "/failed/" + attempt
 	out, err := g.run(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
@@ -343,36 +368,17 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 		return "", notRepo(worktree, err)
 	}
 
-	tmp, err := os.MkdirTemp("", "jackstay-snapshot-")
-	if err != nil {
-		return "", fmt.Errorf("gitws: snapshot: %w", err)
-	}
-	defer os.RemoveAll(tmp)
-	scratch := g.with("GIT_INDEX_FILE=" + filepath.Join(tmp, "index"))
-	if _, err := scratch.run(ctx, "read-tree", "HEAD"); err != nil {
-		return "", err
-	}
-	if _, err := scratch.run(ctx, "add", "-A"); err != nil {
-		return "", err
-	}
-	tree, err := scratch.run(ctx, "write-tree")
-	if err != nil {
-		return "", err
-	}
-
-	env, err := committerEnv(ctx, g)
+	tree, err := g.stage(ctx, old)
 	if err != nil {
 		return "", err
 	}
 	msg := fmt.Sprintf("jackstay: snapshot of failed attempt %s\n\n%s: %s\n", attempt, TrailerRun, run)
-	committer := g.with(env...).feeding([]byte(msg))
-	out, err = committer.run(ctx, "commit-tree", oneLine(tree), "-p", "HEAD", "-F", "-")
+	sha, err = g.commitTree(ctx, tree, old, []byte(msg))
 	if err != nil {
 		return "", err
 	}
-	sha = oneLine(out)
 	// The empty old value makes this create-only.
-	if _, err := g.run(ctx, "update-ref", ref, sha, ""); err != nil {
+	if _, err := g.run(ctx, "update-ref", "--no-deref", ref, sha, ""); err != nil {
 		return "", err
 	}
 	return sha, nil
@@ -383,26 +389,63 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 // removed. Files git ignores (build caches, say) are left alone. Take a
 // SnapshotFailed first; the removed files live on in it.
 //
-// The worktree is bound to repo as Commit binds it: it refuses the main
-// working tree of a repository, which is the user's checkout, and any path
-// that is not a registered linked worktree of repo (a subdirectory included,
-// which is ErrDiverged); it returns ErrDiverged if the worktree's links were
-// rewritten, and again unless HEAD of the worktree is the run's branch.
+// The worktree is bound to repo as Commit binds it: the main working tree, a
+// path that is not a registered linked worktree of repo (a subdirectory
+// included, which is ErrDiverged) and rewritten links are refused, and the
+// agent's HEAD must name branch, or ErrDiverged. While the agent's index.lock
+// exists the result wraps ErrRetryable.
+//
+// In a private GIT_DIR it reads the branch tip old into a private index, runs
+// `read-tree -u --reset <sha>` (which updates the work tree), moves the branch
+// with `update-ref refs/heads/<branch> <sha> <old>` (ErrDiverged if it moved
+// meanwhile), runs `clean`, and gives the agent the resulting index by a
+// rename. Nothing in the agent's admin dir is written but that index, and the
+// agent's HEAD is not what moves.
 func ResetHard(ctx context.Context, repo, worktree, branch, sha string) error {
 	if sha == "" || strings.HasPrefix(sha, "-") {
 		return fmt.Errorf("gitws: invalid commit %q", sha)
 	}
-	g, err := bindWorktree(ctx, repo, worktree)
+	b, err := bindWorktree(ctx, repo, worktree)
 	if err != nil {
 		return err
 	}
-	if err := requireOnBranch(ctx, g, branch); err != nil {
+	if err := b.requireOnBranch(branch); err != nil {
 		return err
 	}
-	if _, err := g.run(ctx, "reset", "--hard", "--quiet", sha, "--"); err != nil {
+	if err := b.requireIndexUnlocked(); err != nil {
 		return err
 	}
-	// :/ is the whole tree, whichever subdirectory worktree names.
-	_, err = g.run(ctx, "clean", "--force", "-d", "--quiet", "--", ":/")
-	return err
+	g, err := b.openPrivate(branch)
+	if err != nil {
+		return err
+	}
+	defer g.close()
+	old, err := g.tip(ctx, branch)
+	if err != nil {
+		return err
+	}
+	out, err := g.run(ctx, "rev-parse", "--verify", sha+"^{commit}")
+	if err != nil {
+		return err
+	}
+	target := oneLine(out)
+	if afterBranchCheck != nil {
+		afterBranchCheck()
+	}
+	// The private index starts as old's tree, so files tracked there and not
+	// in target are removed by the reset, ignored or not, as reset --hard does.
+	if _, err := g.run(ctx, "read-tree", old); err != nil {
+		return err
+	}
+	if _, err := g.run(ctx, "read-tree", "-u", "--reset", target); err != nil {
+		return err
+	}
+	if err := g.moveBranch(ctx, branch, target, old, "jackstay: reset to "+target); err != nil {
+		return err
+	}
+	// :/ is the whole work tree.
+	if _, err := g.run(ctx, "clean", "--force", "-d", "--quiet", "--", ":/"); err != nil {
+		return err
+	}
+	return b.installIndex(g.index())
 }

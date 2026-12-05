@@ -5,25 +5,48 @@
 // the first with GIT_ATTR_SOURCE, and `git merge-tree --write-tree` needs 2.38.
 //
 // jackstay never touches the user's checkout, index or current branch. Every
-// run gets its own linked worktree, and the functions that change files
-// (Commit, ResetHard) refuse the main working tree of a repository.
+// run gets its own linked worktree, and the functions that work in one
+// (Commit, ResetHard, SnapshotFailed) refuse the main working tree of a
+// repository.
 //
-// The agent can write inside its worktree, including the .git file that says
-// which repository and administrative directory git uses there, the worktree's
-// own config, which can name the work tree, and the administrative directory
-// itself, whose gitdir file registers the worktree's path (with ".." and
-// symbolic links, if it likes). So nothing read from there is allowed to choose
-// a path or a repository. Commit, ResetHard and SnapshotFailed take the user's
-// repository (CommitSpec.Repo, or the repo argument) and work in the caller's
-// worktree path, resolved. They refuse the main working tree, find the one
-// administrative directory of the repository registered for that path (none,
-// or several, is ErrDiverged), return ErrDiverged if the worktree's .git file
-// or the directory's commondir file no longer point back at what git
-// registered, and run every command with GIT_DIR, GIT_COMMON_DIR and
-// GIT_WORK_TREE set to the registered values. They also return ErrDiverged
-// unless HEAD is the run's branch. The commit reconcile trusts only commits
-// that jackstay made and whose trailers match the effect, run, stage and
-// journal hash: a trailer the agent can copy from the preamble is not enough.
+// The agent can write anything in its worktree and in the administrative
+// directory git keeps for it, <common>/worktrees/<id>: the worktree's .git
+// file, the registered path (gitdir), commondir, HEAD, the index,
+// config.worktree and logs, or symbolic links in place of any of them. It
+// cannot write <common> itself or <common>/worktrees. Commit, ResetHard and
+// SnapshotFailed take the user's repository (CommitSpec.Repo, or the repo
+// argument) and the worktree path from their caller, and:
+//
+//   - refuse the main working tree, find the one administrative directory of
+//     the repository registered for the resolved path (none, or several, is
+//     ErrDiverged), and return ErrDiverged if the worktree's .git file or the
+//     directory's commondir no longer point back at what git registered. These
+//     files, and the agent's HEAD below, are compared with paths and names the
+//     harness already has; none of them is used as a path.
+//   - read the agent's HEAD once, only if it is a regular file, and return
+//     ErrDiverged unless it names the run's branch.
+//   - run git with GIT_DIR set to a private directory the harness makes in its
+//     own temp dir for the one operation (commondir naming the repository,
+//     HEAD on the run branch, a private index) and GIT_WORK_TREE set to the
+//     resolved caller path. These commands never see the agent's
+//     administrative directory, so they neither read nor write anything there:
+//     not the index, COMMIT_EDITMSG, logs/HEAD or ORIG_HEAD, and not
+//     config.worktree. (The `git worktree list` that finds the registration
+//     runs in the user's repository and only reads.)
+//   - change only refs/heads/<run branch>, with `update-ref <new> <old>` (a
+//     branch that moved meanwhile is ErrDiverged), and refs/jackstay/<run>/...,
+//     plus objects. Commits are made with commit-tree, never through HEAD.
+//   - write one file in the administrative directory: the agent's index, after
+//     Commit and ResetHard, replaced by a rename so that a symbolic link there
+//     is replaced and not followed.
+//
+// Inside the work tree, git's own rules about symbolic links apply to the
+// files it writes. The repository's config and the user's global config are
+// trusted: a filter they define still runs on `git add`, which is why the
+// agent's sandbox must not be able to write <common>. The commit reconcile
+// trusts only commits that jackstay made and whose trailers match the effect,
+// run, stage and journal hash: a trailer the agent can copy from the preamble
+// is not enough.
 //
 // Each side effect is written to be repeated safely after a crash, so it first
 // looks at git to see whether its work is already done, and only then acts:

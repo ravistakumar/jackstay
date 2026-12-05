@@ -328,6 +328,14 @@ func DeleteRunRefs(ctx context.Context, repo, run string) error {
 // merged into the HEAD of repo or force is set. When it keeps an unmerged
 // branch it still does everything above and returns an error wrapping
 // ErrBranchUnmerged. A branch that does not exist is not an error.
+//
+// The worktree is removed only through a registration that git lists, not
+// stale, whose path resolves to path. If the agent rewrote its registration,
+// none does, and nothing at path is removed (it is never removed through what
+// the agent wrote). If path still exists afterwards, the run's refs are
+// deleted, the branch is kept, and the error wraps ErrDiverged and names the
+// directory left behind, for the user to remove by hand; calling again once it
+// is gone finishes the clean.
 func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bool, branch string, force bool) error {
 	if err := checkRefComponent("run", run); err != nil {
 		return err
@@ -365,6 +373,12 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	}
 	if err := DeleteRunRefs(ctx, repo, run); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%w: %s is still there: git has no intact registration for it (was it rewritten?), "+
+			"so it was not removed; remove it by hand and clean again", ErrDiverged, path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("gitws: %w", err)
 	}
 	if !deleteBranch || branch == "" {
 		return nil

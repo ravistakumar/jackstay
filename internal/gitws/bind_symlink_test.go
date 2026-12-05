@@ -95,8 +95,9 @@ func TestSymlinkAndDotDotInTheRegisteredGitdirAreRefused(t *testing.T) {
 
 				// jackstay clean must not follow the rewritten registration into
 				// the victim either.
-				if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", false, "", false); err != nil {
-					t.Logf("RemoveWorktree: %v", err)
+				// It says it left the worktree behind.
+				if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", false, "", false); !errors.Is(err, ErrDiverged) {
+					t.Errorf("RemoveWorktree: err = %v, want ErrDiverged", err)
 				}
 				sameFingerprint(t, "the victim", victimBefore, fingerprint(t, victim, nil))
 				if _, err := os.Stat(filepath.Join(victim, "deep", "inner.txt")); err != nil {

@@ -26,7 +26,8 @@ import (
 // refs in <common>, and files in the work tree.
 type privateGit struct {
 	call
-	dir string
+	dir  string
+	repo string // the user's repository, where identity is looked up
 }
 
 // openPrivate makes the private GIT_DIR for an operation on b's worktree,
@@ -47,8 +48,16 @@ func (b binding) openPrivate(branch string) (privateGit, error) {
 		}
 	}
 	return privateGit{
-		call: call{dir: b.wt, env: []string{"GIT_DIR=" + dir, "GIT_WORK_TREE=" + b.wt}},
+		call: call{
+			dir: b.wt,
+			env: []string{"GIT_DIR=" + dir, "GIT_WORK_TREE=" + b.wt},
+			// A split index refers to a sharedindex file beside it, which
+			// would stay in this directory: the index installIndex hands
+			// the agent must be whole.
+			args: []string{"-c", "core.splitIndex=false"},
+		},
 		dir:  dir,
+		repo: b.repo,
 	}, nil
 }
 
@@ -96,11 +105,12 @@ func (p privateGit) stage(ctx context.Context, commit string) (string, error) {
 	return oneLine(out), nil
 }
 
-// commitTree makes a commit of tree with parent and message, the user as
-// author and jackstay as committer, and returns it. Nothing but the object is
+// commitTree makes a commit of tree with parent and message, the user's
+// identity in the user's repository as author and jackstay as committer (see
+// harnessIdentity), and returns it. Nothing but the object is
 // written: no ref, no COMMIT_EDITMSG, no reflog.
 func (p privateGit) commitTree(ctx context.Context, tree, parent string, message []byte) (string, error) {
-	env, err := committerEnv(ctx, p.call)
+	env, err := harnessIdentity(ctx, p.repo)
 	if err != nil {
 		return "", err
 	}

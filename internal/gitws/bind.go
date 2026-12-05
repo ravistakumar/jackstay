@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -21,6 +20,7 @@ const maxLinkFile = 64 << 10
 // holds paths, not a runner: harness git never runs with the worktree's admin
 // directory as GIT_DIR (see openPrivate).
 type binding struct {
+	repo   string // the user's repository, as the caller gave it
 	wt     string // the caller's worktree path, resolved; the work tree
 	admin  string // git's administrative directory for wt; checked, never a GIT_DIR
 	common string // the repository's common git directory
@@ -38,22 +38,23 @@ type binding struct {
 //  1. The work tree is the caller's path, resolved with filepath.EvalSymlinks
 //     before anything is collapsed. Its parent is outside what the agent can
 //     write, so the result is the one directory it names.
-//  2. git, asked in repo (which must not be inside the worktree), must not say
-//     the path is the repository's main working tree. The admin dir is the one
+//  2. The path must not be repo's main working tree (the common dir's parent,
+//     or core.worktree; read from repo's config). The admin dir is the one
 //     real directory under <common>/worktrees whose gitdir file, resolved the
-//     same way, names that path. None, or more than one, is ErrDiverged. git
-//     must also list the path (resolved, not prunable).
+//     same way, names that path, read by the harness without blocking (see
+//     registration), not through `git worktree list`. None, or more than one,
+//     is ErrDiverged.
 //  3. The worktree's .git file and the admin dir's commondir file must point
-//     back at that admin dir and at <common>, or ErrDiverged is returned.
+//     back at that admin dir and at <common>, or ErrDiverged is returned. (A
+//     registration git would call prunable, its .git gone, fails here.)
 //
 // The files read here (gitdir, commondir, .git, and later HEAD) are only
 // compared with paths the harness already has; none of them is used as a
-// path. The admin dir itself is never made git's GIT_DIR: the commands that
-// stage, commit and reset run in a private one (openPrivate), so nothing in
-// it, symbolic links and config.worktree included, is read or written by them.
-// (`git worktree list`, run here in repo, reads the registrations and writes
-// nothing.) The only write the harness makes in the admin dir is replacing the
-// agent's index by a rename (installIndex).
+// path. No git command reads the admin dir: the registrations are read by the
+// harness, and the commands that stage, commit and reset run in a private
+// GIT_DIR (openPrivate), so nothing in it, symbolic links and config.worktree
+// included, is read or written by them. The only write the harness makes in
+// the admin dir is replacing the agent's index by a rename (installIndex).
 //
 // A rogue agent can deny service to a sibling run: by rewriting its own
 // gitdir file to name the sibling's worktree, it makes two admin dirs claim
@@ -79,68 +80,28 @@ func bindWorktree(ctx context.Context, repo, worktree string) (binding, error) {
 		return binding{}, fmt.Errorf("gitws: repository %s is inside the worktree %s, which the agent can write; "+
 			"pass the user's repository", repo, worktree)
 	}
-	out, err := call{dir: repo}.run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, cfg, err := readRepo(ctx, repo)
 	if err != nil {
-		return binding{}, notRepo(repo, err)
-	}
-	common, err := filepath.EvalSymlinks(oneLine(out))
-	if err != nil {
-		return binding{}, fmt.Errorf("gitws: git directory of repository %s: %w", repo, err)
+		return binding{}, err
 	}
 	if inside(common, wt) {
 		return binding{}, fmt.Errorf("gitws: the git directory %s of repository %s is inside the worktree %s, "+
 			"which the agent can write; pass the user's repository", common, repo, worktree)
 	}
-	if err := requireFilesRefs(ctx, repo); err != nil {
+	if err := cfg.requireFilesRefs(repo); err != nil {
 		return binding{}, err
 	}
-
-	list, err := listWorktrees(ctx, repo)
-	if err != nil {
-		return binding{}, err
-	}
-	var entry *listed
-	for i := range list {
-		if p, ok := resolveListed(list[i].Path); ok && sameDir(p, wt) {
-			entry = &list[i]
-			break
-		}
-	}
-	if entry != nil && entry.Main {
+	if main := cfg.mainWorktree(common); main != "" && sameDir(main, wt) {
 		return binding{}, fmt.Errorf("gitws: %s is the main working tree of its repository, not a jackstay worktree; refusing to change it", worktree)
 	}
-
 	admin, err := adminDir(common, wt)
 	if err != nil {
 		return binding{}, err
 	}
-	switch {
-	case entry == nil:
-		return binding{}, fmt.Errorf("%w: git does not list %s as a worktree of %s", ErrDiverged, worktree, repo)
-	case entry.Prunable:
-		return binding{}, fmt.Errorf("%w: git says the registration of %s is stale", ErrDiverged, worktree)
-	}
 	if err := checkLinkBack(wt, admin, common); err != nil {
 		return binding{}, err
 	}
-	return binding{wt: wt, admin: admin, common: common}, nil
-}
-
-// requireFilesRefs refuses a repository that keeps its refs in reftable. There
-// a worktree's HEAD lives in a binary table in its admin dir, not in the HEAD
-// file the harness reads, and a private GIT_DIR would need a table of its own.
-func requireFilesRefs(ctx context.Context, repo string) error {
-	out, err := call{dir: repo}.run(ctx, "config", "--get", "extensions.refStorage")
-	switch {
-	case exitCode(err) == 1: // not set: the files backend
-		return nil
-	case err != nil:
-		return err
-	}
-	if f := strings.ToLower(oneLine(out)); f != "files" {
-		return fmt.Errorf("gitws: repository %s stores refs in %q; only the files backend is supported", repo, f)
-	}
-	return nil
+	return binding{repo: repo, wt: wt, admin: admin, common: common}, nil
 }
 
 // requireOnBranch returns ErrDiverged unless the agent's HEAD is the branch
@@ -184,17 +145,6 @@ func (b binding) requireIndexUnlocked() error {
 	return fmt.Errorf("gitws: %w", err)
 }
 
-// resolveListed resolves a path from `git worktree list`, which prints the
-// gitdir files' contents as written. One with a ".." component is not a path
-// git made, so it is not one the harness considers.
-func resolveListed(p string) (string, bool) {
-	if !filepath.IsAbs(p) || hasDotDot(p) {
-		return "", false
-	}
-	r, err := filepath.EvalSymlinks(p)
-	return r, err == nil
-}
-
 // adminDir finds the administrative directory registered for the linked
 // worktree wt (already resolved): the one directory <common>/worktrees/<name>
 // whose gitdir file names wt/.git, with every symbolic link in the name
@@ -203,26 +153,14 @@ func resolveListed(p string) (string, bool) {
 // registrations, git's own record of this worktree can no longer be told.
 func adminDir(common, wt string) (string, error) {
 	root := filepath.Join(common, "worktrees")
-	entries, err := os.ReadDir(root)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("gitws: %w", err)
+	regs, err := readRegistrations(common)
+	if err != nil {
+		return "", err
 	}
 	var found []string
-	for _, e := range entries {
-		if !e.IsDir() { // a symbolic link to a directory is not an admin dir
-			continue
-		}
-		dir := filepath.Join(root, e.Name())
-		text, err := readSmallFile(filepath.Join(dir, "gitdir"))
-		if err != nil {
-			continue
-		}
-		parent, ok := strings.CutSuffix(text, "/.git")
-		if !ok {
-			continue
-		}
-		if p, err := resolveLink(parent, dir); err == nil && sameDir(p, wt) {
-			found = append(found, dir)
+	for _, r := range regs {
+		if r.path != "" && sameDir(r.path, wt) {
+			found = append(found, r.admin)
 		}
 	}
 	switch len(found) {
@@ -332,11 +270,6 @@ func resolveLink(text, base string) (string, error) {
 		full = base + string(filepath.Separator) + text
 	}
 	return filepath.EvalSymlinks(full)
-}
-
-// hasDotDot reports whether p has a ".." component.
-func hasDotDot(p string) bool {
-	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
 }
 
 // sameDir reports whether a and b, which have both been resolved, are the same

@@ -485,31 +485,69 @@ func TestCommitReconcilesUnderAnEarlierRequest(t *testing.T) {
 	}
 }
 
+// The branch moves between Commit's first search for the effect's commit and
+// the moment it would report an empty commit or move the branch: a git child
+// of a killed daemon finishing the effect's commit, or the agent's own commit.
+// The first is the effect's result; the second is a diverged workspace.
 func TestCommitFindsRacingChildCommitBeforeReportingEmpty(t *testing.T) {
-	isolatedEnv(t) // serial: it sets a package-level hook
-	r := newRun(t)
-	writeFile(t, r.wt.Path, "f.txt", "x\n")
-	spec := r.spec("implement.1.commit")
-	var racer string
-	afterReconcile = func() {
-		// A git child of the killed daemon finishes the commit just after
-		// Commit looked for it and before Commit stages anything.
-		racer = forge(t, r.wt.Path, string(spec.message()), committerName)
-	}
-	t.Cleanup(func() { afterReconcile = nil })
+	for _, tc := range []struct {
+		name string
+		// dirty: the worktree has a change, so Commit's tree differs from the
+		// branch tip's and it reaches update-ref, whose compare-and-swap is
+		// lost. Clean: the tree is unchanged, so it is on the empty path.
+		dirty bool
+		// effect: the racing commit is the effect's (jackstay, exact trailers).
+		effect bool
+	}{
+		{"tree unchanged, branch moved to the effect's commit", false, true},
+		{"tree changed, swap lost to the effect's commit", true, true},
+		{"tree unchanged, branch moved by the agent", false, false},
+		{"tree changed, swap lost to the agent", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedEnv(t) // serial: it sets a package-level hook
+			r := newRun(t)
+			if tc.dirty {
+				writeFile(t, r.wt.Path, "f.txt", "x\n")
+			}
+			spec := r.spec("implement.1.commit")
+			message, committer := string(spec.message()), committerName
+			if !tc.effect {
+				message, committer = "the agent's own commit", "Ada Lovelace"
+			}
+			var racer string
+			afterReconcile = func() {
+				// The racing commit is made just after Commit looked for the
+				// effect's commit and before it stages anything. It holds
+				// exactly what the worktree holds, as a git child of the killed
+				// daemon would have committed it.
+				gitT(t, r.wt.Path, "add", "-A")
+				gitEnvT(t, r.wt.Path, []string{"GIT_COMMITTER_NAME=" + committer}, "commit", "-q", "--allow-empty", "-m", message)
+				racer = gitT(t, r.wt.Path, "rev-parse", "HEAD")
+			}
+			t.Cleanup(func() { afterReconcile = nil })
 
-	sha, empty, reconciled, err := Commit(t.Context(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if racer == "" {
-		t.Fatal("fixture: the hook did not run")
-	}
-	if empty || !reconciled || sha != racer {
-		t.Errorf("got %s empty=%v reconciled=%v; want %s, false, true", sha, empty, reconciled, racer)
-	}
-	if n := commitCount(t, r.wt.Path, r.base); n != "1" {
-		t.Errorf("%s commits, want 1", n)
+			sha, empty, reconciled, err := Commit(t.Context(), spec)
+			if racer == "" {
+				t.Fatal("fixture: the hook did not run")
+			}
+			if tc.effect {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if empty || !reconciled || sha != racer {
+					t.Errorf("got %s empty=%v reconciled=%v; want %s, false, true", sha, empty, reconciled, racer)
+				}
+			} else if !errors.Is(err, ErrDiverged) {
+				t.Errorf("got %s empty=%v reconciled=%v err=%v; want ErrDiverged", sha, empty, reconciled, err)
+			}
+			if n := commitCount(t, r.wt.Path, r.base); n != "1" {
+				t.Errorf("%s commits, want only the racing one", n)
+			}
+			if got := gitT(t, r.repo, "rev-parse", "refs/heads/"+r.wt.Branch); got != racer {
+				t.Errorf("run branch = %s, want the racing commit %s", got, racer)
+			}
+		})
 	}
 }
 

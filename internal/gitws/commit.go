@@ -46,8 +46,9 @@ type CommitSpec struct {
 	Worktree string
 	// Message is the commit's subject and body. The trailers are added after it.
 	Message string
-	// InputCommit is the commit the stage started at. HEAD must descend from it,
-	// and the search for an already-made commit covers InputCommit..HEAD.
+	// InputCommit is the commit the stage started at. The run branch's tip must
+	// descend from it, and the search for an already-made commit covers
+	// InputCommit up to that tip.
 	InputCommit string
 	// EffectID is the idempotency key, written as Jackstay-Effect.
 	EffectID string
@@ -112,20 +113,35 @@ func (c CommitSpec) message() []byte {
 	return []byte(b.String())
 }
 
-// committerEnv is the environment that makes git record jackstay as the
-// committer, with the email of the user's own identity. The author is left to
-// git, which takes it from the user's config.
-func committerEnv(ctx context.Context, g call) ([]string, error) {
-	out, err := g.run(ctx, "var", "GIT_COMMITTER_IDENT")
-	if err != nil {
-		return nil, err
+// harnessIdentity is the environment that sets a harness commit's identity:
+// the author is the user's identity and the committer is jackstay with the
+// user's committer email, both as git resolves them in repo, the user's
+// repository (`git var`, which reads config and the environment and runs
+// nothing). Harness git itself runs under a private GIT_DIR in the temp dir,
+// which an includeIf "gitdir:" pattern for the user's repository does not
+// match, so the identity is looked up where it does: a pattern naming the
+// repository's directory, or a tree above it, matches both the user's .git and
+// the worktree's admin dir under it, and so gives what plain `git commit` in
+// the worktree would.
+func harnessIdentity(ctx context.Context, repo string) ([]string, error) {
+	g := call{dir: repo}
+	var idents [2][2]string
+	for i, v := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		out, err := g.run(ctx, "var", v)
+		if err != nil {
+			return nil, err
+		}
+		ident := oneLine(out) // Name <email> 1700000000 +0000
+		open, end := strings.LastIndex(ident, "<"), strings.LastIndex(ident, ">")
+		if open < 0 || end < open {
+			return nil, fmt.Errorf("gitws: cannot read a name and email from git identity %q", ident)
+		}
+		idents[i] = [2]string{strings.TrimSpace(ident[:open]), ident[open+1 : end]}
 	}
-	ident := oneLine(out) // Name <email> 1700000000 +0000
-	open, end := strings.LastIndex(ident, "<"), strings.LastIndex(ident, ">")
-	if open < 0 || end < open {
-		return nil, fmt.Errorf("gitws: cannot read an email from git identity %q", ident)
-	}
-	return []string{"GIT_COMMITTER_NAME=" + committerName, "GIT_COMMITTER_EMAIL=" + ident[open+1:end]}, nil
+	return []string{
+		"GIT_AUTHOR_NAME=" + idents[0][0], "GIT_AUTHOR_EMAIL=" + idents[0][1],
+		"GIT_COMMITTER_NAME=" + committerName, "GIT_COMMITTER_EMAIL=" + idents[1][1],
+	}, nil
 }
 
 // Commit is the stage-boundary commit effect. It is safe to run again after a
@@ -153,8 +169,9 @@ func committerEnv(ctx context.Context, g call) ([]string, error) {
 //     (`add -A`). If the tree is old's tree, nothing changed: it looks for the
 //     effect's commit once more (a git child of a killed daemon may have just
 //     made it) and, finding none, returns old with empty true. Otherwise it
-//     makes the commit with `commit-tree` (Message and the four trailers, the
-//     user as author and jackstay as committer, parent old) and moves the
+//     makes the commit with `commit-tree` (Message and the four trailers;
+//     the author and committer email as git resolves them in c.Repo, the
+//     committer name jackstay; see harnessIdentity; parent old) and moves the
 //     branch with `update-ref refs/heads/<c.Branch> <new> <old>`. If the
 //     branch moved meanwhile, the effect's commit is looked for again and
 //     returned if found; otherwise ErrDiverged.
@@ -166,6 +183,13 @@ func committerEnv(ctx context.Context, g call) ([]string, error) {
 // logs/HEAD, or a config.worktree) is read or written by it, and the agent's
 // HEAD, even if rewritten after step 1, is not what moves: refs/heads/<Branch>
 // is named explicitly. Hooks and signing are off.
+//
+// Config that applies only through an includeIf "gitdir:" pattern (or
+// "onbranch:") is matched against the private GIT_DIR, which no such pattern
+// names, so it is not applied to the harness's staging: a filter,
+// core.autocrlf or core.excludesFile set only in such an included file is not
+// in effect for `add -A`. The identity is the exception: it is looked up in
+// c.Repo, where those patterns match.
 func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconciled bool, err error) {
 	if err := c.validate(); err != nil {
 		return "", false, false, err

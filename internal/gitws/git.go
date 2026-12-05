@@ -120,14 +120,16 @@ func stderrOf(err error) string {
 type call struct {
 	dir   string   // working directory; "" means this process's
 	env   []string // extra KEY=VALUE pairs, after the inherited environment
+	args  []string // extra git options, after harnessArgs and before the command
 	stdin []byte
 }
 
 // run runs `git <harnessArgs> <args...>` and returns its stdout. On failure it
 // still returns what git wrote to stdout, with an *Error.
 func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
-	full := make([]string, 0, len(harnessArgs)+len(args))
+	full := make([]string, 0, len(harnessArgs)+len(c.args)+len(args))
 	full = append(full, harnessArgs...)
+	full = append(full, c.args...)
 	full = append(full, args...)
 
 	cmd := exec.CommandContext(ctx, "git", full...)

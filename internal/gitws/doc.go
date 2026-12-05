@@ -31,8 +31,9 @@
 //     resolved caller path. These commands never see the agent's
 //     administrative directory, so they neither read nor write anything there:
 //     not the index, COMMIT_EDITMSG, logs/HEAD or ORIG_HEAD, and not
-//     config.worktree. (The `git worktree list` that finds the registration
-//     runs in the user's repository and only reads.)
+//     config.worktree. No git command reads the administrative directories:
+//     the harness reads the registrations under <common>/worktrees itself,
+//     without blocking and without following links.
 //   - change only refs/heads/<run branch>, with `update-ref <new> <old>` (a
 //     branch that moved meanwhile is ErrDiverged), and refs/jackstay/<run>/...,
 //     plus objects. Commits are made with commit-tree, never through HEAD.
@@ -43,7 +44,9 @@
 // Inside the work tree, git's own rules about symbolic links apply to the
 // files it writes. The repository's config and the user's global config are
 // trusted: a filter they define still runs on `git add`, which is why the
-// agent's sandbox must not be able to write <common>. The commit reconcile
+// agent's sandbox must not be able to write <common>. Harness commits carry
+// the identity git gives in the user's repository: the user as author, jackstay
+// with the user's email as committer. The commit reconcile
 // trusts only commits that jackstay made and whose trailers match the effect,
 // run, stage and journal hash: a trailer the agent can copy from the preamble
 // is not enough.
@@ -51,10 +54,10 @@
 // Each side effect is written to be repeated safely after a crash, so it first
 // looks at git to see whether its work is already done, and only then acts:
 //
-//   - EnsureWorktree asks `git worktree list` whether the worktree exists, and
-//     finishes a half-made one.
-//   - Commit looks in InputCommit..HEAD for the commit jackstay made for the
-//     effect, identified by its trailers.
+//   - EnsureWorktree reads the repository's worktree registrations to see
+//     whether the worktree exists, and finishes a half-made one.
+//   - Commit looks from InputCommit up to the run branch's tip for the commit
+//     jackstay made for the effect, identified by its trailers.
 //   - SnapshotFailed returns the snapshot ref if it already exists.
 //
 // GateMaterial computes what a gate shows: the numstat, the patch whose digest
@@ -71,6 +74,17 @@
 // finishing, so the caller waits and reconciles again, a bounded number of
 // times (a file name with a newline in it can imitate git's line). The lock is
 // never deleted.
+//
+// Precondition: the caller runs Commit, ResetHard, SnapshotFailed and
+// RemoveWorktree on a run's worktree only after the agent's whole process tree
+// has exited (its child.lock is free). The package refuses what it can see,
+// but git, like any program, checks a path with lstat and then opens it; a
+// process of the agent that is still running can swap a file or directory in
+// the worktree for a symbolic link in between, and make `add -A` read, or
+// `read-tree -u` and `clean` write or delete, outside the worktree. Only
+// stopping the agent first closes that window. A sibling run's agent may still
+// be running; what it can do to this run's git is bounded by the caller's
+// context (see requireQuietRegistrations).
 //
 // The package depends on nothing but the standard library and on no other
 // part of jackstay.

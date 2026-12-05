@@ -100,54 +100,6 @@ func samePath(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
-// listed is one entry of `git worktree list --porcelain`.
-type listed struct {
-	Path     string
-	Head     string
-	Branch   string // full ref name; "" when detached
-	Main     bool   // the repository's own working tree, which git lists first
-	Locked   bool
-	Prunable bool
-}
-
-// listWorktrees returns every worktree git has registered for repo.
-func listWorktrees(ctx context.Context, repo string) ([]listed, error) {
-	out, err := call{dir: repo}.run(ctx, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return nil, notRepo(repo, err)
-	}
-	var (
-		res []listed
-		cur *listed
-	)
-	for _, tok := range strings.Split(string(out), "\x00") {
-		if tok == "" { // a blank field ends a record
-			cur = nil
-			continue
-		}
-		key, val, _ := strings.Cut(tok, " ")
-		if key == "worktree" {
-			res = append(res, listed{Path: val, Main: len(res) == 0})
-			cur = &res[len(res)-1]
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		switch key {
-		case "HEAD":
-			cur.Head = val
-		case "branch":
-			cur.Branch = val
-		case "locked":
-			cur.Locked = true
-		case "prunable":
-			cur.Prunable = true
-		}
-	}
-	return res, nil
-}
-
 // branchExists reports whether refs/heads/<branch> exists in repo.
 func branchExists(ctx context.Context, repo, branch string) (bool, error) {
 	_, err := call{dir: repo}.run(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
@@ -177,21 +129,28 @@ func isAncestor(ctx context.Context, g call, a, b string) (bool, error) {
 // touching the user's checkout, index or current branch. It returns the
 // worktree's current HEAD. It is safe to call again after a crash:
 //
-//   - If git already lists wt.Path on wt.Branch, nothing is done and
-//     reconciled is true; headSHA is the worktree's HEAD now, which is ahead of
+//   - If a registration of repo (read from <common>/worktrees, see
+//     registration) is at wt.Path with HEAD on wt.Branch, nothing is done and
+//     reconciled is true; headSHA is the branch's tip now, which is ahead of
 //     wt.Base once the agent has committed.
 //   - If the branch exists but has no worktree (the crash fell between making
 //     the branch and checking it out), the worktree is added for that branch.
 //     The branch must descend from wt.Base, or ErrDiverged is returned.
 //   - Otherwise `git worktree add --no-track -b` creates both from wt.Base.
 //
-// A failed add is retried once after `git worktree prune`, but only when git
-// lists a prunable registration for this path or this branch (a worktree
+// A failed add is retried once after `git worktree prune`, but only when a
+// registration git would prune is at this path or on this branch (a worktree
 // directory deleted by hand, or an interrupted add): pruning also drops the
 // registrations of the user's own worktrees whose directories are missing, so
 // it is not done for failures it cannot cure. A directory at wt.Path that is
 // not a worktree and is not empty is never touched; the add fails and the
 // error says why.
+//
+// `git worktree add` and `prune` read every registration of the repository,
+// and would block on a FIFO an agent planted in its admin dir; they are not
+// started while one is there (requireQuietRegistrations), and the error names
+// the file. The same holds for `worktree remove` and `branch -D` in
+// RemoveWorktree.
 //
 // A registered worktree that is locked is reported as ErrWorktreeLocked, with
 // the `git worktree unlock` command in the message: git locks a worktree while
@@ -201,25 +160,36 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 	if err := wt.validate(); err != nil {
 		return "", false, err
 	}
-	list, err := listWorktrees(ctx, repo)
+	common, cfg, err := readRepo(ctx, repo)
 	if err != nil {
 		return "", false, err
 	}
-	for _, e := range list {
-		if e.Prunable || !samePath(e.Path, wt.Path) {
+	if err := cfg.requireFilesRefs(repo); err != nil {
+		return "", false, err
+	}
+	regs, err := readRegistrations(common)
+	if err != nil {
+		return "", false, err
+	}
+	g := call{dir: repo}
+	for _, r := range regs {
+		if r.prunable || r.path == "" || !samePath(r.path, wt.Path) {
 			continue
 		}
-		switch {
-		case e.Branch != "refs/heads/"+wt.Branch:
-			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, e.Branch, wt.Branch)
-		case e.Locked:
+		switch ref := headRef(r.head); {
+		case ref != "refs/heads/"+wt.Branch:
+			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, ref, wt.Branch)
+		case r.locked:
 			return "", false, fmt.Errorf("%w: %s: an add is still running, or was killed and left it half checked out; "+
 				"if no git process is adding it, run `git worktree unlock %s` (or clean the run) and try again", ErrWorktreeLocked, wt.Path, wt.Path)
 		}
-		return e.Head, true, nil
+		out, err := g.run(ctx, "rev-parse", "--verify", "refs/heads/"+wt.Branch+"^{commit}")
+		if err != nil {
+			return "", false, err
+		}
+		return oneLine(out), true, nil
 	}
 
-	g := call{dir: repo}
 	for attempt := 0; ; attempt++ {
 		exists, err := branchExists(ctx, repo, wt.Branch)
 		if err != nil {
@@ -236,6 +206,9 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 			}
 			args = []string{"worktree", "add", wt.Path, wt.Branch}
 		}
+		if err := requireQuietRegistrations(common); err != nil {
+			return "", false, err
+		}
 		_, err = g.run(ctx, args...)
 		if err == nil {
 			break
@@ -243,12 +216,15 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		if attempt > 0 || ctx.Err() != nil || errors.Is(err, ErrRetryable) {
 			return "", false, err
 		}
-		stale, lerr := hasStaleRegistration(ctx, repo, wt)
+		stale, lerr := hasStaleRegistration(common, wt)
 		if lerr != nil {
 			return "", false, lerr
 		}
 		if !stale {
 			return "", false, err
+		}
+		if qerr := requireQuietRegistrations(common); qerr != nil {
+			return "", false, qerr
 		}
 		if _, perr := g.run(ctx, "worktree", "prune"); perr != nil {
 			return "", false, perr
@@ -264,16 +240,16 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 	return oneLine(out), false, nil
 }
 
-// hasStaleRegistration reports whether git lists a prunable worktree at wt's
-// path or on wt's branch: the kind of leftover that makes `worktree add` fail
-// and that `worktree prune` clears.
-func hasStaleRegistration(ctx context.Context, repo string, wt Worktree) (bool, error) {
-	list, err := listWorktrees(ctx, repo)
+// hasStaleRegistration reports whether a registration in common that git
+// would prune is at wt's path or on wt's branch: the kind of leftover that
+// makes `worktree add` fail and that `worktree prune` clears.
+func hasStaleRegistration(common string, wt Worktree) (bool, error) {
+	regs, err := readRegistrations(common)
 	if err != nil {
 		return false, err
 	}
-	for _, e := range list {
-		if e.Prunable && (samePath(e.Path, wt.Path) || e.Branch == "refs/heads/"+wt.Branch) {
+	for _, r := range regs {
+		if r.prunable && ((r.raw != "" && samePath(r.raw, wt.Path)) || headRef(r.head) == "refs/heads/"+wt.Branch) {
 			return true, nil
 		}
 	}
@@ -329,8 +305,8 @@ func DeleteRunRefs(ctx context.Context, repo, run string) error {
 // branch it still does everything above and returns an error wrapping
 // ErrBranchUnmerged. A branch that does not exist is not an error.
 //
-// The worktree is removed only through a registration that git lists, not
-// stale, whose path resolves to path. If the agent rewrote its registration,
+// The worktree is removed only through a registration, not stale, whose path
+// resolves to path. If the agent rewrote its registration,
 // none does, and nothing at path is removed (it is never removed through what
 // the agent wrote). If path still exists afterwards, the run's refs are
 // deleted, the branch is kept, and the error wraps ErrDiverged and names the
@@ -340,33 +316,40 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	if err := checkRefComponent("run", run); err != nil {
 		return err
 	}
-	list, err := listWorktrees(ctx, repo)
+	common, _, err := readRepo(ctx, repo)
+	if err != nil {
+		return err
+	}
+	regs, err := readRegistrations(common)
 	if err != nil {
 		return err
 	}
 	g := call{dir: repo}
 	want := canonical(path)
-	for _, e := range list {
-		if e.Prunable {
-			continue // a directory that is already gone is left to prune
-		}
-		// The registered path is compared, resolved, with the caller's and
-		// never used: the agent can rewrite what git lists (see bindWorktree).
-		have, ok := resolveListed(e.Path)
-		if !ok || !sameDir(have, want) {
+	for _, r := range regs {
+		// A directory that is already gone is left to prune. The registered
+		// path is compared, resolved, with the caller's and never used: the
+		// agent can rewrite its registration (see bindWorktree).
+		if r.prunable || r.path == "" || !sameDir(r.path, want) {
 			continue
 		}
-		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", have); err != nil {
+		if err := requireQuietRegistrations(common); err != nil {
+			return err
+		}
+		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", want); err != nil {
 			return err
 		}
 	}
 	// Prune only to clear a leftover of this run: a prune also drops the
 	// registrations of the user's own worktrees whose directories are missing.
-	stale, err := hasStaleRegistration(ctx, repo, Worktree{Path: path, Branch: branch})
+	stale, err := hasStaleRegistration(common, Worktree{Path: path, Branch: branch})
 	if err != nil {
 		return err
 	}
 	if stale {
+		if err := requireQuietRegistrations(common); err != nil {
+			return err
+		}
 		if _, err := g.run(ctx, "worktree", "prune"); err != nil {
 			return err
 		}
@@ -395,6 +378,9 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 		if !merged {
 			return fmt.Errorf("%w: %s", ErrBranchUnmerged, branch)
 		}
+	}
+	if err := requireQuietRegistrations(common); err != nil {
+		return err
 	}
 	_, err = g.run(ctx, "branch", "-D", branch)
 	return err

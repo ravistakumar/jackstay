@@ -1,0 +1,15 @@
+# Build output
+/bin/
+/dist/
+/jackstay
+*.test
+*.out
+
+# Scratch space for development tools
+.superpowers/
+
+# Editors, tools, operating systems
+.claude/
+.idea/
+.vscode/
+.DS_Store

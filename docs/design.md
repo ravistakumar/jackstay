@@ -1,0 +1,569 @@
+# jackstay design
+
+jackstay runs agent-driven software work as durable, stateful stages
+(spec → approve → implement → verify → review → approve → ship) underneath
+existing coding agents. Its only source of truth is an append-only,
+hash-chained journal, which is at once the state it resumes from and the
+audit log of what happened.
+
+This document describes how it works. The format of the journal is specified
+separately in [journal-format.md](journal-format.md).
+
+## How it works
+
+### Processes
+
+```
+jackstay <command>     CLI. Reads journals directly; sends a command by dropping a file in the daemon's inbox.
+jackstay daemon        One per data dir. The only journal writer. Runs the engine. Started on demand by the CLI.
+└─ jackstay shim       One per child, detached. Owns the child's output files; records its exit durably.
+   └─ claude -p …  |  codex exec …  |  sh -c "<check command>"
+      └─ jackstay mcp  The agent's tool server. Spools the agent's tool calls into the attempt's mailbox.
+```
+
+Output and tool calls land in files, so a child keeps working while the daemon is down, and the daemon catches up from recorded offsets when it returns. `jackstay approve` is durable the moment its file is written: if the daemon is down the CLI starts it, and if it cannot start, the decision waits in the inbox.
+
+- **Shim.** Runs in its own session, hands the output files to the child as its stdio (no pipes to break), holds a lock file for its lifetime, and writes `exit.json` atomically when the child ends. Cancel is requested by dropping a file, never by signalling a PID that might have been recycled.
+- **Liveness without PIDs.** The daemon decides "running, finished, or lost" from `exit.json` and whether the shim's lock is still held.
+- **Self-healing.** A shim that notices the daemon is gone starts it again, with backoff, unless you stopped it with `jackstay down` or the daemon's last start failed. Any command that needs the daemon starts it too, including after `jackstay down` or a reboot.
+- **No idle daemon.** With nothing to supervise (no live child, no pending timer, an empty inbox for a minute) the daemon exits; the next command starts it again.
+- **Environment.** A child gets the environment captured when its run was created, so a check behaves the same whichever shell happened to start the daemon.
+
+### Data dir (`~/.jackstay`)
+
+```
+daemon.lock                        flock held by the daemon; holds pid, epoch, version
+stopped                            written by `jackstay down`; disables self-healing
+daemon.err                         why the last daemon start failed; pauses self-healing until the next command
+inbox/{tmp,new}/cmd_<ulid>.json    commands: run.create, gate.decide (also answers a question), run.cancel, run.retry, daemon.stop
+replies/cmd_<ulid>.json            the daemon's reply (a convenience; the journal is the record)
+ledger.log                         global chain: daemon epochs; run created / anchored / repaired / sealed
+blobs/sha256/ab/<hex>              content-addressed: workflow, prompts, transcripts, artifacts, what an approver saw
+runs/<run>/events.log              the run's journal
+runs/<run>/env.json                the run's captured environment (0600; removed when the run is sealed)
+runs/<run>/attempts/<stage>.<visit>.<n>/
+                                   launch.json shim.lock child.lock started.json child.json stdout.log stderr.log cancel exit.json
+                                   prompt.md context.json out/<seq>.json in/<seq>.json
+worktrees/<run>/                   the run's git worktree, on branch jackstay/<slug>-<id>
+```
+
+### Journal
+
+- JSON Lines; each line is `<sha256-hex> <json>\n`, so every record checks itself. Each record names the hash of the one before it. Bytes are hashed as stored and never re-encoded.
+- Append is one `write` plus fsync (`os.File.Sync` issues `F_FULLFSYNC` on macOS). A write error fails closed.
+- On open, only a final line with no newline counts as a torn write: it is copied aside, cut off, and the repair is itself logged. Any other damage quarantines that run and names the record; nothing is modified.
+- **Anchors.** The ledger records each run's head hash after every gate decision, at daemon start and when the run is sealed, and every harness commit carries the journal head in a trailer. A shortened or replaced log is therefore caught, fully so once an anchor has left the machine (a pushed branch today, signed checkpoints in M3).
+- Other processes read journals without locks, which is how `status`, `attach` and `verify` work with no daemon.
+
+### Engine
+
+- Event-sourced with a pure core: `Evolve(state, record) → state`, `Decide(state, now) → new records`.
+- Decisions are journaled before anything acts on them. An intent (`effect.requested`, `attempt.requested`, `gate.opened`) is durable first; executors work from the outbox of intents that have no outcome yet, and always check the world before acting. Recovery is therefore the normal path, not a special one.
+- One goroutine per open run owns that run's journal.
+- Step-checkpoint semantics: resume from the last completed step. No deterministic replay of code.
+- If an effect is not repeatable and its outcome is unknown after a crash, the engine opens a human gate instead of guessing.
+- Timeouts, backoff and gate expiry are derived from journaled timestamps, not stored.
+
+### Recovery matrix (each row gets a test)
+
+| Failure | What happens |
+|---|---|
+| Daemon dies, child alive | Child continues. On restart the daemon reads output from the journaled offset and ingests spooled tool calls. Nothing re-runs. |
+| Child finished while daemon was down | `exit.json` and the final stream event are ingested; the stage completes without re-running. |
+| Agent dies or machine reboots | Attempt marked lost; a new attempt resumes the agent's own session in the same worktree, up to three times. |
+| Check command dies | Re-run; checks must be repeatable. |
+| Crash between a side effect and its record | Reconciled by idempotency key; a human is asked if ambiguous. |
+| Crash while handling a command | The inbox file is redelivered and is a no-op the second time. |
+| Torn journal tail | Cut to the last intact record; damaged bytes kept aside; repair logged. |
+| Second daemon | Refused by the lock. |
+
+### Workflow model
+
+Ordered stages of three types: `agent` (a session), `command` (run by the harness) and `gate` (a human decision). Stages can loop back to an earlier one, with a cap.
+
+```yaml
+# .jackstay/workflow.yaml — this is also the built-in default
+version: 1
+defaults: {agent: builder, timeout: 45m, budget_usd: 5}
+agents:
+  builder:  {runner: claude}
+  reviewer: {runner: codex, fallback: claude}   # a fresh claude session if codex is not installed
+stages:
+  - id: spec
+    type: agent
+    access: read
+    prompt: prompts/spec.md
+    produces: [spec]
+  - id: approve-spec                   # you approve the spec before any code is written
+    type: gate
+    show: [spec]
+    on_reject: spec
+  - id: implement
+    type: agent
+    access: write
+    prompt: prompts/implement.md
+    needs: [spec]
+  - id: verify
+    type: command
+    run: ["go build ./...", "go test ./..."]   # detected from the repo: Go, npm, Cargo, pytest, make
+    on_fail: implement
+    max_loops: 3
+  - id: review
+    type: agent
+    agent: reviewer
+    access: read
+    session: fresh                     # each pass reads the code cold; other stages continue their session
+    prompt: prompts/review.md
+    produces: [review]
+    result:
+      verdict: [approve, changes_requested]
+    on_result:
+      changes_requested: implement
+    max_loops: 2
+  - id: approve-ship                   # you approve the final diff at an exact commit
+    type: gate
+    show: [diff, verify, review]
+    on_reject: implement
+  - id: ship
+    type: command
+    idempotent: false                  # never re-run blindly after a crash; ask instead
+    run: []                            # default leaves the branch ready; set to push, open a PR or deploy
+```
+
+The intent is the text given to `jackstay run`. The spec agent can put a clarifying question to you through the harness before it writes the spec.
+
+- **Loops.** `on_fail` and `on_result` loops are automatic and capped by `max_loops` (default 3); after that the run stops and waits for you. `on_reject` is not capped, because you trigger it.
+- **Sessions.** A stage that is revisited continues its earlier session with the new feedback (failing output, the review, your rejection note) unless it says `session: fresh`.
+- **Checks.** With no workflow file, the check commands are detected from the repo. If nothing is detected, the run refuses to start and tells you how to set them.
+- **Budget.** `budget_usd` covers one visit of a stage, across its resumes.
+
+### Agents inside the harness
+
+A runner adapter turns a stage into a command line and decodes the agent's event stream into common events (session bound, message, tool call, usage, turn ended).
+
+- **Claude Code:** `claude -p --output-format stream-json --verbose --session-id <uuid> --setting-sources project --strict-mcp-config --mcp-config <file> --permission-mode … < prompt.md`; resume swaps in `--resume <uuid>`. The session ID is chosen and journaled before launch.
+- **Codex:** `codex exec --json --ignore-user-config --ignore-rules -C <worktree> -s <sandbox> -c mcp_servers.jackstay.… - < prompt.md`; resume is `codex exec … resume --json <thread_id> -`. The session ID is read from the first event and journaled then.
+- **Fake agent:** a scripted stand-in that speaks the same stream and calls the same tools. No model, no network.
+
+`access` compiles to each agent's own controls, and the agent's shell runs inside that agent's OS sandbox:
+
+| `access` | Files | Shell |
+|---|---|---|
+| `read` | no edits | sandboxed, with nothing writable but temp space |
+| `write` | edits inside the worktree | sandboxed: writes only in the worktree and temp space; network off unless the stage sets `network: on` |
+| `full` | unrestricted | unrestricted; needs `allow_full_access: true` in the workflow file and is journaled |
+
+Codex has this sandbox built in (`-s read-only`, `-s workspace-write`). For Claude Code it is its Bash sandbox, turned on through settings; a spike confirms the exact settings. Where an agent cannot sandbox its shell, the shell is limited to an allow-list instead (the workflow's `shell.allow`, defaulting to its check commands), and the journal records that weaker mode. The agent does not commit; the harness does. `budget_usd` is handed to agents that can cap themselves (Claude Code); budgets enforced by the harness are M3.
+
+Failures follow a fixed policy (appendix B): crashes and transient errors resume the same session, up to three times; a used-up usage limit waits and then resumes; an expired login stops the run with a message.
+
+Harness sessions are kept apart from your personal agent setup (plugins, hooks, personal MCP servers) by default, while your login still works. The exact flags for that are confirmed by a spike before the adapters are written.
+
+The agent acts on the run only through the `jackstay mcp` tool server:
+
+| Tool | Purpose |
+|---|---|
+| `jackstay_context` | Intent, stage instructions, earlier artifacts and notes, answers to questions |
+| `jackstay_artifact_read` / `_write` | Shared documents such as the spec and the review |
+| `jackstay_note` | Leave a note for later stages |
+| `jackstay_ask_human` | Put a question to you; if you don't answer promptly the session parks and is resumed with the answer |
+| `jackstay_complete` | Finish the stage with a status, summary and structured result |
+
+A stage ends with an explicit `jackstay_complete`. A session that stops without it, and is not parked on a question, is nudged once; then the attempt fails.
+
+### Workspace
+
+- One git worktree and branch (`jackstay/<slug>-<id>`) per run, created from the base commit. jackstay never touches your checkout, index or current branch.
+- The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage, attempt and journal head). Commits the agent makes itself are tolerated as long as the branch still descends from the stage's starting commit.
+- A gate shows `base..head` and stores the patch; an approval names the head SHA and patch digest it saw and is refused if the branch has moved.
+- Checks are run by the harness, so a pass is the harness's observation, not the agent's claim.
+- Worktrees live under the data dir by default; `workspace.root: sibling` puts them beside the repo for projects that use relative paths such as `replace ../other`.
+
+### What a run looks like
+
+```
+$ jackstay run "Add rate limiting to POST /login"
+run_01kf3x…   branch jackstay/add-rate-limiting-3x7q   from main@4c1d2e7
+
+ ✔ spec          claude   2m14s  $0.41   spec (2.1 kB)
+ ⏸ approve-spec  token bucket per IP+user, 5/min, 429 + Retry-After
+                 [a]pprove  [r]eject with feedback  [v]iew  [d]etach  > a
+ ✔ implement     claude  11m02s  $2.87   3 files +182 −14   commit 3f2a9c1
+ ✖ verify        go test ./... failed    → back to implement (1/3)
+ ✔ implement     claude   3m40s  $0.92   commit 8d1e0aa   (same session)
+ ✔ verify        go build, go test       41s
+ ✔ review        codex    4m05s          approve, 2 notes
+ ⏸ approve-ship  main@4c1d2e7..8d1e0aa   3 files +188 −14   journal verified (212 records)
+                 [a]pprove  [r]eject  [v]iew diff  [d]etach  >
+```
+
+Without a terminal it prints `gate approve-spec open: jackstay approve <gate>` instead of prompting.
+
+### Trust model, stated plainly
+
+Locally, jackstay is tamper-evident, not tamper-proof. In M1–M2 an approval is recorded with the OS user who owns the command file and how it arrived. An agent runs as the same OS user, so what stops it forging an approval is its sandbox: with the agent's OS sandbox on (the default wherever the agent CLI has one) it cannot write outside its worktree, and so cannot drop a command into the inbox. Two things weaken that, and the journal records both: an agent whose shell is allow-listed rather than sandboxed, and the verify stage, where the harness runs repo code, including code the agent just wrote, with your rights, as any local CI does. Sandboxed checks and signed approvals (M3) close both. The CLI also refuses to record a decision when it is invoked from inside an agent session. Until signed checkpoints (M3), the chain detects edits but not a wholesale rewrite by someone who can also rewrite the anchors. Approvals from a separate machine, which the agent's machine cannot fake, are what the server and managed product add.
+
+
+# Appendix — implementation reference
+
+
+## A. Journal (`internal/journal`)
+
+Frame: `<64-hex H(n)> SP <json> LF`, with `H(n) = SHA-256(json bytes)` and `prev(n+1) = H(n)`. Anchors, seals and later signatures cite that one value.
+
+```go
+type Record struct {
+    V       int             `json:"v"`
+    Run     string          `json:"run,omitempty"`
+    Seq     uint64          `json:"seq"`             // 1-based, gapless
+    Prev    string          `json:"prev"`            // run genesis: hash of the ledger's run.created; ledger genesis: zeros
+    ID      string          `json:"id"`              // evt_<ulid>
+    TS      time.Time       `json:"ts"`              // UTC µs, clamped non-decreasing
+    Epoch   uint64          `json:"epoch"`           // daemon epoch, the fencing token
+    Type    string          `json:"type"`
+    Actor   Actor           `json:"actor"`           // {kind: human|agent|system, principal, auth}
+    Cause   string          `json:"cause,omitempty"` // input behind it: "cmd:<ulid>" or "out:<attempt>/<seq>"
+    Stage   string          `json:"stage,omitempty"`
+    Visit   int             `json:"visit,omitempty"`
+    Attempt int             `json:"attempt,omitempty"`
+    Effect  string          `json:"effect,omitempty"`
+    Data    json.RawMessage `json:"data"`
+    Hash    string          `json:"-"`               // H(seq)
+    Raw     []byte          `json:"-"`               // exact stored JSON; state is built by decoding it
+}
+func Scan(r io.Reader, root string, fn func(Record) error) (Report, error) // Report{Records, Head, BadSeq, BadOffset, Reason, Pending}
+func Open(path string, opt Options) (*File, error)
+func (f *File) Append(expect uint64, d ...Draft) ([]Record, error)        // fills v, run, seq, prev, id, epoch; clamps ts
+func (f *File) Seal() error
+```
+Errors: `ErrCorrupt` (`*CorruptError{Seq, Offset, Reason}`), `ErrConflict`, `ErrSealed`, `ErrFailed`, `ErrTooLarge`, `ErrLocked`, `ErrRollback`.
+
+- **Write:** marshal once; reject an embedded LF or a record over 1 MiB; one `Write` of the batch on an `O_APPEND` fd; `Sync`; then apply. A size mismatch before writing is `ErrConflict`. A write error fails closed (`ErrFailed`) without truncating. Batches are prefix-durable; `Decide` re-derives the rest.
+- **Open (daemon only):** verify every line: hash, `seq`, `prev`, non-decreasing epoch and ts. Let *rest* be the bytes after the last good record. If *rest* has no LF it is torn: copy it to `events.log.torn-<ns>`, truncate, fsync, and log ledger `run.repaired{bytes, sha256}`. Any other non-empty *rest* is `ErrCorrupt` naming seq `last+1`, with nothing modified. A corrupt run is quarantined; a corrupt ledger refuses startup.
+- **Readers** take no locks and never write: `fstat` once, read to that size, keep the longest prefix of valid frames, treat an LF-less remainder as pending. Readers skip unknown event types; the daemon fails closed on them. A record can be visible a few ms before its fsync, so only the journaled outcome acknowledges a command.
+- **Ledger and runs:** create is ledger-first (`run.created`, then a run genesis whose `prev` is that record's hash). Seal is run-first (terminal record, then ledger `run.sealed{last_seq, head, file_sha256, size}`, chmod 0444). Recovery completes either half. `run.anchored{run, seq, hash}` follows every gate decision and daemon start. The daemon replays the ledger and unsealed runs only.
+- **Blobs** go in place before the event that cites them: workflow file, prompts, policy, attempt spec, stdout/stderr and spool files (digested at exit), artifacts, what a gate approver saw. Events hold facts, scalars and `{sha256, size, type}` references, never env values. Deleting a blob that leaked a secret leaves the chain intact.
+- Never re-marshal a record: Go 1.27's JSON encoder differs from earlier toolchains. A future Postgres store keeps the bytes as `bytea`.
+- `Options.NoSync` skips fsync for ordinary tests, since a full flush costs milliseconds per append; crash and soak tests keep it on.
+
+**What `jackstay verify` checks** (M1; this is the contract `docs/journal-format.md` publishes). It exits non-zero and names the first bad record.
+
+1. Every frame's hash, and the chain, for the ledger and the run.
+2. The run's genesis points at the ledger's `run.created`; every ledger anchor and the seal (`last_seq`, `head`, `file_sha256`, size) match the run's journal.
+3. Replaying the records through `Evolve` finds no illegal transition.
+4. Every blob the journal cites is present and matches its digest. A missing blob is reported as missing, not as tampering, because deleting a leaked secret is allowed.
+5. Every `gate.decided.seen` equals that gate's subject digest, and the subject manifest matches its blob.
+6. With the repo at hand: every commit the journal records exists with the recorded tree, and its `Jackstay-Journal` trailer names the hash of the `effect.requested` record that asked for it.
+
+## B. Events and state
+
+IDs inside a run are structural, so `Decide` stays pure: attempt `verify.2.a1`, effect `verify.2.commit`, gate `approve-spec.1`.
+
+Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping` `daemon.stopped` `run.created{run, workflow_digest, repo, base}` `run.anchored` `run.repaired` `run.sealed` `command.rejected{reason}`.
+
+| Group | Run-journal events |
+|---|---|
+| run | `run.created{workflow, repo, base_commit, branch}` `run.recovered{epoch, ledger_seq, ledger_hash}` `run.failed{reason}` `run.retried{stage}` `run.cancel_requested` `run.cancelled` `run.completed` `command.rejected{reason}` |
+| stage | `stage.entered{kind, from{stage, visit, reason}, input_commit}` `stage.succeeded{output_commit}` `stage.failed{class}` |
+| attempt | `attempt.requested{spec, runner, model, harness, prompt, policy, resume_of, idempotent}` `attempt.started{shim_pid}` `attempt.session_bound{native_session, model, version}` `attempt.progress{offset, usage}` `attempt.tool_requested{out_seq, tool, args}` `attempt.tool_answered{out_seq, answer}` `attempt.parked{gate}` `attempt.completed{offset, result, structured}` `attempt.cancel_requested{reason}` `attempt.exited{code, signal, offset, stdout}` `attempt.lost{reason}` |
+| gate | `gate.opened{when, subject{kind, digest}, options, expires}` `gate.decided{choice, seen, comment}` `gate.expired` `gate.superseded` |
+| effect | `effect.requested{kind, params, try}` `effect.succeeded{result, reconciled}` `effect.failed{error, retryable}` `effect.ambiguous{evidence}` `effect.resolved{as, gate}` |
+| other | `artifact.recorded{name, blob}` `note.added{text}` `budget.exceeded{scope, dim, limit, used}` `budget.extended{limit, gate}` |
+
+| Run state | Event | Next |
+|---|---|---|
+| (none) | `run.created` | preparing |
+| preparing | `effect.succeeded` (worktree), `stage.entered` | running |
+| running | last `stage.succeeded`, then `run.completed` | completed, sealed |
+| running | retries or loops exhausted: `run.failed` | failed (resting, unsealed) |
+| failed | `run.retried`, `stage.entered` | running |
+| preparing, running, failed | `run.cancel_requested` | cancelling |
+| cancelling | attempts settled: `run.cancelled` | cancelled, sealed |
+
+`blocked` is derived: an open gate and no live attempt.
+
+- A gate's `subject.digest` is the SHA-256 of a small manifest blob listing exactly what the gate shows: head SHA and patch digest for a diff, blob digests for artifacts and check results. A decision must echo it as `seen`.
+- A question from `jackstay_ask_human` is a gate of kind `question` whose decision carries the answer text; `jackstay answer` sends `gate.decide`.
+- Gates do not expire unless the workflow sets `expires`; an expired gate fails the run, which rests and can be retried.
+- `command.rejected` goes to the run's journal when the command names an open run, otherwise to the ledger.
+
+| Attempt state | Event | Next |
+|---|---|---|
+| (none) | `attempt.requested` | requested |
+| requested | `attempt.started` | running |
+| running | `attempt.session_bound`, `attempt.progress`, `attempt.tool_*` | running |
+| running | `attempt.completed` | completed |
+| running, completed | `attempt.cancel_requested` | cancelling |
+| running, completed, cancelling | `attempt.exited` or `attempt.lost` | exited or lost |
+
+**What the engine does when an attempt ends.** A resume is a new attempt in the same agent session.
+
+| Outcome | Action |
+|---|---|
+| `jackstay_complete{done}`, clean exit | harness commit; the stage succeeds |
+| `jackstay_complete{failed}`, or a command exits non-zero | the stage fails: follow `on_fail` while loops remain, otherwise the run fails and rests until `jackstay retry` |
+| `jackstay_complete{blocked}` | open a question gate showing the summary; your answer resumes the session |
+| turn ended with no `jackstay_complete` and no open question | resume once with a reminder; a second time counts as an error |
+| crash, lost, non-zero exit, `TurnEnded{transient\|error}` | resume after 10 s, 1 min, 5 min; at most 3 per stage visit, then the run fails and rests |
+| `TurnEnded{resume_unavailable}` | start a fresh session with the stage prompt plus the notes and artifacts so far; counts toward the 3 |
+| `TurnEnded{limit}` (usage window used up) | wait until the reset time the agent reports, else 15 min doubling to 2 h, then resume; does not count toward the 3 |
+| `TurnEnded{budget}` | open a gate: extend the budget or stop |
+| `TurnEnded{auth}` | the run fails and rests with a message to log in; no automatic retry |
+| a command is lost (crash, reboot) | re-run, at most 3; a run-once command opens a gate instead |
+
+A pending timer keeps the daemon running.
+
+## C. Engine
+
+```go
+func Evolve(s RunState, r journal.Record) (RunState, error) // never mutates s; an error poisons the run
+func Decide(s RunState, now time.Time) []journal.Draft
+func Outbox(s RunState) []Intent
+func NextWake(s RunState) (time.Time, bool)
+```
+
+- **Actor loop**, one per open run, fed by a bounded inbox of commands, observations and effect outcomes: `Decide` → dry-run `Evolve` → append → swap state, repeated to a fixpoint (cap 100); dispatch `Outbox` minus in-flight; reset one timer to `NextWake`. The ledger sits behind a mutex.
+- `Decide` is an ordered rule list over the stage visit's phase: gate, work, commit, done.
+- **Deadlines** are a journaled `ts` plus a duration (stage timeout from `attempt.started`, gate expiry, retry backoff); a restart recomputes them and overdue ones fire at once.
+- **Fencing:** `flock` on `daemon.lock`; files are opened `O_CLOEXEC` so shims never inherit it. `epoch`, from ledger `daemon.started`, is stamped on every record and regressions are rejected. A run's first record in a new epoch is `run.recovered`.
+- **Lock probes** use `LOCK_SH|LOCK_NB` and owners retry `LOCK_EX`, so a probe can never make an owner fail to start.
+- **Backpressure:** the directories are the queues. Mailbox and supervisor block on a full actor inbox, progress is coalesced (15 s or a budget threshold), a semaphore caps concurrent attempts, git calls serialise per repo.
+
+**Commands.** The command ID is the inbox file's ULID; `run.create` yields run `run_<ULID>`. It also carries the environment the CLI captured; the daemon writes that to `runs/<run>/env.json` (0600), stores the non-secret part as a blob and journals its digest in `run.created`. State keeps `Seen map[cause]seq`. If `cmd:<id>` is already seen, rewrite the reply from the recorded outcome and unlink. Otherwise append exactly one outcome carrying the cause (`run.created`, `gate.decided`, `run.cancel_requested`, `run.retried`, `daemon.stopping` or `command.rejected`), fsync, write the reply, unlink. Rejections are journaled too, so a redelivered command can never flip its answer. `gate.decided` requires `seen == subject.digest`. The actor is the owner uid of the command file (`fstat` on the opened fd, `O_NOFOLLOW`), `auth: "file-owner"`; names inside the JSON are untrusted. A file that still has two links is mid-publish: it is left for the next poll, never rejected. Commands carry `not_after` so a stale cancel cannot fire days later.
+
+**Seam to the supervisor.**
+```go
+type AttemptRef struct{ Run, Stage string; Visit, N int }
+type Cursor struct{ Offset int64; OutSeq uint64; Usage Usage } // journaled per attempt
+type Supervisor interface {
+    StartAttempt(ctx context.Context, spec AttemptSpec) error                   // idempotent per spec.Ref
+    ResumeAttempt(ctx context.Context, prev AttemptRef, spec AttemptSpec) error // spec.Ref is the new attempt
+    Reattach(ctx context.Context, ref AttemptRef, from Cursor) (Probe, error)   // NotStarted | Running | Exited | Lost
+    AnswerTool(ctx context.Context, ref AttemptRef, outSeq uint64, answer []byte) error // writes in/<seq>.json
+    CancelAttempt(ctx context.Context, ref AttemptRef, grace time.Duration) error
+}
+type Sink interface{ Observe(Observation) } // the engine; blocks while the run inbox is full
+```
+Two cursors, and each input yields at most one record that advances exactly one of them. Stream: a stdout line's record carries `offset` (end of line) and cumulative usage; anything at or below the journaled offset is dropped. Spool: only `out/<OutSeq+1>.json` is ingested, as `attempt.tool_requested` with `cause: out:<attempt>/<n>`; lower is skipped, a gap waits, files are never deleted. `in/<n>.json` is a projection of `attempt.tool_answered`, rewritten on reattach if missing.
+
+**Store** (the file journal now; Postgres later):
+```go
+type Store interface {
+    Append(ctx context.Context, stream string, expect uint64, drafts []journal.Draft, opt AppendOptions) ([]journal.Record, error) // ErrConflict
+    Read(ctx context.Context, stream string, after uint64, fn func(journal.Record) error) error
+    Head(ctx context.Context, stream string) (journal.Head, error)
+    Seal(ctx context.Context, stream string) error
+    Close() error
+}
+```
+Engine errors: `ErrNotFound`, `ErrRunSealed`, `ErrGateDecided`, `ErrStaleSubject`, `ErrExpired`, `ErrIllegal`, `ErrPoisoned`.
+
+## D. Effects
+
+The executor always calls `Reconcile`, and `Do` only when it reports not done.
+
+| Effect | Idempotency key | Reconcile | Ambiguity → human |
+|---|---|---|---|
+| Create worktree | run ID: fixed path, branch, pinned base SHA | `git worktree list --porcelain` plus branch ref; finish a partial add | No |
+| Start shim (agent) | attempt dir; shim locks, then claims | no claim: not done; lock held: running; lock free with `exit.json`: exited; else lost | No: resume the native session |
+| Run command | same; exports `JACKSTAY_IDEMPOTENCY_KEY` | same | No: re-run |
+| Git commit | trailer `Jackstay-Effect` (plus run, stage, journal head) | search `input..HEAD` for the trailer; a clean tree gives `{sha: HEAD, empty}` | No |
+| Run-once command (`idempotent: false`) | attempt dir | `exit.json` or nothing | **Yes**: mark succeeded, mark failed, or re-run |
+| Write artifact | content digest | re-put the blob | No |
+
+A stage's `run` list is one attempt: the commands run in order, each announced by a marker line so output and failure can be attributed, stopping at the first failure.
+
+A killed daemon can leave a `git` child finishing: treat `index.lock` contention as retryable and reconcile again; never delete the lock.
+
+## E. Shim file protocol (one attempt directory per child)
+
+| File | Writer | Content |
+|---|---|---|
+| `launch.json` | daemon | `{v, argv, cwd, stdin:"prompt.md", env_file, env_set, interrupt:"INT", grace_ms:[5000,10000], max_wall_ms}` |
+| `shim.lock` | shim | flock `LOCK_EX`, taken first and held for the shim's life, close-on-exec |
+| `child.lock` | shim | flock `LOCK_EX` on a descriptor the child inherits (not close-on-exec). Held means the shim, the child, or a descendant that kept the descriptor is alive: a hint that something is still running, never proof of which process |
+| `started.json` | shim | the claim, created `O_EXCL` after the lock and before the child starts: `{v, attempt, shim_pid, argv_sha256}` |
+| `child.json` | shim | after start: `{child_pid, pgid}`. Used by the shim and shown to you in messages; the daemon never signals it |
+| `stdout.log`, `stderr.log` | child | opened `O_APPEND` 0600 by the shim and passed as the child's stdio fds |
+| `cancel` | daemon | presence requests cancel; shim polls every 200 ms |
+| `exit.json` | shim | `{v, exit_code, signal, ended_at, stdout_bytes, cancel:{requested}, error}`; spawn failure is `exit_code:-1` plus `error` |
+
+- All JSON files are written tmp → fsync → rename → fsync dir.
+- Shim: `SysProcAttr{Setsid:true}`, stdin `/dev/null`. Child: `Setpgid:true`.
+- Cancel and `max_wall_ms` ladder: `interrupt` to the child, then SIGTERM to `-pgid`, then SIGKILL to `-pgid`.
+- Child env is the run's captured environment (`env.json`): the allow-list `PATH HOME USER SHELL LANG LC_* TMPDIR TZ`, the names each runner declares, and the names in workflow `env.pass`, as they were in the shell that ran `jackstay run`. Secrets are captured only for names listed in workflow `env.secret`; they live only in `env.json` (0600, removed at seal), never in the journal or a blob. Agents normally need none, because they use their own stored login. The shim adds `JACKSTAY_AGENT=1`, which is how the CLI knows to refuse decisions.
+- The shim checks every few seconds that `daemon.lock` is held; if not, and there is neither a `stopped` marker nor a `daemon.err`, it starts `jackstay daemon`, backing off from 5 s to 5 min. A daemon whose startup fails writes `daemon.err`; the next CLI command clears it.
+- When the child exits, the shim sweeps what is left of the child's process group before it writes `exit.json`.
+
+Daemon verdict for an attempt the journal says is running:
+
+| `exit.json` | `shim.lock` | Verdict | Action |
+|---|---|---|---|
+| present | any | finished | drain output from the journaled offset; record exit |
+| absent | held | alive | reattach: tail from offset, whole lines only |
+| absent | free, claim present | shim died | signal nothing. While `child.lock` is held, something from the attempt is still running: wait, and if the stage timeout passes, ask you to stop it. Once the lock is free: record lost; resume or re-run |
+| absent | free, no claim | never started | start again |
+
+"Claimed but unlocked" always means the shim is dead, because the lock is taken before the claim. A recorded PID is never a target: only the shim, as the parent, signals the child's group, and the daemon signals nothing. Proving later that a PID is still the same process needs its start time, which the standard library cannot read on macOS. So when a shim is killed outright, its child is left to finish by itself: the daemon starts nothing else in that worktree while `child.lock` is held, and asks you if the stage timeout passes first. Known residue: a process that dropped the inherited descriptor is invisible to `child.lock`, so such a straggler can outlive a killed agent unnoticed. A shim that panics tears its child down before it exits.
+
+## F. Runner interface (M2)
+
+```go
+type Runner interface {
+    Name() string
+    Capabilities() Capabilities
+    Probe(ctx context.Context) (Probe, error) // path, version, auth mode — for doctor
+    Launch(t Turn) (Launch, error)            // pure: golden-testable
+    NewDecoder() Decoder
+}
+type Turn struct {
+    AttemptDir, Workdir, PromptFile string
+    Session string; Resume bool               // pre-set or prior native session ID
+    Policy  Policy                            // Access, Shell, Network, BudgetUSD
+    Model, Effort, Hermetic string
+}
+type Launch struct {
+    Argv []string; EnvSet map[string]string
+    EnvPass []string                          // fixed per runner: captured when the run is created
+    Files map[string][]byte                   // extra files to place in the attempt dir
+    Interrupt syscall.Signal
+}
+type Decoder interface {
+    Decode(line []byte, off int64) []Event    // unknown types become Raw, never an error
+    Finish(exit Exit) []Event
+}
+type Capabilities struct{ PresetSessionID, Resume, PermissionPrompt, NativeSandbox, CostUSD, BudgetCap bool }
+```
+
+Common events: `SessionBound{ID, Model, Version}`, `Message`, `ToolCall`, `ToolResult`, `Usage{In, Out, CacheRead, CacheWrite, CostUSD, Cumulative}`, `TurnEnded{ok|limit|budget|auth|transient|error|resume_unavailable}`, `Warning`, `Raw`. Reattach rebuilds decoder state by replaying from offset 0 to the journaled offset without emitting.
+
+## G. Agent command lines (flags seen in local `--help`; behaviour confirmed by the M2 spikes)
+
+**Claude Code 2.1.x.** The daemon mints a UUID and journals it before launch.
+```
+claude -p --output-format stream-json --verbose --session-id <uuid> \
+  --setting-sources project --settings <att>/claude-settings.json \
+  --strict-mcp-config --mcp-config <att>/claude-mcp.json \
+  --permission-mode acceptEdits --allowedTools "mcp__jackstay__*" \
+  --permission-prompts none --max-budget-usd <n> --model <m>   < prompt.md
+resume:  same, with its files written into the new attempt directory and --resume <uuid> in place of --session-id <uuid>
+```
+- `claude-mcp.json`: `{"mcpServers":{"jackstay":{"command":"/abs/jackstay","args":["mcp","--attempt-dir","<att>"]}}}`.
+- `claude-settings.json` turns on Claude Code's Bash sandbox, with writes limited to the worktree and temp space, and lets sandboxed commands run without a prompt; the exact keys come from the sandbox spike. Without a working sandbox the fallback is `--allowedTools` entries built from `shell.allow`, such as `"Bash(go test *)"`.
+- Do not use `--bare` by default: it disables subscription login. Offer it only with an API key.
+- Stream: `system/init` → `SessionBound`; `assistant` → `Message`/`ToolCall`; `user` tool_result → `ToolResult`; `result` → final `Usage` and `TurnEnded`. Only `exit.json` ends the attempt. Treat reported cost as possibly cumulative across resumes and journal deltas.
+- `access: read` → `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit`, with the sandbox allowing no writes outside temp space.
+
+**Codex CLI 0.167.** The session ID is `thread_id` in the first `thread.started` event.
+```
+codex exec --json --ignore-user-config --ignore-rules --skip-git-repo-check \
+  -C <worktree> -s workspace-write -m <m> \
+  -c 'mcp_servers.jackstay.command="/abs/jackstay"' \
+  -c 'mcp_servers.jackstay.args=["mcp","--attempt-dir","<att>"]'   -   < prompt.md
+resume:  codex exec -C <worktree> -s workspace-write resume --json --ignore-user-config \
+           --ignore-rules --skip-git-repo-check \
+           -c 'mcp_servers.jackstay.command=…' -c 'mcp_servers.jackstay.args=[…,"<new att>"]' \
+           <thread_id> -
+```
+- `resume` has no `-s` or `-C` of its own (checked in local help), so they go before the subcommand.
+- Events: `item.*` of `command_execution | mcp_tool_call | file_change` → `ToolCall`/`ToolResult`; `agent_message` → `Message`; `turn.completed.usage` → `Usage` (tokens only); `turn.failed` → `TurnEnded{error}`.
+- `access: read` → `-s read-only`.
+
+## H. Tool server (`jackstay mcp --attempt-dir <att>`) (M2)
+
+- stdio, newline-delimited JSON-RPC 2.0, one locked writer, logs on stderr, exits on stdin EOF, never sends requests.
+- Serves both MCP generations from one process: the older `initialize` handshake (reply with the client's protocol version, `capabilities:{tools:{}}`), and the stateless 2026-07-28 revision (per-request version in `_meta`, `server/discover`). Exact frames come from the spec pages and are checked against the real Claude Code and Codex clients in the spikes.
+- `tools/list` is a compiled-in table, so it works with the daemon down. `tools/call` returns `{content:[text], structuredContent, isError}`.
+- The path to the attempt directory is the credential: no token in env or argv (agent hosts scrub credential-looking env vars and argv shows in `ps`).
+
+| Tool | Input | Output |
+|---|---|---|
+| `jackstay_context` | `{}` | `{run_id, stage, intent, workspace, artifacts[], notes[], result_schema, answers[]}` |
+| `jackstay_artifact_read` | `{name, offset?, limit?}` | `{content, sha256, next_offset?}` |
+| `jackstay_artifact_write` | `{name, content}` | `{sha256, bytes}`; name must be in the stage's `produces` |
+| `jackstay_note` | `{text}` | `{id}` |
+| `jackstay_ask_human` | `{question, options?, wait_seconds?}` | `{status: answered\|pending, answer?, question_id}` |
+| `jackstay_complete` | `{status: done\|blocked\|failed, summary, result?}` | `{accepted, errors?}`; schema errors are `isError` so the model retries |
+
+## I. Mailboxes (`internal/mailbox`)
+
+Write protocol everywhere: write to `tmp/`, fsync, publish with `link()` (which fails rather than overwrites if the name exists), unlink the `tmp/` name, fsync the directory. A reader leaves a file that still has two links for its next poll, and the daemon sweeps `tmp/` entries older than a minute, which also completes a publish whose writer died halfway. Names sort in order (ULIDs, zero-padded sequence numbers).
+
+**Command, CLI → daemon** — `inbox/new/cmd_<ulid>.json`
+```json
+{"v":1,"id":"cmd_01…","type":"gate.decide","at":"2026-12-05T14:02:11Z","not_after":"2026-12-06T14:02:11Z",
+ "via":"cli","args":{"gate":"approve-spec.1","choice":"approve","comment":"","seen":"sha256:9f2c…"}}
+```
+Reply — `replies/cmd_<ulid>.json`: `{"v":1,"id":"cmd_01…","ok":true,"result":{…}}` or `{"ok":false,"error":{"code":"…","message":"…"}}`.
+
+- The daemon polls `inbox/new` (~250 ms). The CLI writes the command first, then makes sure a daemon is running, starting one if `daemon.lock` is free; that clears a `stopped` or `daemon.err` marker. If no daemon can start, the command stays queued and the CLI says so.
+- The reply file is a hint; the journal holds each command's single outcome.
+
+**Tool call, agent → daemon** — `attempts/<att>/out/<seq>.json`
+```json
+{"v":1,"seq":7,"tool":"jackstay_artifact_write","at":"…","deadline":"…","args":{"name":"spec","content":"…"}}
+```
+Reply — `attempts/<att>/in/<seq>.json`: `{"v":1,"seq":7,"ok":true,"result":{"sha256":"…","bytes":2113}}`.
+
+- The bridge validates locally against `context.json` (allowed artifact names, result schema), spools durably, then waits briefly for the reply. For writes, if the daemon is down it answers "recorded" and the daemon applies the call when it returns. Reads are served from `context.json` plus the bridge's own spool.
+- A forged `in/` file only misleads the agent that wrote it; the journal is the record.
+
+## J. Workflow file (YAML in M2)
+
+- Parsed by `internal/yamlite` into a node tree with line and column, then decoded by a strict schema layer shared with the JSON path.
+- Grammar:
+```
+map    := (INDENT key ":" (SP value | NL (map|list)))+
+list   := (INDENT "- " (value | first-entry-of-map))+
+value  := scalar | "[" scalar,* "]" | "{" key: scalar,* "}" | "|" ["-"|"+"] NL literal
+scalar := "double" | 'single' | plain          comment := "#" after whitespace
+```
+- Every scalar parses as a string; the schema layer converts (`int`, `true|false`, durations like `45m`), so `no` and `1.10` never surprise.
+- Errors carry `file:line:col`: tabs, anchors, tags, multiple documents, `>` folding, nested or multi-line flow, merge keys, duplicate keys, unknown keys (with a did-you-mean).
+- Validation: stage ids unique and `^[a-z][a-z0-9-]{0,31}$`; `on_fail`, `on_result` and `on_reject` targets are earlier stages; the automatic loops are capped by `max_loops` (default 3), `on_reject` is not; `needs` must be produced earlier; prompt files must exist; unrestricted access requires `allow_full_access: true`.
+- Semantics: `prompt` is a path relative to `.jackstay/`, or `builtin:<name>`. `show` items resolve as `diff`, then an artifact name, then a command stage's latest result. An agent's `runner` must be installed, or else its `fallback`; the one chosen is journaled when the run is created. Other keys: `session: continue|fresh` (default `continue`), `network: on|off` (default off), `shell.allow` (globs, used only where the agent cannot sandbox its shell), `env.pass` and `env.secret` (variable names), `workspace.root` and `workspace.setup`.
+- Check detection, used by `jackstay init` and by `jackstay run` when there is no workflow file: `go.mod` → `go build ./...`, `go test ./...`; `package.json` with a `test` script → the package manager its lockfile names; `Cargo.toml` → `cargo build`, `cargo test`; `pyproject.toml` or `pytest.ini` → `pytest`; a `Makefile` with a `test` target → `make test`. The first match wins and is pinned in the run's workflow; no match refuses the run.
+- The workflow and its prompts are stored as blobs at run creation and their digests journaled; a run never changes workflow midway.
+- Built-in prompts (embedded; `jackstay init` writes them out for editing). A fixed preamble naming the run, stage and intent, and saying "call `jackstay_context` first", is prepended and digested separately.
+  - **spec:** turn the intent into a spec; change no files; write artifact `spec` (goal, non-goals, design, files, test plan, risks); ask at most one blocking question; then complete.
+  - **implement:** implement `spec` with the smallest diff, including its tests; build and test; never commit or push; record deviations as notes; then complete.
+  - **review:** review `base..HEAD` against `spec` as a sceptical senior engineer; change no files; write artifact `review` (blocking findings with file:line, then nits); complete with a verdict.
+
+## K. Git rules (`internal/gitws`)
+
+- `jackstay run` outside a git repository, or in one with no commits, is refused with a clear message.
+- Create: `git worktree add --no-track -b jackstay/<slug>-<id4> <root>/<run> <base_sha>`; idempotent after a crash via `git worktree list --porcelain`. A dirty checkout gets a notice and the run starts from `HEAD`. Then run `workspace.setup` commands.
+- Harness git runs with `GIT_TERMINAL_PROMPT=0 -c core.hooksPath=/dev/null -c commit.gpgsign=false`.
+- Stage boundary, only after the child has exited: `git add -A`; commit if anything is staged; journal `{head_sha, tree_sha}`. Fail the stage with `workspace_diverged` unless `HEAD` is the run branch and descends from the stage's start.
+- Gate material: `base_sha..head_sha`, `--numstat -M`, and a patch (`--binary --full-index`) saved as a blob with its SHA-256 journaled.
+- Base moved: report `rev-list --count` and a `git merge-tree --write-tree` conflict probe (git 2.38+) at the ship gate. No automatic rebase.
+- `retry --fresh` snapshots the failed tree to `refs/jackstay/<run>/failed/<att>`, then resets to the stage start.
+- `jackstay clean`: `worktree remove`, `prune`, delete the refs; the branch is deleted only if merged or forced.
+
+## L. Failpoints and crash tests
+
+`failpoint.Hit(name)`, driven by `JACKSTAY_FAILPOINT=name[@n][:kill|torn|enospc]`. The test binary re-execs itself as daemon, shim, tool server or fake agent.
+
+| Crash point (failpoint) | Recovery | Test |
+|---|---|---|
+| `journal.append.before_write` | event never existed; `Decide` re-derives it; the inbox file remains | `TestCrash/append_before_write` |
+| `journal.append.torn` | tail rule; ledger `run.repaired` | `TestOpenTornTail` |
+| `journal.append.before_sync`, `.after_sync` | record replays; nothing had acted on it | `TestCrash/append_after_sync` |
+| `inbox.after_append`, `inbox.after_reply` | redelivered; cause seen; reply rewritten, unlinked | `TestCrash/inbox_redelivery` |
+| `run.create.after_ledger` | genesis written from the ledger record | `TestCrash/create_after_ledger` |
+| `effect.before_do` | reconcile says not done, then do | `TestCrash/effect_before_do` |
+| `effect.after_do` | reconcile says done, `succeeded{reconciled}`, one commit | `TestCommitReconcile` |
+| `attempt.spawn.after_fork` | claim found; journal started, tail from 0 | `TestCrash/spawn_after_fork` |
+| daemon killed mid-step | shim writes `exit.json`; reattach; command ran once | `TestCrash/kill_during_step` |
+| stream line or `out/<n>` read, not journaled | re-read from the journaled cursor | `TestIngestIdempotent` |
+| `spool.after_answer` | `in/<n>.json` rewritten on reattach | `TestSpoolReplyRewritten` |
+| `run.seal.before_ledger` | recovery seals | `TestCrash/seal_before_ledger` |
+| agent or command dies | exit record, then retry or resume | `TestAttemptExitNonZero` |
+| shim killed, or reboot | lock free, no exit: the daemon signals nothing, waits while `child.lock` is held, then `attempt.lost` | `TestLostRerunsIdempotent`, `TestLostOpensGate`, `TestOrphanFinishesBeforeResume` |
+| disk full | fail closed, daemon exits, shims continue | `TestAppendENOSPC` |
+| mid-file damage | run quarantined, seq named | `TestOpenCorruptMidFile` |
+| tail cut behind an anchor | `ErrRollback` | `TestRollbackDetected` |
+| second daemon; probe during start | `ErrLocked`; owner retries | `TestRestartWhileShimAlive` |
+| publish interrupted between link and unlink | file skipped while it has two links; the sweeper completes it | `TestMailboxHalfPublished` |
+| daemon started from a different shell | a child's environment equals the run's captured one | `TestEnvFromRunNotDaemon` |
+| usage limit reported by the agent | timer journaled; resume after it, across a daemon restart | `TestLimitWaitsThenResumes` |

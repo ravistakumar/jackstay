@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Go the module supports (see go.mod) and the newest.
+          - { os: ubuntu-latest, go: "1.25.x" }
+          - { os: ubuntu-latest, go: stable }
+          - { os: macos-latest, go: stable }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt (run: make fmt):"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Check that go.mod is tidy and dependency-free
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod
+          test ! -e go.sum || { echo "jackstay depends only on the standard library; go.sum should not exist."; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build for other platforms
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: |
+          for target in linux/arm64 darwin/arm64 darwin/amd64; do
+            echo "building for $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -o /dev/null ./...
+          done

@@ -33,6 +33,19 @@
 // "approve.1.material" and its gate "approve.1", and the worktree effect
 // "run.worktree".
 //
+// Around that core sits the runtime. An [Engine] runs one actor goroutine
+// per open run, fed by a bounded inbox: observations from the [Supervisor]
+// (through a [Sink], which blocks while the inbox is full), outcomes from
+// [Effects], people's commands ([Engine.Submit]) and its one timer, set to
+// NextWake. Each input becomes at most one record; then the actor appends
+// what Decide returns until it has nothing more, dispatches the outbox
+// minus what is already in flight, and resets the timer. Journals live in a
+// [Store] ([NewDirStore] over the data directory). [Open] recovers every
+// open run by replaying its journal, so recovery is the normal path: a
+// pending effect is performed again (Effects reconciles first) and a live
+// attempt is reattached. Package enginetest holds in-memory fakes of the
+// Store, Supervisor and Effects.
+//
 // This milestone handles command and gate stages. Each stage type has its own
 // decide function, so agent stages can be added beside them.
 package engine

@@ -1,0 +1,317 @@
+package enginetest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+)
+
+// Script says how a pretend command behaves. The zero Script exits 0 at
+// once.
+type Script struct {
+	// Codes are the exit codes of the command's successive real starts; the
+	// last repeats. Empty means 0.
+	Codes []int
+	// Signal, if set, makes the command die of it: code 128+15 and Signal.
+	Signal string
+	// Delay is how long the command runs before it ends.
+	Delay time.Duration
+	// Progress is how many output lines it reports (10 bytes each) before it
+	// ends.
+	Progress int
+	// Lose makes the attempt be reported lost instead of exiting.
+	Lose bool
+	// Hang makes it run until it is cancelled.
+	Hang bool
+}
+
+// FakeSupervisor is an engine.Supervisor whose attempts are goroutines
+// acting out Scripts, keyed by command string. Its attempts belong to the
+// FakeSupervisor, not to any engine: an engine that is dropped leaves them
+// running, and a new engine's Reattach (or a repeated StartAttempt) picks
+// them up and is told everything they reported, from the start.
+//
+// It follows the seam's contract: StartAttempt is idempotent per ref and
+// counts real starts (Starts); StartAttempt and Reattach return when the
+// attempt has ended or ctx is done; Reattach of an unknown attempt reports
+// it lost; cancelling an attempt that never started reports it lost, never
+// exited, and a later StartAttempt for it does not start it.
+type FakeSupervisor struct {
+	mu       sync.Mutex
+	scripts  map[string]Script
+	uses     map[string]int
+	attempts map[string]*fakeAttempt
+	starts   map[string]int
+	twice    bool
+	pid      int
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+	once sync.Once
+}
+
+// NewFakeSupervisor returns a FakeSupervisor with no scripts.
+func NewFakeSupervisor() *FakeSupervisor {
+	return &FakeSupervisor{
+		scripts:  map[string]Script{},
+		uses:     map[string]int{},
+		attempts: map[string]*fakeAttempt{},
+		starts:   map[string]int{},
+		stop:     make(chan struct{}),
+	}
+}
+
+// Script sets how command behaves.
+func (f *FakeSupervisor) Script(command string, s Script) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scripts[command] = s
+}
+
+// DeliverTwice makes every observation be delivered twice, as a supervisor
+// that repeats itself after a reattach would.
+func (f *FakeSupervisor) DeliverTwice(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.twice = on
+}
+
+// Starts returns how many times the attempt was really started.
+func (f *FakeSupervisor) Starts(ref engine.AttemptRef) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts[refKey(ref)]
+}
+
+// AllStarts returns the real starts per attempt, keyed "run/stage.visit.aN".
+func (f *FakeSupervisor) AllStarts() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]int, len(f.starts))
+	for k, v := range f.starts {
+		out[k] = v
+	}
+	return out
+}
+
+// Close stops every pretend attempt (without reporting anything) and waits
+// for their goroutines.
+func (f *FakeSupervisor) Close() {
+	f.once.Do(func() { close(f.stop) })
+	f.wg.Wait()
+}
+
+func refKey(ref engine.AttemptRef) string {
+	return ref.Run + "/" + engine.AttemptID(ref.Stage, ref.Visit, ref.N)
+}
+
+// fakeAttempt is one pretend attempt: its log of observations and the
+// sinks following it.
+type fakeAttempt struct {
+	ref    engine.AttemptRef
+	twice  bool
+	cancel chan struct{}
+	ended  chan struct{}
+
+	mu        sync.Mutex
+	log       []engine.Observation
+	sinks     []engine.Sink
+	cancelled bool
+	isEnded   bool
+}
+
+func newFakeAttempt(ref engine.AttemptRef, twice bool) *fakeAttempt {
+	return &fakeAttempt{ref: ref, twice: twice, cancel: make(chan struct{}), ended: make(chan struct{})}
+}
+
+// emit records o and delivers it to every sink. Delivery happens with the
+// attempt locked so every sink sees the log in order; a sink may block (a
+// full inbox), which only holds up this attempt.
+func (a *fakeAttempt) emit(o engine.Observation) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.isEnded {
+		return
+	}
+	o.Run, o.Ref = a.ref.Run, a.ref
+	a.log = append(a.log, o)
+	if o.Kind == engine.ObsExited || o.Kind == engine.ObsLost {
+		a.isEnded = true
+		defer close(a.ended)
+	}
+	for _, s := range a.sinks {
+		a.deliver(s, o)
+	}
+}
+
+func (a *fakeAttempt) deliver(s engine.Sink, o engine.Observation) {
+	s.Observe(o)
+	if a.twice {
+		s.Observe(o)
+	}
+}
+
+// follow replays the log to sink, then keeps it informed until the attempt
+// ends or ctx is done.
+func (a *fakeAttempt) follow(ctx context.Context, sink engine.Sink) {
+	a.mu.Lock()
+	for _, o := range a.log {
+		a.deliver(sink, o)
+	}
+	a.sinks = append(a.sinks, sink)
+	a.mu.Unlock()
+	select {
+	case <-a.ended:
+	case <-ctx.Done():
+	}
+	a.mu.Lock()
+	a.sinks = slices.DeleteFunc(a.sinks, func(s engine.Sink) bool { return s == sink })
+	a.mu.Unlock()
+}
+
+// behaviour is what one real start of an attempt will do.
+type behaviour struct {
+	code     int
+	signal   string
+	delay    time.Duration
+	progress int
+	lose     bool
+	hang     bool
+}
+
+// plan works out a start's behaviour from its commands' scripts, as a shell
+// running them in order would: the delays and output add up, and the first
+// that does not exit 0 ends it. f.mu is held.
+func (f *FakeSupervisor) plan(spec engine.AttemptSpec) behaviour {
+	var b behaviour
+	for _, cmd := range spec.Commands {
+		s := f.scripts[cmd]
+		n := f.uses[cmd]
+		f.uses[cmd]++
+		b.delay += s.Delay
+		b.progress += s.Progress
+		code := 0
+		if len(s.Codes) > 0 {
+			code = s.Codes[min(n, len(s.Codes)-1)]
+		}
+		switch {
+		case s.Lose:
+			b.lose = true
+		case s.Hang:
+			b.hang = true
+		case s.Signal != "":
+			b.code, b.signal = 128+15, s.Signal
+		case code != 0:
+			b.code = code
+		default:
+			continue
+		}
+		return b
+	}
+	return b
+}
+
+// StartAttempt implements engine.Supervisor.
+func (f *FakeSupervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, sink engine.Sink) error {
+	f.mu.Lock()
+	key := refKey(ref)
+	a, ok := f.attempts[key]
+	if !ok {
+		a = newFakeAttempt(ref, f.twice)
+		f.attempts[key] = a
+		f.starts[key]++
+		f.pid++
+		b, pid := f.plan(spec), f.pid
+		f.wg.Add(1)
+		go f.act(a, b, pid)
+	}
+	f.mu.Unlock()
+	a.follow(ctx, sink)
+	return nil
+}
+
+// act plays one attempt out.
+func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
+	defer f.wg.Done()
+	select {
+	case <-a.cancel:
+		// Cancelled before it could start.
+		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "cancelled before it started"})
+		return
+	default:
+	}
+	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
+	var off int64
+	for range b.progress {
+		off += 10
+		a.emit(engine.Observation{Kind: engine.ObsProgress, Offset: off})
+	}
+	var done <-chan time.Time
+	if !b.hang {
+		t := time.NewTimer(b.delay)
+		defer t.Stop()
+		done = t.C
+	}
+	select {
+	case <-done:
+	case <-a.cancel:
+		a.emit(engine.Observation{Kind: engine.ObsExited, Code: 128 + 15, Signal: "SIGTERM", Offset: off})
+		return
+	case <-f.stop:
+		return
+	}
+	if b.lose {
+		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "the process vanished"})
+		return
+	}
+	a.emit(engine.Observation{Kind: engine.ObsExited, Code: b.code, Signal: b.signal, Offset: off})
+}
+
+// Reattach implements engine.Supervisor.
+func (f *FakeSupervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
+	f.mu.Lock()
+	a, ok := f.attempts[refKey(ref)]
+	f.mu.Unlock()
+	if !ok {
+		sink.Observe(engine.Observation{Run: ref.Run, Ref: ref, Kind: engine.ObsLost, Reason: "no such attempt"})
+		return nil
+	}
+	a.follow(ctx, sink)
+	return nil
+}
+
+// CancelAttempt implements engine.Supervisor.
+func (f *FakeSupervisor) CancelAttempt(ctx context.Context, ref engine.AttemptRef) error {
+	f.mu.Lock()
+	key := refKey(ref)
+	a, ok := f.attempts[key]
+	if !ok {
+		// Never started: it never will, and it ends lost.
+		a = newFakeAttempt(ref, f.twice)
+		f.attempts[key] = a
+		f.mu.Unlock()
+		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "cancelled before it started"})
+		return nil
+	}
+	f.mu.Unlock()
+	a.mu.Lock()
+	if !a.cancelled {
+		a.cancelled = true
+		close(a.cancel)
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+// String describes the supervisor's attempts, for test failures.
+func (f *FakeSupervisor) String() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fmt.Sprintf("FakeSupervisor{starts: %v}", f.starts)
+}
+
+var _ engine.Supervisor = (*FakeSupervisor)(nil)

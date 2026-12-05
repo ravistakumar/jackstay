@@ -1,0 +1,458 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackstay-run/jackstay/internal/journal"
+)
+
+// MaxSettleRounds caps how many times in a row the actor appends what Decide
+// returns before Decide must have nothing more to say; hitting it poisons the
+// run (a Decide that never settles is a bug).
+const MaxSettleRounds = 100
+
+// inputKind says what an actor input carries.
+type inputKind int
+
+const (
+	inObservation inputKind = iota // from the Sink
+	inEffect                       // an Effects.Do outcome
+	inCommand                      // a person's command
+	inFollowDone                   // a StartAttempt or Reattach returned
+)
+
+// input is one item of a run's inbox.
+type input struct {
+	kind   inputKind
+	obs    Observation
+	effect effectOutcome
+	cmd    *cmdRequest
+	key    string // inFollowDone: the in-flight key to clear
+}
+
+// effectOutcome is what Effects.Do returned for one try of an effect.
+type effectOutcome struct {
+	id    string
+	try   int
+	draft journal.Draft
+}
+
+// actor owns one open run: the only goroutine that appends to its journal
+// and changes its state. Everything reaches it through the inbox.
+type actor struct {
+	e     *Engine
+	run   string
+	inbox chan input
+	stop  chan struct{} // closed by Engine.Close
+	done  chan struct{} // closed when the loop has exited
+
+	ctx    context.Context // cancelled when the loop exits or the engine closes
+	cancel context.CancelFunc
+
+	// Owned by the loop goroutine (and by the code that builds the actor,
+	// before the loop starts).
+	s        RunState
+	poison   error
+	inflight map[string]bool           // intents dispatched and not yet settled
+	outcomes map[string]journal.Record // "cmd:<id>" -> the record carrying it
+	timer    *time.Timer
+	timerOn  bool
+	finished bool
+
+	mu       sync.Mutex // guards the published snapshot below
+	snap     RunState
+	snapErr  error
+	snapBusy bool
+}
+
+func newActor(e *Engine, run string) *actor {
+	a := &actor{
+		e:        e,
+		run:      run,
+		inbox:    make(chan input, e.opt.InboxSize),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+		inflight: map[string]bool{},
+		outcomes: map[string]journal.Record{},
+	}
+	a.ctx, a.cancel = context.WithCancel(e.ctx)
+	return a
+}
+
+// loop is the actor's goroutine.
+func (a *actor) loop() {
+	defer a.e.wg.Done()
+	defer a.e.forget(a)
+	defer close(a.done)
+	defer a.cancel()
+	defer func() {
+		if a.timer != nil {
+			a.timer.Stop()
+		}
+	}()
+	a.after()
+	for !a.finished {
+		var fire <-chan time.Time
+		if a.timerOn {
+			fire = a.timer.C
+		}
+		select {
+		case <-a.stop:
+			return
+		case in := <-a.inbox:
+			a.handle(in)
+		case <-fire:
+			a.timerOn = false
+		}
+		a.after()
+	}
+}
+
+// handle turns one input into at most one record (a command always yields
+// exactly one outcome, in the run's journal or the ledger).
+func (a *actor) handle(in input) {
+	switch in.kind {
+	case inCommand:
+		reply, err := a.command(in.cmd.c)
+		in.cmd.reply <- cmdResult{reply, err}
+	case inFollowDone:
+		delete(a.inflight, in.key)
+	case inObservation:
+		if a.poison != nil {
+			return
+		}
+		if d, ok := a.observation(in.obs); ok {
+			a.appendChecked(d)
+		}
+	case inEffect:
+		delete(a.inflight, effectKey(in.effect.id, in.effect.try))
+		if a.poison != nil {
+			return
+		}
+		if d, ok := a.effectRecord(in.effect); ok {
+			a.appendChecked(d)
+		}
+	}
+}
+
+// after runs after every input: decide to a fixpoint, dispatch the outbox,
+// set the timer, publish the state, and seal a run that has ended.
+func (a *actor) after() {
+	if a.poison == nil {
+		a.settle()
+	}
+	if a.poison == nil {
+		a.dispatch()
+	}
+	a.resetTimer()
+	a.publish()
+	if a.poison == nil && a.s.Status.Terminal() {
+		if err := a.e.opt.Store.Seal(a.run); err != nil {
+			// The run stays open in the store; the next Open seals it.
+			a.e.logf("engine: run %s: sealing: %v", a.run, err)
+		}
+		a.finished = true
+	}
+}
+
+// settle appends what Decide returns until it returns nothing.
+func (a *actor) settle() {
+	for range MaxSettleRounds {
+		ds := Decide(a.s, a.e.now())
+		if len(ds) == 0 {
+			return
+		}
+		if err := a.dryRun(ds); err != nil {
+			a.setPoison(fmt.Errorf("engine: run %s: Decide returned an illegal record: %w", a.run, err))
+			return
+		}
+		if _, err := a.append(ds); err != nil {
+			return
+		}
+	}
+	a.setPoison(fmt.Errorf("engine: run %s: Decide did not settle in %d rounds", a.run, MaxSettleRounds))
+}
+
+// appendChecked appends one draft built from an observation or an effect
+// outcome, after a dry run; one Evolve would refuse is dropped with a log
+// line rather than poisoning the run.
+func (a *actor) appendChecked(d journal.Draft) {
+	if err := a.dryRun([]journal.Draft{d}); err != nil {
+		a.e.logf("engine: run %s: dropping %s: %v", a.run, d.Type, err)
+		return
+	}
+	a.append([]journal.Draft{d})
+}
+
+// dryRun folds drafts into a copy of the state, as the records they would
+// become, and reports the first Evolve refuses.
+func (a *actor) dryRun(ds []journal.Draft) error {
+	s := a.s
+	n := 0
+	for _, d := range ds {
+		head := journal.Head{Seq: s.Last.Seq, Hash: s.Last.Hash, TS: s.Last.TS, Epoch: s.Epoch}
+		r, err := journal.Build(head, a.run, a.e.opt.Store.Epoch(), d, func() string {
+			n++
+			return "evt_dryrun" + strconv.Itoa(n)
+		})
+		if err != nil {
+			return err
+		}
+		if s, err = Evolve(s, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// append appends drafts and folds the records. Any failure poisons the run:
+// the journal and the state can no longer be assumed to agree.
+func (a *actor) append(ds []journal.Draft) ([]journal.Record, error) {
+	recs, err := a.e.opt.Store.Append(a.run, a.s.Last.Seq, ds)
+	if err != nil {
+		err = fmt.Errorf("engine: run %s: appending %s: %w", a.run, ds[0].Type, err)
+		a.setPoison(err)
+		return nil, err
+	}
+	anchor := false
+	for _, r := range recs {
+		if err := a.fold(r); err != nil {
+			a.setPoison(err)
+			return recs, err
+		}
+		anchor = anchor || r.Type == EventGateDecided
+	}
+	if anchor {
+		if err := a.e.opt.Store.Anchor(a.run); err != nil {
+			a.e.logf("engine: run %s: anchoring after a gate decision: %v", a.run, err)
+		}
+	}
+	return recs, nil
+}
+
+// fold applies one record to the state.
+func (a *actor) fold(r journal.Record) error {
+	s, err := Evolve(a.s, r)
+	if err != nil {
+		return fmt.Errorf("engine: run %s: %w", a.run, err)
+	}
+	a.s = s
+	if strings.HasPrefix(r.Cause, "cmd:") {
+		a.outcomes[r.Cause] = r
+	}
+	return nil
+}
+
+func (a *actor) setPoison(err error) {
+	if a.poison == nil {
+		a.poison = err
+		a.e.logf("engine: run %s is poisoned and accepts no more work: %v", a.run, err)
+	}
+}
+
+// observation turns a supervisor's observation into a record, or drops it
+// as one the journal already has.
+func (a *actor) observation(o Observation) (journal.Draft, bool) {
+	if (o.Run != "" && o.Run != a.run) || (o.Ref.Run != "" && o.Ref.Run != a.run) {
+		return journal.Draft{}, false
+	}
+	at, ok := a.s.Attempts[AttemptID(o.Ref.Stage, o.Ref.Visit, o.Ref.N)]
+	if !ok || !at.Status.Live() {
+		return journal.Draft{}, false
+	}
+	started := !at.StartedAt.IsZero()
+	var typ string
+	var data any
+	switch o.Kind {
+	case ObsStarted:
+		if started {
+			return journal.Draft{}, false
+		}
+		typ, data = EventAttemptStarted, AttemptStarted{ShimPID: o.ShimPID}
+	case ObsProgress:
+		if !started || o.Offset <= at.Cursor.Offset {
+			return journal.Draft{}, false
+		}
+		typ, data = EventAttemptProgress, AttemptProgress{Offset: o.Offset, Usage: o.Usage}
+	case ObsExited:
+		// An exit may report no output past the last progress, so only an
+		// offset below the cursor marks it stale.
+		if !started || o.Offset < at.Cursor.Offset {
+			return journal.Draft{}, false
+		}
+		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout}
+	case ObsLost:
+		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason}
+	default:
+		a.e.logf("engine: run %s: unknown observation kind %q", a.run, o.Kind)
+		return journal.Draft{}, false
+	}
+	return journal.Draft{
+		Type: typ, TS: a.e.now(), Actor: journal.SystemActor,
+		Stage: at.Stage, Visit: at.Visit, Attempt: at.N, Data: data,
+	}, true
+}
+
+// effectRecord turns an Effects.Do outcome into a record, or drops it if the
+// effect is no longer waiting for that try's outcome.
+func (a *actor) effectRecord(o effectOutcome) (journal.Draft, bool) {
+	e, ok := a.s.Effects[o.id]
+	if !ok || e.Status != EffectStatusRequested || e.Spec.Try != o.try {
+		return journal.Draft{}, false
+	}
+	d := o.draft
+	switch d.Type {
+	case EventEffectSucceeded, EventEffectFailed, EventEffectAmbiguous:
+	case "":
+		return journal.Draft{}, false // Do gave up; it is dispatched again
+	default:
+		a.e.logf("engine: run %s: effect %s: Do returned a %s record", a.run, o.id, d.Type)
+		return journal.Draft{}, false
+	}
+	d.Effect, d.Stage, d.Visit, d.Attempt = o.id, e.Stage, e.Visit, 0
+	d.TS = a.e.now()
+	if d.Actor.Kind == "" {
+		d.Actor = journal.SystemActor
+	}
+	return d, true
+}
+
+// In-flight keys. Starting and watching an attempt share one key, so an
+// attempt this actor started is not also reattached once it is running.
+func effectKey(id string, try int) string { return "effect:" + id + "#" + strconv.Itoa(try) }
+
+func intentKey(in Intent) string {
+	switch in.Kind {
+	case IntentEffect:
+		return effectKey(in.ID, in.Effect.Try)
+	case IntentCancelAttempt:
+		return "cancel:" + in.ID
+	default:
+		return "follow:" + in.ID
+	}
+}
+
+// dispatch starts every intent of the outbox that is not already in
+// flight, each on its own goroutine.
+func (a *actor) dispatch() {
+	if a.ctx.Err() != nil {
+		return
+	}
+	out := Outbox(a.s)
+	want := make(map[string]bool, len(out))
+	for _, in := range out {
+		want[intentKey(in)] = true
+	}
+	for k := range a.inflight {
+		if !want[k] {
+			delete(a.inflight, k)
+		}
+	}
+	for _, in := range out {
+		k := intentKey(in)
+		if a.inflight[k] {
+			continue
+		}
+		a.inflight[k] = true
+		a.launch(in, k)
+	}
+}
+
+// launch performs one intent on a goroutine of its own.
+func (a *actor) launch(in Intent, key string) {
+	var snap RunState
+	if in.Kind == IntentEffect {
+		snap = a.s.Clone()
+	}
+	sup, sink := a.e.opt.Supervisor, actorSink{a}
+	a.e.wg.Add(1)
+	go func() {
+		defer a.e.wg.Done()
+		switch in.Kind {
+		case IntentEffect:
+			d := a.e.opt.Effects.Do(a.ctx, a.run, snap, in.ID, *in.Effect)
+			a.send(input{kind: inEffect, effect: effectOutcome{id: in.ID, try: in.Effect.Try, draft: d}})
+		case IntentStartAttempt, IntentWatchAttempt:
+			var err error
+			if in.Kind == IntentStartAttempt {
+				err = sup.StartAttempt(a.ctx, in.Ref, *in.Attempt, sink)
+			} else {
+				err = sup.Reattach(a.ctx, in.Ref, in.Cursor, sink)
+			}
+			if err != nil && a.ctx.Err() == nil {
+				a.e.logf("engine: run %s: %s %s: %v", a.run, in.Kind, in.ID, err)
+				a.send(input{kind: inObservation, obs: Observation{Run: a.run, Ref: in.Ref, Kind: ObsLost, Reason: err.Error()}})
+			}
+			a.send(input{kind: inFollowDone, key: key})
+		case IntentCancelAttempt:
+			if err := sup.CancelAttempt(a.ctx, in.Ref); err != nil && a.ctx.Err() == nil {
+				a.e.logf("engine: run %s: cancelling %s: %v", a.run, in.ID, err)
+			}
+		}
+	}()
+}
+
+// send queues an input, blocking while the inbox is full; once the actor
+// has stopped it drops the input.
+func (a *actor) send(in input) {
+	select {
+	case a.inbox <- in:
+	case <-a.done:
+	}
+}
+
+// resetTimer sets the one timer to the state's next wake.
+func (a *actor) resetTimer() {
+	if a.timerOn {
+		a.timer.Stop()
+		a.timerOn = false
+	}
+	if a.poison != nil {
+		return
+	}
+	wake, ok := NextWake(a.s)
+	if !ok {
+		return
+	}
+	d := max(wake.Sub(a.e.now()), 0)
+	if a.timer == nil {
+		a.timer = time.NewTimer(d)
+	} else {
+		a.timer.Reset(d)
+	}
+	a.timerOn = true
+}
+
+// publish makes the state visible to State, Poisoned and Idle.
+func (a *actor) publish() {
+	_, wake := NextWake(a.s)
+	busy := a.poison == nil && (len(a.s.LiveAttempts()) > 0 || len(a.s.EffectsInFlight()) > 0 || wake)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.snap, a.snapErr, a.snapBusy = a.s.Clone(), a.poison, busy
+}
+
+func (a *actor) snapshot() (RunState, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.snap.Clone(), a.snapErr
+}
+
+func (a *actor) busy() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.snapBusy
+}
+
+// actorSink is the Sink the actor hands the supervisor.
+type actorSink struct{ a *actor }
+
+// Observe queues o on the run's inbox, blocking while it is full.
+func (k actorSink) Observe(o Observation) {
+	k.a.send(input{kind: inObservation, obs: o})
+}

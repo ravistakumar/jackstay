@@ -1,0 +1,92 @@
+package engine
+
+import (
+	"context"
+
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/journal"
+)
+
+// Observation kinds: what a supervisor saw happen to an attempt.
+const (
+	// ObsStarted: the shim claimed the attempt. ShimPID is set.
+	ObsStarted = "started"
+	// ObsProgress: output was ingested up to Offset (the end of the last
+	// whole stdout line), with cumulative Usage.
+	ObsProgress = "progress"
+	// ObsExited: the process ended. Code, Signal, Offset and Stdout are set.
+	// A signalled child has Code 128+signo and Signal set; the engine treats
+	// any Signal as a failure.
+	ObsExited = "exited"
+	// ObsLost: the process is gone with no exit status, or never started and
+	// never will. Reason is set.
+	ObsLost = "lost"
+)
+
+// Observation is one thing a supervisor reports about an attempt. The
+// engine turns each into at most one attempt.* record, and drops those the
+// journal already has: a started for a started attempt, a progress or exit
+// at or below the journaled offset, anything for an attempt that has ended.
+// So a supervisor may repeat itself, which it does after a reattach.
+type Observation struct {
+	Run  string
+	Ref  AttemptRef
+	Kind string // one of the Obs* constants
+
+	ShimPID int       // started
+	Offset  int64     // progress, exited
+	Usage   Usage     // progress
+	Code    int       // exited
+	Signal  string    // exited
+	Stdout  *blob.Ref // exited
+	Reason  string    // lost
+}
+
+// Sink receives observations. The engine is the sink: Observe queues the
+// observation on the run's inbox and blocks while the inbox is full, so a
+// supervisor is slowed down rather than ever having an observation dropped.
+// After the run's actor has stopped, Observe returns at once.
+type Sink interface {
+	Observe(Observation)
+}
+
+// Supervisor runs attempts (design appendix C, "Seam to the supervisor").
+// The engine calls each method on a goroutine of its own and cancels ctx
+// when it shuts down; a method may block until the attempt ends, and must
+// return once ctx is done. Observations go to the sink, never as return
+// values. An error return is treated as the attempt being lost.
+//
+// The contract, which the fake in package enginetest follows too:
+//
+//   - StartAttempt is idempotent per ref: a second call for a ref that was
+//     already started must not start it again; it reports what it knows
+//     about the attempt (started, progress, the end) to the new sink.
+//   - Reattach follows an attempt the journal says was started, after a
+//     restart: it reports progress past from.Offset, then the end. An
+//     attempt it cannot find is reported lost.
+//   - CancelAttempt stops the attempt's process. The end is reported as
+//     exited, or as lost if the attempt never started: an attempt.exited
+//     for an attempt that never started is illegal.
+//
+// ResumeAttempt (resume a lost agent's own session) and AnswerTool (write an
+// agent's tool answer) join this interface with agent stages in M2.
+type Supervisor interface {
+	StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error
+	Reattach(ctx context.Context, ref AttemptRef, from Cursor, sink Sink) error
+	CancelAttempt(ctx context.Context, ref AttemptRef) error
+}
+
+// Effects performs a run's effects (design appendix D). The engine calls Do
+// on a goroutine of its own, once per effect.requested it has not seen an
+// outcome for, and again after a restart: so Do must reconcile first (has
+// the effect already been done?) and perform it only if not.
+type Effects interface {
+	// Do performs (after reconciling) the effect id of run, whose request is
+	// spec and whose state when it was dispatched is s, and returns the
+	// outcome record to append: effect.succeeded, effect.failed or
+	// effect.ambiguous with the data the Task 5 contract gives (see the
+	// Effect* constants). The engine fills in the envelope (Effect, Stage,
+	// Visit), the time and, if empty, the system actor. A draft with an
+	// empty Type means Do gave up (ctx was cancelled): nothing is appended.
+	Do(ctx context.Context, run string, s RunState, id string, spec EffectSpec) journal.Draft
+}

@@ -202,6 +202,11 @@ type RunCompleted struct {
 type CommandRejected struct {
 	Command string `json:"command,omitempty"`
 	Reason  string `json:"reason"`
+	// Code is the ReplyError code the rejection answers with.
+	Code string `json:"code,omitempty"`
+	// Run names the run a ledger rejection was about (a run journal's
+	// rejection has it in the envelope).
+	Run string `json:"run,omitempty"`
 }
 
 // StageEntered starts a visit of a stage. Stage and Visit are in the record's

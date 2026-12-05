@@ -1,0 +1,396 @@
+# jackstay journal format, version 1
+
+This document specifies the files jackstay writes as its record of what
+happened: the ledger, the run journals, the blobs they cite, and the git
+commits they bind to. It is written for anyone who wants to check those
+files without jackstay's code. It describes what jackstay M1 writes and
+what `jackstay verify` checks.
+
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. A
+*writer* is the jackstay daemon, the only process that appends to a
+journal. A *verifier* is any program that checks the files, such as
+`jackstay verify`.
+
+How jackstay works is described in [design.md](design.md). Where this
+document and the code disagree, the code is the format; report the
+difference as a bug.
+
+## 1. Files
+
+All paths are relative to the data directory (`JACKSTAY_HOME`, by default
+`~/.jackstay`).
+
+| Path | What it is |
+|---|---|
+| `ledger.log` | The global journal: daemon epochs, and the creation, anchors, repairs and seal of every run. |
+| `runs/<run>/events.log` | One run's journal. |
+| `runs/<run>/events.log.torn-<ns>`, `ledger.log.torn-<ns>` | Bytes a writer cut off a torn tail (section 4), kept. `<ns>` is Unix time in nanoseconds. |
+| `blobs/sha256/<hh>/<hex>` | Content-addressed blobs (section 7). `<hh>` is the first two characters of `<hex>`. |
+
+A run ID is `run_` followed by a 26-character ULID in lowercase Crockford
+base32. A record ID is `evt_` followed by a ULID.
+
+## 2. Frames
+
+A journal is a sequence of frames, one per line:
+
+```
+<hash> SP <json> LF
+```
+
+- `<hash>` MUST be exactly 64 lowercase hexadecimal digits: the SHA-256 of
+  the `<json>` bytes exactly as stored.
+- SP is one space (0x20). LF is one line feed (0x0A).
+- `<json>` MUST be one JSON object (section 3) and MUST NOT contain a line
+  feed. It MUST NOT be longer than 1,048,576 bytes (1 MiB), so a frame is
+  at most 1,048,642 bytes.
+- The file MUST contain nothing but frames, apart from a torn tail
+  (section 4).
+
+The hash covers the stored bytes. A verifier MUST hash the bytes between
+the space and the line feed as they are, and MUST NOT parse and re-encode
+the JSON before hashing: re-encoding can change key order, spacing,
+escaping and number forms, and so the hash. A writer produces the bytes
+once and never re-encodes them.
+
+## 3. Records
+
+Each `<json>` is a record. Its members, in the order jackstay writes them:
+
+| Member | Type | Rule |
+|---|---|---|
+| `v` | integer | Format version. MUST be 1 in this version. A reader MUST reject a record whose `v` is missing, below 1 or above the version it reads. |
+| `run` | string | The run ID in a run journal. Absent in the ledger. Every record of a journal MUST have the same `run` as its first record. |
+| `seq` | integer | 1 for the first record of a journal, then exactly one more than the record before. No gaps. |
+| `prev` | string | The `<hash>` of the record before. For seq 1, the journal's root (section 5). |
+| `id` | string | `evt_<ulid>`. Unique; not otherwise checked. |
+| `ts` | string | RFC 3339 time in UTC with a `Z` suffix and at most 6 fractional digits (trailing zeros are dropped, as Go formats time). MUST NOT be earlier than the `ts` of the record before. |
+| `epoch` | integer | The daemon epoch that wrote the record (the fencing token). MUST NOT be lower than the `epoch` of the record before. |
+| `type` | string | The record type (section 6). |
+| `actor` | object | Who caused it: `kind` (`human`, `agent` or `system`), and optionally `principal`, `auth` and `via`. Records the daemon makes itself have `{"kind":"system","principal":"jackstay"}`. A person's command has `principal` `uid:<n>` (the owner of the command file), `auth` `file-owner`, and `via` as the command claimed it (`cli`). |
+| `cause` | string | Optional. The input behind the record: `cmd:<command id>` for a person's command. A cause appears at most once in a run journal. |
+| `stage`, `visit`, `attempt`, `effect` | string, integer, integer, string | Optional. Where in the run the record belongs. Omitted when empty or zero. |
+| `data` | object | The type's payload (section 6). Always an object; `{}` when there is nothing to say. |
+
+A reader SHOULD accept members it does not know, so that a newer writer
+of the same version can add one. Of the members above, `run`, `cause`,
+`stage`, `visit`, `attempt`, `effect` and the actor's `principal`, `auth`
+and `via` are omitted when empty or zero; the others are always present.
+
+## 4. Reading a journal: the chain, torn tails and damage
+
+A verifier reads a journal from the first byte and checks each frame in
+turn. A frame is good when:
+
+1. the hash is 64 lowercase hex digits followed by one space;
+2. the SHA-256 of the JSON equals the hash;
+3. the JSON is a record with a version the reader supports;
+4. it follows the frame before: `seq` is one more (1 for the first),
+   `prev` is the previous frame's hash (the root for the first), `epoch`
+   and `ts` do not decrease, and `run` equals the first record's.
+
+The *head* of a journal is the hash and seq of its last good record.
+
+**Torn tail.** A final chunk of bytes with no line feed after it, no
+longer than one frame, is what a write interrupted by a crash leaves. It
+is not damage:
+
+- A reader that is not the writer MUST treat it as a write in progress
+  (pending) and ignore it.
+- The writer, when it opens the journal, MUST copy those bytes to
+  `<journal>.torn-<ns>`, make the copy durable, then truncate the journal
+  to its good prefix, and record the repair in the ledger: `run.repaired`
+  for a run journal, `daemon.started.repaired` for the ledger itself.
+- A sealed journal (section 8) is complete, so a torn tail in it is
+  damage.
+
+**Damage.** Anything else is damage: a line that ends in a line feed but
+is not a good frame (whatever follows it), or an unterminated tail longer
+than one frame. A verifier MUST report the
+journal as corrupt, naming the seq the bad frame should have had and its
+byte offset. The writer MUST NOT modify a damaged journal: a damaged run
+journal is quarantined (left as it is and not opened), and a damaged
+ledger stops the daemon from starting.
+
+## 5. The ledger and run journals
+
+- The ledger's root is 64 zeros: its seq 1 has `prev`
+  `0000000000000000000000000000000000000000000000000000000000000000`.
+- A run journal's root is the hash of the ledger's `run.created` record
+  for that run. The run's seq 1 MUST be a record of type `run.created`
+  whose `prev` is that hash.
+- Creation is ledger-first: the ledger's `run.created` is written, then
+  the run's genesis. If a crash comes in between, the next daemon writes
+  the genesis from the ledger record, which carries the genesis data.
+- A daemon start appends `daemon.started` with an epoch one higher than
+  any the ledger holds, and stamps that epoch on every record it writes in
+  any journal.
+
+## 6. Record types
+
+`data` members are listed as `{name, ...}`. Blob references
+(section 7) are marked *ref*.
+
+### Ledger
+
+| Type | Data | Written |
+|---|---|---|
+| `daemon.started` | `{epoch, version, prev_clean, repaired}`; `prev_clean` is true when the ledger's last record was `daemon.stopped`; `repaired` is null or `{bytes, sha256, saved_as}` for a torn tail cut off the ledger | at every daemon start |
+| `daemon.stopping` | `{}`, with the command's cause and actor | when a `daemon.stop` command is accepted |
+| `daemon.stopped` | `{epoch}` | at a clean stop only |
+| `run.created` | `{run, genesis, workflow_digest, repo, base, created_by}`; `genesis` is the data of the run's genesis record; `created_by` is the command's actor | when a run is created |
+| `run.anchored` | `{run, seq, hash}`: the run journal's head at that moment | after every `gate.decided`, and for every open run at daemon start |
+| `run.repaired` | `{run, bytes, sha256, saved_as}`: the torn tail cut off the run's journal, its SHA-256 and where it was kept | when a daemon opens a run with a torn tail |
+| `run.sealed` | `{run, last_seq, head, file_sha256, size}` | when a run is over (section 8) |
+| `command.rejected` | `{command, reason, code, run}`, with the command's cause and actor | a command refused outside a run: one naming an unknown or sealed run, a `run.create` that cannot be made, a refused `daemon.stop` |
+
+### Run journal
+
+These are the payloads of `engine/event.go`. Stage, visit, attempt and
+effect IDs are in the envelope. IDs are structural: the visit `verify.2`,
+the attempt `verify.2.a1`, the commit effect `verify.2.commit`, the gate
+material effect `approve.1.material`, the worktree effect `run.worktree`,
+and a gate stage's gate `approve.1`.
+
+| Type | Data |
+|---|---|
+| `run.created` | `{workflow, workflow_digest, workflow_blob`*ref*`, repo, base_commit, branch, worktree, intent, env_digest}`. `workflow_digest` and `env_digest` are `sha256:<hex>` strings; `env_digest` names a blob. |
+| `run.recovered` | `{epoch, ledger_seq, ledger_hash}`: the run's first record in a new epoch, citing the ledger head |
+| `run.failed` | `{reason}` |
+| `run.retried` | `{stage}` |
+| `run.cancel_requested` | `{reason}` |
+| `run.cancelled` | `{}` |
+| `run.completed` | `{head}` |
+| `command.rejected` | `{command, reason, code}` |
+| `stage.entered` | `{kind, from{stage, visit, reason}, input_commit}` |
+| `stage.succeeded` | `{output_commit}` |
+| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected` |
+| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent}, runner, model, harness, prompt, policy, resume_of, idempotent}` |
+| `attempt.started` | `{shim_pid}` |
+| `attempt.session_bound` | `{native_session, model, version}` |
+| `attempt.progress` | `{offset, usage}` |
+| `attempt.tool_requested` | `{out_seq, tool, args}` |
+| `attempt.tool_answered` | `{out_seq, answer}` |
+| `attempt.parked` | `{gate}` |
+| `attempt.completed` | `{offset, result, structured}` |
+| `attempt.cancel_requested` | `{reason}` |
+| `attempt.exited` | `{code, signal, offset, stdout`*ref*`}` |
+| `attempt.lost` | `{reason}` |
+| `gate.opened` | `{gate, kind, subject{kind, digest, manifest`*ref*`}, options, prompt, expires}` |
+| `gate.decided` | `{gate, choice, seen, comment}` |
+| `gate.expired` | `{gate}` |
+| `gate.superseded` | `{gate}` |
+| `effect.requested` | `{kind, params{path, branch, base, message, input_commit, show, head, results{<stage>: {attempt, code, stdout`*ref*`}}}, try}` |
+| `effect.succeeded` | `{result{path, sha, empty, digest, manifest`*ref*`}, reconciled}` |
+| `effect.failed` | `{error, retryable}` |
+| `effect.ambiguous` | `{evidence}` |
+| `effect.resolved` | `{as, gate}` |
+| `artifact.recorded` | `{name, blob`*ref*`}` |
+| `note.added` | `{text}` |
+| `budget.exceeded` | `{scope, dim, limit, used}` |
+| `budget.extended` | `{limit, gate}` |
+
+Empty members are omitted. The run journal's terminal records are
+`run.completed` and `run.cancelled`; a run rests after `run.failed`
+without being sealed, and `run.retried` resumes it.
+
+A verifier that replays a run (section 10, check 3) MUST know every type
+it meets. jackstay M1 treats an unknown type in a run journal as a
+failure. The ledger's unknown types are skipped.
+
+## 7. Blobs
+
+A blob is a file whose name is the lowercase hex SHA-256 of its bytes,
+stored at `blobs/sha256/<first two hex digits>/<hex>`, mode 0444. A record
+cites a blob with a reference object:
+
+```json
+{"sha256":"<64 lowercase hex>","size":<bytes>,"type":"<media type>"}
+```
+
+`sha256` is bare hex, with no `sha256:` prefix. `type` is optional and is
+not part of the blob's identity. Two `run.created` members,
+`workflow_digest` and `env_digest`, cite by a `sha256:<hex>` string with
+no size instead.
+
+A blob is written before any record that cites it. A blob MAY be deleted
+later, for example because it leaked a secret: the chain does not include
+blob bytes, so deleting one leaves every journal intact. A verifier MUST
+report a missing blob as missing, not as tampering. A blob that is present
+and whose bytes do not hash to its name, or whose size differs from the
+reference, is tampering.
+
+## 8. Anchors and seals
+
+- **Anchor.** Ledger `run.anchored{run, seq, hash}` states that the run's
+  journal had the record `seq` with that hash. A run journal that lacks it,
+  or has another hash at that seq, has been rolled back or replaced.
+- **Seal.** When a run ends, its terminal record is written, then the run
+  journal is fsynced and its mode set to 0444, then the ledger gets
+  `run.sealed{run, last_seq, head, file_sha256, size}`: the seq and hash of
+  the journal's last record, and the SHA-256 and byte length of the whole
+  file. If a crash comes between the chmod and the ledger record, the next
+  daemon appends `run.sealed`. A journal whose mode has no write bit is
+  sealed and is never written or repaired again. The ledger, not the file
+  mode, is what finally says a run is over.
+
+## 9. Gate subjects and commits
+
+**Gate subject.** An approval gate's `subject` is
+`{kind: "manifest", digest, manifest}`. The manifest is a blob (media type
+`application/json`) and `digest` is its SHA-256, so `digest` equals
+`manifest.sha256`. Manifest format version 1:
+
+- UTF-8 JSON, no insignificant whitespace, object keys sorted at every
+  level, no HTML escaping, exactly one trailing LF;
+- members: `artifacts` (name → blob reference; empty in M1), `base` and
+  `head` (full commit SHAs), `diff` (present when the gate shows `diff`:
+  `{behind, conflicts, numstat: [{added, binary, deleted, old_path, path}],
+  patch}`, where `patch` is a blob reference of type `text/x-diff`),
+  `results` (stage → `{attempt, code, stdout}`, `stdout` a blob reference
+  when stored), `v` (1).
+
+For example, shown wrapped:
+
+```
+{"artifacts":{},"base":"<sha>","diff":{"behind":0,"conflicts":false,
+ "numstat":[{"added":1,"binary":false,"deleted":0,"path":"build.txt"}],
+ "patch":{"sha256":"<hex>","size":123,"type":"text/x-diff"}},
+ "head":"<sha>","results":{"build":{"attempt":"build.1.a1","code":0,
+ "stdout":{"sha256":"<hex>","size":53}}},"v":1}
+```
+
+An ambiguity gate (a lost run-once attempt) has
+`{kind: "attempt", digest}`, where `digest` is the SHA-256 of
+`attempt` NUL `<run>` NUL `<attempt id>` NUL `lost`, and no manifest.
+
+A decision, `gate.decided.seen`, MUST equal the gate's `subject.digest`:
+bare lowercase hex, with no `sha256:` prefix.
+
+**Commits.** A harness commit is made in the run's repository with the
+user as author and `jackstay` as committer name. Its message is
+`jackstay: <stage> (visit <n>)`, a blank line, and four trailers in this
+order:
+
+```
+Jackstay-Run: <run>
+Jackstay-Stage: <stage>
+Jackstay-Effect: <effect id>
+Jackstay-Journal: <hash>
+```
+
+`Jackstay-Journal` is the hash of an `effect.requested` record of that
+effect in the run's journal: the latest one when the commit was made. A
+commit made under an earlier request of the same effect, and found after a
+crash, is accepted under the later one. `effect.succeeded.result.sha`
+records the commit; `empty: true` means the tree was clean and no commit
+was made, and `sha` is then the run branch's tip.
+
+## 10. What `jackstay verify` checks
+
+`jackstay verify [run]` checks one run, or every run the ledger created. It
+reads and never writes, and needs no daemon. It prints:
+
+- `ledger.log ok  <n> records`, or `ledger.log FAIL <error>` if the ledger
+  cannot be read as a good chain;
+- for each run, any number of `<run> note <text>` lines, then either
+  `<run> ok  <n> records, <n> anchors, sealed|open, <n> blobs, <n> commits`
+  (or `commits not checked`), or `<run> FAIL <problem>`, where the problem
+  names the file and the record's seq.
+
+It exits 1 if any line says FAIL, 2 for a usage error, and 0 otherwise.
+Notes do not change the exit status. For each run it stops at the first
+failure. The checks, in order:
+
+1. **Frames and chain.** The ledger and the run journal are read as in
+   section 4. Damage anywhere is a FAIL naming the seq. The ledger's
+   `run.created`, `run.anchored` and `run.sealed` records must have the
+   data their type requires. An unterminated tail of the run journal is a
+   note (a write in progress).
+2. **Ledger agreement.** The run's genesis `prev` is the hash of the
+   ledger's `run.created` (checked through the root). Every ledger
+   `run.anchored` for the run names a seq the journal has, with that hash.
+   If the ledger sealed the run, the journal's last seq and head hash, its
+   byte size and its file SHA-256 equal those in `run.sealed`. A journal
+   that is missing while the ledger anchored or sealed it is a FAIL; one
+   that is missing otherwise is a note (not written yet).
+3. **Replay.** Every record is folded through jackstay's state machine
+   (`engine.Evolve`): it must follow the chain, be of a known type, have
+   data that decodes, be a legal transition for the run, stage, attempt,
+   gate and effect it touches, and have a cause not seen before. An
+   unknown record type is a FAIL here.
+4. **Blobs.** Exactly these fields are read as blob references:
+   `run.created` `workflow_blob` and `env_digest`; `attempt.exited`
+   `stdout`; `gate.opened` `subject.manifest`; `effect.requested`
+   `params.results.*.stdout`; `effect.succeeded` `result.manifest`;
+   `artifact.recorded` `blob`; and inside each intact manifest (up to
+   1 MiB), `artifacts.*`, `diff.patch` and `results.*.stdout`. Anything
+   else in a record, even if it looks like a reference, is not checked. A
+   listed field that holds something other than a reference is a FAIL. A
+   missing blob is a note and the run still verifies; a blob whose bytes
+   do not match is a FAIL.
+5. **Gate subjects.** For each `gate.opened` with a manifest, `digest`
+   equals `manifest.sha256` (and check 4 has checked the manifest's
+   bytes). For each `gate.decided`, `seen` equals that gate's
+   `subject.digest`.
+6. **Commits.** If the `repo` named in `run.created` is a git repository on
+   this machine, then for each commit effect that succeeded with a commit
+   (not `empty`): the commit exists (`git cat-file -t` says `commit`), and
+   its trailers have `Jackstay-Run` equal to the run, `Jackstay-Effect`
+   equal to the effect ID, and `Jackstay-Journal` equal to the hash of one
+   of that effect's `effect.requested` records. The commit's tree, its
+   committer and its `Jackstay-Stage` trailer are not checked. If the
+   repository is not at hand, this is a note (`commits not checked`), not
+   a failure. git is run read-only, with `--no-replace-objects`, hooks and
+   fsmonitor off, and the `GIT_DIR`-style variables removed from its
+   environment.
+
+The chain detects edits. It does not by itself detect a wholesale rewrite
+of both a run journal and the ledger by someone who can write the data
+directory; an anchor that has left the machine (a pushed commit's
+`Jackstay-Journal` trailer) does.
+
+## 11. Worked example
+
+Three records, hashes computed by jackstay's own code. The ledger starts
+with `daemon.started` and `run.created`; the run journal's genesis follows
+the ledger's `run.created`. The data is cut down for the example: a real
+ledger `run.created` also carries `workflow_digest`, `repo`, `base` and
+`created_by`, and a real genesis carries every `run.created` field of
+section 6.
+
+`ledger.log`:
+
+```
+a60d6aa51e9e8011fe7a6e143787250d3fcf545e008bc6c5c6e9e09492f5e890 {"v":1,"seq":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","id":"evt_01kf3x0000000000000000000a","ts":"2026-12-05T14:02:11.123456Z","epoch":1,"type":"daemon.started","actor":{"kind":"system","principal":"jackstay"},"data":{"epoch":1,"version":"dev","prev_clean":false,"repaired":null}}
+b7bb322b7cea5f2cdd3838f86b51ef3cc39561d7874e6359ee96ee8d7a0891b9 {"v":1,"seq":2,"prev":"a60d6aa51e9e8011fe7a6e143787250d3fcf545e008bc6c5c6e9e09492f5e890","id":"evt_01kf3x0000000000000000000b","ts":"2026-12-05T14:02:12.123456Z","epoch":1,"type":"run.created","actor":{"kind":"system","principal":"jackstay"},"cause":"cmd:cmd_01kf3x00000000000000000001","data":{"genesis":{"intent":"crash demo"},"run":"run_01kf3x00000000000000000001"}}
+```
+
+`runs/run_01kf3x00000000000000000001/events.log`:
+
+```
+3e8fb9011ab0c1b7ac385253173d1e2565f0f35de5d33ac42196c91a477d696b {"v":1,"run":"run_01kf3x00000000000000000001","seq":1,"prev":"b7bb322b7cea5f2cdd3838f86b51ef3cc39561d7874e6359ee96ee8d7a0891b9","id":"evt_01kf3x0000000000000000000c","ts":"2026-12-05T14:02:12.123456Z","epoch":1,"type":"run.created","actor":{"kind":"human","principal":"uid:501","auth":"file-owner","via":"cli"},"cause":"cmd:cmd_01kf3x00000000000000000001","data":{"intent":"crash demo"}}
+```
+
+What a verifier checks here:
+
+- Each hash is the SHA-256 of the JSON after the space. For instance,
+  `printf '%s' '<json of ledger seq 1>' | shasum -a 256` prints
+  `a60d6aa5…f5e890`.
+- Ledger seq 1 has the zero root as `prev`; seq 2's `prev` is seq 1's hash.
+- The run's seq 1 is `run.created`, and its `prev` is the hash of the
+  ledger's `run.created` for that run, `b7bb322b…0891b9`.
+- `epoch` and `ts` never decrease along either chain.
+
+Changing any byte of a JSON (say `"crash demo"` to `"crash demO"`) changes
+its SHA-256, so the frame's hash no longer matches and a verifier reports
+that record's seq. Recomputing the hash to match moves the problem to the
+next record's `prev`, and so on to the end of the journal and to the
+ledger's anchors and seal.
+
+## Versions
+
+- **1** (jackstay M1): this document.
+
+A change to anything above that a verifier would notice needs a new
+version number in `v` and in this document.

@@ -118,6 +118,11 @@ func (lr *ledgerRun) open(home string) (*runView, error) {
 	return v, nil
 }
 
+// skipNote is the note a reader gives for a record it skipped.
+func skipNote(r journal.Record) string {
+	return fmt.Sprintf("unknown type %s at seq %d, skipped", r.Type, r.Seq)
+}
+
 // fold folds recs as a reader does: with engine.Evolve, skipping (with
 // engine.Skip) each record whose type engine.IsKnownType does not know, so
 // a journal a later version wrote can still be read. It stops at the first

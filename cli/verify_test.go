@@ -273,7 +273,7 @@ func TestVerifyEnvDigest(t *testing.T) {
 		if tc.ok && (r.code != 0 || !strings.Contains(r.out, x.run+" ok")) {
 			t.Fatalf("%s: %+v", tc.digest, r)
 		}
-		if !tc.ok && (r.code != 1 || !strings.Contains(r.out, "env_digest") && !strings.Contains(r.out, "not a SHA-256 digest")) {
+		if !tc.ok && (r.code != 1 || !strings.Contains(r.out, "env_digest is "+tc.digest+", not a SHA-256 digest")) {
 			t.Fatalf("%s: %+v", tc.digest, r)
 		}
 	}
@@ -419,10 +419,13 @@ func commitTreeAs(t *testing.T, repo, committer, tree, parent, msg string) strin
 	return strings.TrimSpace(string(out))
 }
 
-// A hash-correct record of a type this version does not know, in the middle
-// of a journal (as a later version might write), is skipped by the readers:
-// status folds past it, and verify notes it and exits 0.
-func TestReadersSkipUnknownType(t *testing.T) {
+// unknownRun makes a run whose journal has a hash-correct record of a type
+// this version does not know (run.from_the_future) in the middle, as a
+// later version might write. After it comes a gate.decided approving the
+// gate if decide, or else a note, leaving the gate open. It returns the
+// run, an Env for it and the unknown record's seq.
+func unknownRun(t *testing.T, decide bool) (*engineRun, Env, uint64) {
+	t.Helper()
 	x := newEngineRun(t, nil)
 	s, _ := x.eng.State(x.run)
 	digest := s.Gates["approve.1"].Subject.Digest
@@ -441,28 +444,84 @@ func TestReadersSkipUnknownType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknown := recs[0].Seq
-	if _, err := f.Append(f.Head().Seq, journal.Draft{
-		Type: engine.EventGateDecided, Actor: journal.Actor{Kind: "human", Principal: "uid:1"}, Cause: "cmd:" + id.New("cmd"),
-		Stage: "approve", Visit: 1, Data: engine.GateDecided{Gate: "approve.1", Choice: "approve", Seen: digest},
-	}); err != nil {
+	next := journal.Draft{Type: engine.EventNoteAdded, Actor: journal.SystemActor, Data: engine.NoteAdded{Text: "after"}}
+	if decide {
+		next = journal.Draft{
+			Type: engine.EventGateDecided, Actor: journal.Actor{Kind: "human", Principal: "uid:1"}, Cause: "cmd:" + id.New("cmd"),
+			Stage: "approve", Visit: 1, Data: engine.GateDecided{Gate: "approve.1", Choice: "approve", Seen: digest},
+		}
+	}
+	if _, err := f.Append(f.Head().Seq, next); err != nil {
 		t.Fatal(err)
 	}
 	dir.Close(true)
 	env, _, _ := testEnv(t, x.home, x.repo)
+	return x, env, recs[0].Seq
+}
 
+// The readers skip an unknown record and fold on after it; verify notes
+// it and exits 0, and log lists it.
+func TestReadersSkipUnknownType(t *testing.T) {
+	x, env, unknown := unknownRun(t, true)
 	r := cliRun(t, env, "verify", x.run)
 	if r.code != 0 || !strings.Contains(r.out, x.run+" ok") ||
-		!strings.Contains(r.out, fmt.Sprintf("unknown type run.from_the_future at seq %d, skipped", unknown)) {
+		!strings.Contains(r.out, fmt.Sprintf("%s note unknown type run.from_the_future at seq %d, skipped", x.run, unknown)) {
 		t.Fatalf("verify: %+v", r)
-	}
-	r = cliRun(t, env, "status", "--json", x.run)
-	var got statusJSON
-	decodeJSON(t, r.out, &got)
-	if r.code != 0 || got.Error != "" || got.Status != "running" || len(got.OpenGates) != 0 {
-		t.Fatalf("status: %+v", r)
 	}
 	if r := cliRun(t, env, "log", x.run); r.code != 0 || !strings.Contains(r.out, "run.from_the_future") {
 		t.Fatalf("log: %+v", r)
+	}
+}
+
+// status notes a skipped record, in text and as "skipped" in --json, and
+// folds past it (the gate after it is decided).
+func TestStatusNotesSkippedRecord(t *testing.T) {
+	x, env, unknown := unknownRun(t, true)
+	note := fmt.Sprintf("unknown type run.from_the_future at seq %d, skipped", unknown)
+	r := cliRun(t, env, "status", "--json", x.run)
+	var got statusJSON
+	decodeJSON(t, r.out, &got)
+	if r.code != 0 || got.Error != "" || got.Status != "running" || len(got.OpenGates) != 0 ||
+		len(got.Skipped) != 1 || got.Skipped[0] != (skippedJSON{Seq: unknown, Type: "run.from_the_future"}) {
+		t.Fatalf("status --json: %+v", r)
+	}
+	if r := cliRun(t, env, "status", x.run); r.code != 0 || !strings.Contains(r.out, "note "+note) {
+		t.Fatalf("status: %+v", r)
+	}
+	if r := cliRun(t, env, "status"); r.code != 0 || !strings.Contains(r.out, x.run+" note "+note) {
+		t.Fatalf("status (all runs): %+v", r)
+	}
+	var list []statusJSON
+	r = cliRun(t, env, "status", "--json")
+	decodeJSON(t, r.out, &list)
+	if r.code != 0 || len(list) != 1 || len(list[0].Skipped) != 1 {
+		t.Fatalf("status --json (all runs): %+v", r)
+	}
+}
+
+// show notes a skipped record, in text and as "skipped" in --json.
+func TestShowNotesSkippedRecord(t *testing.T) {
+	x, env, unknown := unknownRun(t, true)
+	if r := cliRun(t, env, "show", x.run); r.code != 0 ||
+		!strings.Contains(r.out, fmt.Sprintf("note unknown type run.from_the_future at seq %d, skipped", unknown)) {
+		t.Fatalf("show: %+v", r)
+	}
+	r := cliRun(t, env, "show", "--json", x.run)
+	var got showJSON
+	decodeJSON(t, r.out, &got)
+	if r.code != 0 || len(got.Skipped) != 1 || got.Skipped[0] != (skippedJSON{Seq: unknown, Type: "run.from_the_future"}) {
+		t.Fatalf("show --json: %+v", r)
+	}
+}
+
+// attach prints a skipped record in its place among the transitions, and
+// goes on to the record after it.
+func TestAttachNotesSkippedRecord(t *testing.T) {
+	x, env, unknown := unknownRun(t, false)
+	r := cliRun(t, env, "attach", x.run)
+	note := fmt.Sprintf("note unknown type run.from_the_future at seq %d, skipped", unknown)
+	if r.code != 0 || !strings.Contains(r.out, note) || !strings.Contains(r.out, "gate approve.1 open: jackstay approve approve.1") ||
+		strings.Index(r.out, "gate approve.1 opened") > strings.Index(r.out, note) {
+		t.Fatalf("attach: %+v", r)
 	}
 }

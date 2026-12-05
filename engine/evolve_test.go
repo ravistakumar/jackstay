@@ -235,6 +235,18 @@ func TestSkipUnknownType(t *testing.T) {
 	c.s, c.head = s, r.Head()
 	c.must(dr(EventNoteAdded, NoteAdded{Text: "after"}))
 
+	// A skipped record's cause is consumed, as any record's is: a later
+	// record may not repeat it, and a skipped record may not repeat one.
+	r = c.build(journal.Draft{Type: "run.exploded", Actor: human, Cause: "cmd:77"})
+	if s, err = Skip(c.s, r); err != nil || s.Seen["cmd:77"] != r.Seq {
+		t.Fatalf("skip with a cause: seen %v, err %v", s.Seen, err)
+	}
+	c.s, c.head = s, r.Head()
+	c.illegal(journal.Draft{Type: EventCommandRejected, Actor: human, Cause: "cmd:77", Data: CommandRejected{Reason: "no"}})
+	if _, err := Skip(c.s, c.build(journal.Draft{Type: "run.exploded", Actor: human, Cause: "cmd:77"})); !errors.Is(err, ErrIllegal) {
+		t.Fatalf("repeated cause: err = %v, want ErrIllegal", err)
+	}
+
 	// A known type is not skipped, nor a record off the chain.
 	if _, err := Skip(c.s, c.build(dr(EventNoteAdded, NoteAdded{Text: "x"}))); err == nil {
 		t.Fatal("Skip of a known type succeeded")

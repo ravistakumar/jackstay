@@ -136,7 +136,7 @@ func (v *verifier) verify() string {
 		if engine.IsKnownType(r.Type) {
 			s, err = engine.Evolve(v.state, r)
 		} else if s, err = engine.Skip(v.state, r); err == nil {
-			v.note("unknown type %s at seq %d, skipped", r.Type, r.Seq)
+			v.note("%s", skipNote(r))
 		}
 		if err != nil {
 			return fmt.Sprintf("%s: record seq %d (%s) is not a legal transition: %v", v.file(), r.Seq, r.Type, err)

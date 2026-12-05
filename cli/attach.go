@@ -40,8 +40,16 @@ func attachRun(c *cmd, arg string) int {
 		if err != nil {
 			return c.fail("%v", err)
 		}
+		skipped := map[uint64]bool{}
+		for _, r := range v.Skipped {
+			skipped[r.Seq] = true
+		}
 		for _, r := range v.Records[printed:] {
-			if line := describe(r); line != "" {
+			line := describe(r)
+			if skipped[r.Seq] {
+				line = "note " + skipNote(r)
+			}
+			if line != "" {
 				c.out("%s", line)
 			}
 		}
@@ -148,8 +156,12 @@ func (c *cmd) view(v *runView, id string) error {
 }
 
 // describe returns the line attach prints for r, or "" for a record that
-// is not a transition worth showing.
+// is not a transition worth showing. A record of a type this version does
+// not know, which the fold skips, gets a note.
 func describe(r journal.Record) string {
+	if !engine.IsKnownType(r.Type) {
+		return "note " + skipNote(r)
+	}
 	where := engine.VisitID(r.Stage, r.Visit)
 	switch r.Type {
 	case engine.EventStageEntered:

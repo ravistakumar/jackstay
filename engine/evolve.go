@@ -63,11 +63,12 @@ func IsKnownType(t string) bool {
 
 // Skip moves s past r, a record of a type Evolve does not know, without
 // applying it: r must follow the chain s has folded, come after run.created
-// and before the run ended, and then only s's chain position (Last, Epoch)
-// changes. Readers (jackstay status, show, verify) skip records a later
-// version may write this way; the daemon does not, and folds with Evolve
-// alone, so an unknown type still fails its run closed. On error Skip
-// returns s unchanged.
+// and before the run ended, and carry no cause s has seen. Then only s's
+// chain position (Last, Epoch) changes, and its cause, if any, is recorded
+// in Seen as consumed. Readers (jackstay status, show, attach, verify) skip
+// records a later version may write this way; the daemon does not, and
+// folds with Evolve alone, so an unknown type still fails its run closed.
+// On error Skip returns s unchanged.
 func Skip(s RunState, r journal.Record) (RunState, error) {
 	if IsKnownType(r.Type) {
 		return s, fmt.Errorf("engine: seq %d: %s is a known event type and is not skipped", r.Seq, r.Type)
@@ -81,7 +82,15 @@ func Skip(s RunState, r journal.Record) (RunState, error) {
 	case s.Status.Terminal():
 		return s, illegal(r, "the run is %s", s.Status)
 	}
+	if r.Cause != "" {
+		if seq, dup := s.Seen[r.Cause]; dup {
+			return s, illegal(r, "cause %q was already consumed at seq %d", r.Cause, seq)
+		}
+	}
 	n := s.Clone()
+	if r.Cause != "" {
+		n.Seen[r.Cause] = r.Seq
+	}
 	n.Epoch = r.Epoch
 	n.Last = Head{Seq: r.Seq, Hash: r.Hash, TS: r.TS}
 	return n, nil

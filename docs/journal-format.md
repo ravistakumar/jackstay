@@ -227,14 +227,16 @@ without being sealed, and `run.retried` resumes it.
 A reader MUST NOT fail on a record of a type it does not know, as long as
 the record is well framed and follows the chain: a later version may add
 types. jackstay's readers (`status`, `show`, `attach` and `verify`) skip
-such a run record and fold on after it (`log` prints it like any other
-record); it must still follow the
-chain, come after `run.created` and come before `run.completed` or
-`run.cancelled`. `verify` notes each one (`unknown type <t> at seq N,
-skipped`) and still exits 0. The ledger's unknown types are skipped too.
-The jackstay daemon is stricter: it folds a run with the state machine
-alone, so a run journal with a type it does not know fails that run
-closed.
+such a run record and fold on after it; it must still follow the chain,
+come after `run.created`, come before `run.completed` or `run.cancelled`,
+and carry no cause seen before (its own cause then counts as seen). Each
+reader gives a note for it, `unknown type <t> at seq N, skipped`: `verify`
+as a `<run> note` line, still exiting 0; `status` and `show` as a `note`
+line and, with `--json`, as a `skipped` array of `{seq, type}`; `attach`
+as a `note` line in its place among the transitions. `log` prints it like
+any other record. The ledger's unknown types are skipped too. The jackstay
+daemon is stricter: it folds a run with the state machine alone, so a run
+journal with a type it does not know fails that run closed.
 
 ## 7. Blobs
 

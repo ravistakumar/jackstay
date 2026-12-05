@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/journal"
 	"github.com/jackstay-run/jackstay/workflow"
 )
 
@@ -15,23 +16,35 @@ const recentFor = 24 * time.Hour
 
 // statusJSON is one run in `status --json`.
 type statusJSON struct {
-	Run       string      `json:"run"`
-	Status    string      `json:"status"`
-	Stage     string      `json:"stage,omitempty"`
-	Visit     int         `json:"visit,omitempty"`
-	Blocked   bool        `json:"blocked"`
-	OpenGates []string    `json:"open_gates"`
-	Intent    string      `json:"intent,omitempty"`
-	Repo      string      `json:"repo,omitempty"`
-	Branch    string      `json:"branch,omitempty"`
-	Base      string      `json:"base,omitempty"`
-	Head      string      `json:"head,omitempty"`
-	Created   time.Time   `json:"created"`
-	Sealed    bool        `json:"sealed"`
-	Reason    string      `json:"reason,omitempty"`
-	Error     string      `json:"error,omitempty"`
-	Stages    []stageJSON `json:"stages,omitempty"`
+	Run       string    `json:"run"`
+	Status    string    `json:"status"`
+	Stage     string    `json:"stage,omitempty"`
+	Visit     int       `json:"visit,omitempty"`
+	Blocked   bool      `json:"blocked"`
+	OpenGates []string  `json:"open_gates"`
+	Intent    string    `json:"intent,omitempty"`
+	Repo      string    `json:"repo,omitempty"`
+	Branch    string    `json:"branch,omitempty"`
+	Base      string    `json:"base,omitempty"`
+	Head      string    `json:"head,omitempty"`
+	Created   time.Time `json:"created"`
+	Sealed    bool      `json:"sealed"`
+	Reason    string    `json:"reason,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	// Skipped lists the records of a type this version does not know,
+	// which the fold skipped (engine.Skip).
+	Skipped []skippedJSON `json:"skipped,omitempty"`
+	Stages  []stageJSON   `json:"stages,omitempty"`
 }
+
+// skippedJSON is a record status skipped.
+type skippedJSON struct {
+	Seq  uint64 `json:"seq"`
+	Type string `json:"type"`
+}
+
+// note is the note status and show print for x, as verify words it.
+func (x skippedJSON) note() string { return skipNote(journal.Record{Seq: x.Seq, Type: x.Type}) }
 
 // stageJSON is one stage visit in `status --json <run>`.
 type stageJSON struct {
@@ -64,6 +77,9 @@ func summary(v *runView, err error) statusJSON {
 	}
 	if st, ok := s.CurrentStage(); ok {
 		j.Stage, j.Visit = st.ID, s.Visit
+	}
+	for _, r := range v.Skipped {
+		j.Skipped = append(j.Skipped, skippedJSON{Seq: r.Seq, Type: r.Type})
 	}
 	switch {
 	case err != nil:
@@ -185,6 +201,9 @@ func statusCmd(c *cmd, args []string) int {
 			status = "unreadable"
 		}
 		c.out("%s  %s  %s  %s  %s", j.Run, status, stage, gate, oneLine(j.Intent))
+		for _, x := range j.Skipped {
+			c.out("%s note %s", j.Run, x.note())
+		}
 	}
 	return ExitOK
 }
@@ -198,6 +217,9 @@ func (c *cmd) printRun(j statusJSON) {
 	}
 	if j.Error != "" {
 		c.out("error %s", oneLine(j.Error))
+	}
+	for _, x := range j.Skipped {
+		c.out("note %s", x.note())
 	}
 	c.out("intent %s", oneLine(j.Intent))
 	c.out("repo %s", j.Repo)

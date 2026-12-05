@@ -40,6 +40,13 @@ func TestCheckGateDecision(t *testing.T) {
 		t.Errorf("expired gate: %v", err)
 	}
 
+	// Once an expired gate has failed the run, a late decision still hears
+	// that the gate expired, not just that the run is not running.
+	expired.must(dr(EventRunFailed, RunFailed{Reason: "gate expired"}))
+	if err := CheckGateDecision(expired.s, "approve.1", ChoiceApprove, "d1"); !errors.Is(err, ErrExpired) {
+		t.Errorf("expired gate, failed run: %v", err)
+	}
+
 	cancelling := gateChain(t)
 	cancelling.must(dr(EventRunCancelRequested, RunCancelRequested{}))
 	if err := CheckGateDecision(cancelling.s, "approve.1", ChoiceApprove, "d1"); !errors.Is(err, ErrIllegal) {

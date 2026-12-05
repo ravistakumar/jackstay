@@ -51,7 +51,9 @@ func CheckGateDecision(s RunState, gateID, choice, seen string) error {
 	if err := checkRun(s); err != nil {
 		return err
 	}
-	if s.Status != StatusRunning {
+	// A gate that is gone or closed says so first: "gate expired" tells a
+	// person more than "the run is failed" once the expiry failed the run.
+	if g, ok := s.Gates[gateID]; ok && g.Status == GateStatusOpen && s.Status != StatusRunning {
 		return fmt.Errorf("%w: the run is %s", ErrIllegal, s.Status)
 	}
 	return checkDecision(s, gateID, choice, seen)

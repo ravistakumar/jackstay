@@ -3,6 +3,7 @@ package enginetest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -49,6 +50,13 @@ type FakeSupervisor struct {
 	twice    bool
 	pid      int
 
+	faults    int   // the next faults start/watch calls return fault at once
+	fault     error //
+	calls     map[string][]time.Time
+	following map[string]int
+	maxFollow map[string]int
+	cancels   map[string]int
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 	once sync.Once
@@ -57,11 +65,15 @@ type FakeSupervisor struct {
 // NewFakeSupervisor returns a FakeSupervisor with no scripts.
 func NewFakeSupervisor() *FakeSupervisor {
 	return &FakeSupervisor{
-		scripts:  map[string]Script{},
-		uses:     map[string]int{},
-		attempts: map[string]*fakeAttempt{},
-		starts:   map[string]int{},
-		stop:     make(chan struct{}),
+		scripts:   map[string]Script{},
+		uses:      map[string]int{},
+		attempts:  map[string]*fakeAttempt{},
+		starts:    map[string]int{},
+		calls:     map[string][]time.Time{},
+		following: map[string]int{},
+		maxFollow: map[string]int{},
+		cancels:   map[string]int{},
+		stop:      make(chan struct{}),
 	}
 }
 
@@ -78,6 +90,56 @@ func (f *FakeSupervisor) DeliverTwice(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.twice = on
+}
+
+// FollowFaults makes the next n StartAttempt or Reattach calls return err
+// at once (err may be nil: a call that returns before the attempt ends),
+// doing nothing else: a supervisor that cannot reach its shim.
+func (f *FakeSupervisor) FollowFaults(n int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.faults, f.fault = n, err
+}
+
+// FollowCalls returns when each StartAttempt or Reattach call for ref was
+// made, faulted ones included.
+func (f *FakeSupervisor) FollowCalls(ref engine.AttemptRef) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls[refKey(ref)])
+}
+
+// MaxConcurrentFollows returns, per attempt ("run/stage.visit.aN"), the
+// most StartAttempt and Reattach calls that were in progress at once.
+func (f *FakeSupervisor) MaxConcurrentFollows() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.maxFollow)
+}
+
+// CancelCalls returns the CancelAttempt calls per attempt.
+func (f *FakeSupervisor) CancelCalls() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.cancels)
+}
+
+// enterFollow counts a start/watch call for key starting. It returns the
+// fault to return at once, and false if there is none; leave counts the
+// call ending. f.mu is held.
+func (f *FakeSupervisor) enterFollow(key string) (fault error, faulted bool, leave func()) {
+	f.calls[key] = append(f.calls[key], time.Now())
+	if f.faults > 0 {
+		f.faults--
+		return f.fault, true, nil
+	}
+	f.following[key]++
+	f.maxFollow[key] = max(f.maxFollow[key], f.following[key])
+	return nil, false, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.following[key]--
+	}
 }
 
 // Starts returns how many times the attempt was really started.
@@ -219,6 +281,12 @@ func (f *FakeSupervisor) plan(spec engine.AttemptSpec) behaviour {
 func (f *FakeSupervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, sink engine.Sink) error {
 	f.mu.Lock()
 	key := refKey(ref)
+	fault, faulted, leave := f.enterFollow(key)
+	if faulted {
+		f.mu.Unlock()
+		return fault
+	}
+	defer leave()
 	a, ok := f.attempts[key]
 	if !ok {
 		a = newFakeAttempt(ref, f.twice)
@@ -274,6 +342,12 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 // Reattach implements engine.Supervisor.
 func (f *FakeSupervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
 	f.mu.Lock()
+	fault, faulted, leave := f.enterFollow(refKey(ref))
+	if faulted {
+		f.mu.Unlock()
+		return fault
+	}
+	defer leave()
 	a, ok := f.attempts[refKey(ref)]
 	f.mu.Unlock()
 	if !ok {
@@ -288,6 +362,7 @@ func (f *FakeSupervisor) Reattach(ctx context.Context, ref engine.AttemptRef, fr
 func (f *FakeSupervisor) CancelAttempt(ctx context.Context, ref engine.AttemptRef) error {
 	f.mu.Lock()
 	key := refKey(ref)
+	f.cancels[key]++
 	a, ok := f.attempts[key]
 	if !ok {
 		// Never started: it never will, and it ends lost.

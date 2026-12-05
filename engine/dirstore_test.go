@@ -40,7 +40,7 @@ func TestDirStoreEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := engine.NewDirStore(d)
+	store := engine.NewDirStore(d, home)
 	sup := enginetest.NewFakeSupervisor()
 	defer sup.Close()
 	sup.Script("hang", enginetest.Script{Hang: true})
@@ -83,7 +83,7 @@ func TestDirStoreEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close(true)
-	store = engine.NewDirStore(d)
+	store = engine.NewDirStore(d, home)
 	opt.Store = store
 	if eng, err = engine.Open(context.Background(), opt); err != nil {
 		t.Fatal(err)

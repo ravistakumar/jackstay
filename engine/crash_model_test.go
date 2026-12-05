@@ -36,6 +36,9 @@ type crashOutcome struct {
 	recs        []journal.Record
 	sealed      bool
 	performs    map[string]int
+	maxDo       map[string]int // per run/effect#try: most Do calls at once
+	maxFollow   map[string]int // per attempt: most StartAttempt/Reattach calls at once
+	doCalls     map[string]int
 	starts      map[string]int
 	replies     map[string][]engine.Reply // per command ID, every reply it got
 	logs        []string
@@ -67,6 +70,7 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 		sup.Script("verify", enginetest.Script{Progress: 2, Delay: 2 * time.Second, Codes: []int{1, 0}})
 		sup.Script("ship", enginetest.Script{Delay: 3 * time.Second})
 		fx := enginetest.NewFakeEffects()
+		fx.SetDoDelay(100 * time.Millisecond) // widens the window for a duplicate dispatch
 		opt := engine.Options{Store: store, Supervisor: sup, Effects: fx,
 			Logf: func(f string, a ...any) { out.logs = append(out.logs, fmt.Sprintf(f, a...)) }}
 		switch {
@@ -145,6 +149,9 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 		out.sealed = store.Sealed(run)
 		out.performs = fx.AllPerforms()
 		out.starts = sup.AllStarts()
+		out.maxDo = fx.MaxConcurrentDo()
+		out.maxFollow = sup.MaxConcurrentFollows()
+		out.doCalls = fx.DoCalls()
 	})
 	return out
 }
@@ -193,6 +200,20 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 		if n > 1 {
 			fail("attempt %s started %d times", ref, n)
 		}
+	}
+	// Never two dispatches of one intent at once.
+	for k, n := range o.maxDo {
+		if n > 1 {
+			fail("effect %s had %d Do calls at once", k, n)
+		}
+	}
+	for k, n := range o.maxFollow {
+		if n > 1 {
+			fail("attempt %s had %d start/watch calls at once", k, n)
+		}
+	}
+	if len(o.maxDo) == 0 || len(o.maxFollow) == 0 {
+		fail("no dispatch was counted")
 	}
 	// Causes are unique.
 	causes := map[string]int{}

@@ -16,6 +16,15 @@ import (
 // run (a Decide that never settles is a bug).
 const MaxSettleRounds = 100
 
+// Follow backoff: after a StartAttempt or Reattach call returns while the
+// journal still has the attempt live (an error, or a supervisor that
+// stopped following early), the attempt is followed again after
+// followBackoffMin, doubling up to followBackoffMax.
+const (
+	followBackoffMin = time.Second
+	followBackoffMax = 30 * time.Second
+)
+
 // inputKind says what an actor input carries.
 type inputKind int
 
@@ -33,6 +42,15 @@ type input struct {
 	effect effectOutcome
 	cmd    *cmdRequest
 	key    string // inFollowDone: the in-flight key to clear
+	id     string // inFollowDone: the attempt ID
+	err    error  // inFollowDone: what the call returned
+}
+
+// followRetry is when an attempt may be followed again, and the backoff
+// that led there.
+type followRetry struct {
+	at    time.Time
+	delay time.Duration
 }
 
 // effectOutcome is what Effects.Do returned for one try of an effect.
@@ -59,6 +77,7 @@ type actor struct {
 	s        RunState
 	poison   error
 	inflight map[string]bool           // intents dispatched and not yet settled
+	retry    map[string]followRetry    // attempt ID -> follow backoff
 	outcomes map[string]journal.Record // "cmd:<id>" -> the record carrying it
 	timer    *time.Timer
 	timerOn  bool
@@ -78,6 +97,7 @@ func newActor(e *Engine, run string) *actor {
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 		inflight: map[string]bool{},
+		retry:    map[string]followRetry{},
 		outcomes: map[string]journal.Record{},
 	}
 	a.ctx, a.cancel = context.WithCancel(e.ctx)
@@ -122,12 +142,17 @@ func (a *actor) handle(in input) {
 		in.cmd.reply <- cmdResult{reply, err}
 	case inFollowDone:
 		delete(a.inflight, in.key)
+		a.followEnded(in.id, in.err)
 	case inObservation:
 		if a.poison != nil {
 			return
 		}
 		if d, ok := a.observation(in.obs); ok {
-			a.appendChecked(d)
+			if a.appendChecked(d) {
+				// The supervisor is getting through: start any later backoff
+				// from the bottom again.
+				delete(a.retry, AttemptID(d.Stage, d.Visit, d.Attempt))
+			}
 		}
 	case inEffect:
 		delete(a.inflight, effectKey(in.effect.id, in.effect.try))
@@ -181,12 +206,35 @@ func (a *actor) settle() {
 // appendChecked appends one draft built from an observation or an effect
 // outcome, after a dry run; one Evolve would refuse is dropped with a log
 // line rather than poisoning the run.
-func (a *actor) appendChecked(d journal.Draft) {
+func (a *actor) appendChecked(d journal.Draft) bool {
 	if err := a.dryRun([]journal.Draft{d}); err != nil {
 		a.e.logf("engine: run %s: dropping %s: %v", a.run, d.Type, err)
+		return false
+	}
+	_, err := a.append([]journal.Draft{d})
+	return err == nil
+}
+
+// followEnded handles a StartAttempt or Reattach call that returned. If the
+// journal still has the attempt live, the supervisor stopped following it
+// without reporting its end (an error, or an early return): it is followed
+// again after a backoff. Only an explicit lost observation ends an attempt
+// as lost.
+func (a *actor) followEnded(id string, err error) {
+	at, ok := a.s.Attempts[id]
+	if !ok || !at.Status.Live() {
+		delete(a.retry, id)
 		return
 	}
-	a.append([]journal.Draft{d})
+	r := a.retry[id]
+	r.delay = min(max(r.delay*2, followBackoffMin), followBackoffMax)
+	r.at = a.e.now().Add(r.delay)
+	a.retry[id] = r
+	if err != nil {
+		a.e.logf("engine: run %s: following attempt %s: %v; again in %s", a.run, id, err, r.delay)
+	} else {
+		a.e.logf("engine: run %s: the supervisor stopped following live attempt %s; again in %s", a.run, id, r.delay)
+	}
 }
 
 // dryRun folds drafts into a copy of the state, as the records they would
@@ -353,10 +401,21 @@ func (a *actor) dispatch() {
 			delete(a.inflight, k)
 		}
 	}
+	for id := range a.retry {
+		if at, ok := a.s.Attempts[id]; !ok || !at.Status.Live() {
+			delete(a.retry, id)
+		}
+	}
+	now := a.e.now()
 	for _, in := range out {
 		k := intentKey(in)
 		if a.inflight[k] {
 			continue
+		}
+		if in.Kind == IntentStartAttempt || in.Kind == IntentWatchAttempt {
+			if r, ok := a.retry[in.ID]; ok && now.Before(r.at) {
+				continue // backing off; the timer brings it back
+			}
 		}
 		a.inflight[k] = true
 		a.launch(in, k)
@@ -384,11 +443,10 @@ func (a *actor) launch(in Intent, key string) {
 			} else {
 				err = sup.Reattach(a.ctx, in.Ref, in.Cursor, sink)
 			}
-			if err != nil && a.ctx.Err() == nil {
-				a.e.logf("engine: run %s: %s %s: %v", a.run, in.Kind, in.ID, err)
-				a.send(input{kind: inObservation, obs: Observation{Run: a.run, Ref: in.Ref, Kind: ObsLost, Reason: err.Error()}})
+			if a.ctx.Err() != nil {
+				return // the engine is stopping; the call only stopped watching
 			}
-			a.send(input{kind: inFollowDone, key: key})
+			a.send(input{kind: inFollowDone, key: key, id: in.ID, err: err})
 		case IntentCancelAttempt:
 			if err := sup.CancelAttempt(a.ctx, in.Ref); err != nil && a.ctx.Err() == nil {
 				a.e.logf("engine: run %s: cancelling %s: %v", a.run, in.ID, err)
@@ -416,6 +474,14 @@ func (a *actor) resetTimer() {
 		return
 	}
 	wake, ok := NextWake(a.s)
+	for id, r := range a.retry {
+		if a.inflight["follow:"+id] {
+			continue
+		}
+		if !ok || r.at.Before(wake) {
+			wake, ok = r.at, true
+		}
+	}
 	if !ok {
 		return
 	}

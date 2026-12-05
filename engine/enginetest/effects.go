@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackstay-run/jackstay/engine"
 	"github.com/jackstay-run/jackstay/internal/blob"
@@ -24,17 +26,69 @@ import (
 // Results: a worktree is at its Path with its Base as SHA; a commit gets a
 // new fake SHA; gate material's digest is the SHA-256 of a manifest made of
 // the effect's params, which is also its Manifest blob ref.
+//
+// It also counts Do calls per run, effect and try, and the most of them that
+// were in progress at once, so a test can catch the engine dispatching one
+// intent twice; SetDoDelay makes each call take a while, which widens the
+// window for that.
 type FakeEffects struct {
 	mu       sync.Mutex
 	world    map[string]engine.EffectResult
 	performs map[string]int
 	fails    map[string]int
 	shas     int
+
+	cmu     sync.Mutex // guards the call counters, apart from the world
+	delay   time.Duration
+	calls   map[string]int
+	running map[string]int
+	maxRun  map[string]int
 }
 
 // NewFakeEffects returns a FakeEffects with an empty world.
 func NewFakeEffects() *FakeEffects {
-	return &FakeEffects{world: map[string]engine.EffectResult{}, performs: map[string]int{}, fails: map[string]int{}}
+	return &FakeEffects{
+		world: map[string]engine.EffectResult{}, performs: map[string]int{}, fails: map[string]int{},
+		calls: map[string]int{}, running: map[string]int{}, maxRun: map[string]int{},
+	}
+}
+
+// SetDoDelay makes every Do call wait d (or until ctx is done) before it
+// touches the world.
+func (f *FakeEffects) SetDoDelay(d time.Duration) {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	f.delay = d
+}
+
+// DoCalls returns the Do calls per "run/effect#try".
+func (f *FakeEffects) DoCalls() map[string]int {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	return maps.Clone(f.calls)
+}
+
+// MaxConcurrentDo returns, per "run/effect#try", the most Do calls that were
+// in progress at once.
+func (f *FakeEffects) MaxConcurrentDo() map[string]int {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	return maps.Clone(f.maxRun)
+}
+
+// enter counts a Do call starting and returns the delay to wait and the
+// function that counts it ending.
+func (f *FakeEffects) enter(key string) (time.Duration, func()) {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	f.calls[key]++
+	f.running[key]++
+	f.maxRun[key] = max(f.maxRun[key], f.running[key])
+	return f.delay, func() {
+		f.cmu.Lock()
+		defer f.cmu.Unlock()
+		f.running[key]--
+	}
 }
 
 // FailRetryable makes the next n performs of effects whose ID or kind is
@@ -62,6 +116,17 @@ func (f *FakeEffects) AllPerforms() map[string]int {
 
 // Do implements engine.Effects.
 func (f *FakeEffects) Do(ctx context.Context, run string, s engine.RunState, id string, spec engine.EffectSpec) journal.Draft {
+	delay, leave := f.enter(run + "/" + id + "#" + strconv.Itoa(spec.Try))
+	defer leave()
+	if delay > 0 {
+		t := time.NewTimer(delay)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return journal.Draft{}
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := run + "/" + id

@@ -534,7 +534,7 @@ func TestBackpressureDropsNothing(t *testing.T) {
 }
 
 // A run whose journal cannot be folded is poisoned: it keeps answering
-// State and rejects commands in the ledger.
+// State and refuses commands (see TestPoisonedRunCommandNotJournaled).
 func TestPoisonedRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -559,7 +559,9 @@ func TestPoisonedRun(t *testing.T) {
 		if s := h.state(run); s.Attempts["build.1.a1"].Status != engine.AttemptStatusRunning {
 			t.Fatalf("state = %+v", s.Attempts)
 		}
-		wantRejected(t, h.submit(command(run, engine.CmdRunCancel, engine.CancelArgs{})), "poisoned")
+		if _, err := h.eng.Submit(context.Background(), command(run, engine.CmdRunCancel, engine.CancelArgs{})); !errors.Is(err, engine.ErrPoisoned) {
+			t.Fatalf("Submit = %v, want ErrPoisoned", err)
+		}
 		if !h.eng.Idle() {
 			t.Fatal("a poisoned run keeps the engine busy")
 		}

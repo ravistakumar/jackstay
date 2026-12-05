@@ -51,19 +51,28 @@ type Sink interface {
 }
 
 // Supervisor runs attempts (design appendix C, "Seam to the supervisor").
-// The engine calls each method on a goroutine of its own and cancels ctx
-// when it shuts down; a method may block until the attempt ends, and must
-// return once ctx is done. Observations go to the sink, never as return
-// values. An error return is treated as the attempt being lost.
+// The engine calls each method on a goroutine of its own. Observations go to
+// the sink, never as return values.
 //
 // The contract, which the fake in package enginetest follows too:
 //
+//   - StartAttempt and Reattach follow the attempt: they block until its
+//     end (exited or lost) has been reported to the sink, or ctx is done.
+//   - ctx is cancelled when the engine shuts down. Cancellation only stops
+//     the watching; it must never touch the child, which outlives the
+//     daemon by design.
+//   - Only an explicit ObsLost ends an attempt as lost. An error return, or
+//     a nil return before the end was reported, means the supervisor lost
+//     track of the attempt, not that the attempt is gone: the engine follows
+//     it again (StartAttempt if it has not started, else Reattach from the
+//     journaled cursor) after a backoff of 1s doubling to 30s.
 //   - StartAttempt is idempotent per ref: a second call for a ref that was
 //     already started must not start it again; it reports what it knows
 //     about the attempt (started, progress, the end) to the new sink.
 //   - Reattach follows an attempt the journal says was started, after a
 //     restart: it reports progress past from.Offset, then the end. An
-//     attempt it cannot find is reported lost.
+//     attempt it can establish is gone (no claim, no process, no exit
+//     status) is reported lost.
 //   - CancelAttempt stops the attempt's process. The end is reported as
 //     exited, or as lost if the attempt never started: an attempt.exited
 //     for an attempt that never started is illegal.

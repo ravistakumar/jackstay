@@ -108,14 +108,14 @@ func TestMemStoreCrash(t *testing.T) {
 			m.CrashBefore(1)
 		}
 		note := journal.Draft{Type: "note", Actor: journal.SystemActor}
-		if err := m.AppendLedger(note); err != ErrCrashed {
+		if _, err := m.AppendLedger(note); err != ErrCrashed {
 			t.Fatalf("AppendLedger = %v", err)
 		}
 		n := len(m.LedgerRecords())
 		if want := map[bool]int{true: 2, false: 1}[durable]; n != want {
 			t.Fatalf("durable=%v: ledger has %d records", durable, n)
 		}
-		if err := m.AppendLedger(note); err != ErrCrashed || !m.Down() || len(m.LedgerRecords()) != n {
+		if _, err := m.AppendLedger(note); err != ErrCrashed || !m.Down() || len(m.LedgerRecords()) != n {
 			t.Fatalf("after the crash: %v", err)
 		}
 		m.Restart()

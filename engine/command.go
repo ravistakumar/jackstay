@@ -40,7 +40,39 @@ var (
 	ErrBadCommand = errors.New("engine: bad command")
 	// ErrCommandExpired means a command arrived after its NotAfter.
 	ErrCommandExpired = errors.New("engine: command expired")
+	// ErrRunNotOpen means a command names a run that exists but has no
+	// actor here (quarantined, or created and never started). It is an
+	// error, not a journaled rejection: the command can be retried.
+	ErrRunNotOpen = errors.New("engine: run exists but is not open")
 )
+
+// isLedgerAnswer reports whether a ledger record is a command's outcome:
+// a rejection or daemon.stopping carrying the command's cause. (The
+// ledger's run.created carries the create command's cause too, but a
+// create is answered from the run's genesis.)
+func isLedgerAnswer(r journal.Record) bool {
+	return strings.HasPrefix(r.Cause, "cmd:") && (r.Type == EventCommandRejected || r.Type == EventDaemonStopping)
+}
+
+// ledgerAnswer returns the ledger outcome of the command with cause.
+func (e *Engine) ledgerAnswer(cause string) (journal.Record, bool) {
+	e.ledgerSem <- struct{}{}
+	defer func() { <-e.ledgerSem }()
+	r, ok := e.ledgerAnswers[cause]
+	return r, ok
+}
+
+// lockCreate takes createSem, or fails when ctx is done.
+func (e *Engine) lockCreate(ctx context.Context) error {
+	select {
+	case e.createSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Engine) unlockCreate() { <-e.createSem }
 
 // Command is a person's request, from the inbox (design appendix C,
 // "Commands"). ID is the inbox file's ID, "cmd_<ULID>"; a command with an ID
@@ -121,8 +153,12 @@ type cmdResult struct {
 // and the command's actor: gate.decided, run.cancel_requested, run.retried
 // or run.created, or command.rejected. A rejection goes into the run's
 // journal when the run is open, and into the ledger otherwise (an unknown,
-// sealed or poisoned run, or a run.create that cannot be made). The error is
-// for failures to journal at all, a closed engine, or ctx.
+// or sealed run, or a run.create that cannot be made), and a command
+// answered in the ledger is answered from there again, across restarts.
+// The error is for failures to journal at all, a closed engine, ctx, a
+// poisoned run (ErrPoisoned) or a run that exists and is not open
+// (ErrRunNotOpen): nothing is journaled then, and the command may be
+// retried.
 func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 	if e.isClosed() {
 		return Reply{}, ErrClosed
@@ -130,13 +166,24 @@ func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 	if c.ID == "" {
 		return Reply{}, errors.New("engine: a command needs an ID")
 	}
+	if r, ok := e.ledgerAnswer("cmd:" + c.ID); ok {
+		return replyFrom(c.ID, r), nil
+	}
 	switch c.Type {
 	case CmdRunCreate:
-		return e.create(c)
+		return e.create(ctx, c)
 	case CmdDaemonStop:
 		return e.daemonStop(c)
 	}
 	a := e.actorOf(c.Run)
+	if a == nil {
+		// A run being created gets its actor before create lets go.
+		if err := e.lockCreate(ctx); err != nil {
+			return Reply{}, err
+		}
+		a = e.actorOf(c.Run)
+		e.unlockCreate()
+	}
 	if a == nil {
 		return e.notOpen(c)
 	}
@@ -183,7 +230,9 @@ func (a *actor) command(c Command) (Reply, error) {
 		a.settle()
 	}
 	if a.poison != nil {
-		return a.e.rejectInLedger(c, fmt.Errorf("%w: %v", ErrPoisoned, a.poison))
+		// Not journaled: once the run is repaired the command can be
+		// retried and get a real answer.
+		return Reply{}, fmt.Errorf("%w: %v", ErrPoisoned, a.poison)
 	}
 	now := a.e.now()
 	d, err := a.commandDraft(c, now)
@@ -307,13 +356,27 @@ func replyFrom(cmdID string, r journal.Record) Reply {
 	return Reply{ID: cmdID, OK: true, Result: res}
 }
 
-// rejectInLedger journals a rejection of c in the ledger.
+// rejectInLedger journals a rejection of c in the ledger, unless the ledger
+// already answers c.
 func (e *Engine) rejectInLedger(c Command, err error) (Reply, error) {
-	d := rejection(c, err, e.now(), c.Run)
-	if aerr := e.opt.Store.AppendLedger(d); aerr != nil {
-		return Reply{}, fmt.Errorf("engine: journaling the rejection of command %s: %w", c.ID, aerr)
+	return e.answerInLedger(c, rejection(c, err, e.now(), c.Run))
+}
+
+// answerInLedger appends d, the outcome of c, to the ledger and answers
+// from it; if the ledger already has an outcome for c, it answers from that
+// and appends nothing.
+func (e *Engine) answerInLedger(c Command, d journal.Draft) (Reply, error) {
+	e.ledgerSem <- struct{}{}
+	defer func() { <-e.ledgerSem }()
+	if r, ok := e.ledgerAnswers[d.Cause]; ok {
+		return replyFrom(c.ID, r), nil
 	}
-	return Reply{ID: c.ID, Error: &ReplyError{Code: errorCode(err), Message: err.Error()}}, nil
+	recs, err := e.opt.Store.AppendLedger(d)
+	if err != nil {
+		return Reply{}, fmt.Errorf("engine: journaling the outcome of command %s in the ledger: %w", c.ID, err)
+	}
+	e.ledgerAnswers[d.Cause] = recs[0]
+	return replyFrom(c.ID, recs[0]), nil
 }
 
 // notOpen handles a command for a run that has no actor: one handled before
@@ -343,7 +406,7 @@ func (e *Engine) notOpen(c Command) (Reply, error) {
 	case last.Type == EventRunCompleted || last.Type == EventRunCancelled:
 		return e.rejectInLedger(c, fmt.Errorf("%w: run %s is over", ErrRunSealed, c.Run))
 	default:
-		return e.rejectInLedger(c, fmt.Errorf("%w: run %s is not open", ErrNotFound, c.Run))
+		return Reply{}, fmt.Errorf("%w: run %s", ErrRunNotOpen, c.Run)
 	}
 }
 
@@ -360,9 +423,11 @@ func RunIDFor(cmdID string) (string, error) {
 // create handles run.create: the run is created with its genesis carrying
 // the command's cause, then its actor starts. A run that exists already
 // means the command was handled: its genesis answers it.
-func (e *Engine) create(c Command) (Reply, error) {
-	e.createMu.Lock()
-	defer e.createMu.Unlock()
+func (e *Engine) create(ctx context.Context, c Command) (Reply, error) {
+	if err := e.lockCreate(ctx); err != nil {
+		return Reply{}, err
+	}
+	defer e.unlockCreate()
 	run, err := RunIDFor(c.ID)
 	if err != nil {
 		return e.rejectInLedger(c, err)
@@ -446,14 +511,14 @@ func checkGenesis(run string, genesis journal.Draft) error {
 }
 
 // daemonStop handles daemon.stop: it journals daemon.stopping in the ledger
-// and closes Stopping. Stopping twice is harmless, so it is not
-// deduplicated.
+// and closes Stopping. A redelivered daemon.stop (Submit found its outcome
+// in the ledger) gets the same answer and does not stop the daemon again.
 func (e *Engine) daemonStop(c Command) (Reply, error) {
 	d := journal.Draft{Type: EventDaemonStopping, TS: e.now(), Actor: c.Actor, Cause: "cmd:" + c.ID}
-	if err := e.opt.Store.AppendLedger(d); err != nil {
-		return Reply{}, fmt.Errorf("engine: journaling daemon.stopping: %w", err)
+	r, err := e.answerInLedger(c, d)
+	if err != nil {
+		return Reply{}, err
 	}
 	e.stopOnce.Do(func() { close(e.stopping) })
-	res, _ := json.Marshal(replyResult{Type: EventDaemonStopping})
-	return Reply{ID: c.ID, OK: true, Result: res}, nil
+	return r, nil
 }

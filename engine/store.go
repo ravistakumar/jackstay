@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 
 	"github.com/jackstay-run/jackstay/internal/journal"
 )
@@ -36,16 +37,24 @@ type Store interface {
 	// more appends and leaves Runs.
 	Seal(run string) error
 	// AppendLedger appends drafts to the ledger, such as a command.rejected
-	// for a run that is not open.
-	AppendLedger(drafts ...journal.Draft) error
+	// for a run that is not open, and returns the records, durable.
+	AppendLedger(drafts ...journal.Draft) ([]journal.Record, error)
+	// ReadLedger calls fn for every record of the ledger, in order, the
+	// chain verified. Open reads it to answer redelivered commands whose
+	// outcome went into the ledger.
+	ReadLedger(fn func(journal.Record) error) error
 	// Close closes the store; clean records an orderly stop.
 	Close(clean bool) error
 }
 
-// NewDirStore returns a Store over an open data directory.
-func NewDirStore(d *journal.Dir) Store { return dirStore{d} }
+// NewDirStore returns a Store over the data directory d, opened at home
+// (the ledger is read from home/ledger.log).
+func NewDirStore(d *journal.Dir, home string) Store { return dirStore{d, home} }
 
-type dirStore struct{ d *journal.Dir }
+type dirStore struct {
+	d    *journal.Dir
+	home string
+}
 
 func (s dirStore) Epoch() uint64        { return s.d.Epoch() }
 func (s dirStore) Ledger() journal.Head { return s.d.Ledger() }
@@ -84,14 +93,22 @@ func (s dirStore) Seal(run string) error   { return s.d.SealRun(run) }
 
 // AppendLedger appends at the ledger's head, retrying if another writer got
 // in between reading the head and appending.
-func (s dirStore) AppendLedger(drafts ...journal.Draft) error {
+func (s dirStore) AppendLedger(drafts ...journal.Draft) ([]journal.Record, error) {
 	var err error
 	for range 10 {
-		_, err = s.d.AppendLedger(s.d.Ledger().Seq, drafts...)
+		var recs []journal.Record
+		recs, err = s.d.AppendLedger(s.d.Ledger().Seq, drafts...)
 		if !errors.Is(err, journal.ErrConflict) {
-			return err
+			return recs, err
 		}
 	}
+	return nil, err
+}
+
+// ReadLedger reads the ledger file. The daemon is its only writer and
+// appends whole frames, so a reader sees a verified prefix of it.
+func (s dirStore) ReadLedger(fn func(journal.Record) error) error {
+	_, err := journal.ReadFile(filepath.Join(s.home, "ledger.log"), journal.ZeroHash, fn)
 	return err
 }
 

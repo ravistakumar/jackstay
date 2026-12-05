@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -50,21 +51,32 @@ type Engine struct {
 	actors map[string]*actor
 	closed bool
 
-	createMu sync.Mutex // serialises run.create
+	// createSem serialises run.create, and a command for a run with no
+	// actor waits on it, so it never sees a run that is created and not
+	// yet started. A channel, not a mutex, so a wait is durable under
+	// testing/synctest.
+	createSem chan struct{}
+
+	// ledgerSem guards ledgerAnswers and serialises the ledger outcomes of
+	// commands, so a command is answered in the ledger at most once.
+	ledgerSem     chan struct{}
+	ledgerAnswers map[string]journal.Record // "cmd:<id>" -> its ledger outcome
 
 	stopOnce sync.Once
 	stopping chan struct{}
 }
 
-// Open starts an engine over opt.Store and recovers every open run: it folds
+// Open starts an engine over opt.Store and recovers every open run. It reads
+// the ledger for the commands answered there. For each open run it folds
 // the run's journal; appends run.recovered if the run's last record is from
 // an earlier epoch than the store's; and starts the run's actor, which
 // decides whatever is due and dispatches the outbox: pending effects are
 // performed again (Effects.Do reconciles first), requested attempts are
 // started (idempotently) and started ones are reattached. A run whose journal
 // cannot be folded, or whose run.recovered cannot be appended, is poisoned:
-// it is kept, answers State, and rejects commands. Open fails only if the
-// options are incomplete.
+// it is kept, answers State, and refuses commands (with an error, not a
+// journaled rejection). Open fails only if the options are incomplete or
+// the ledger cannot be read.
 func Open(ctx context.Context, opt Options) (*Engine, error) {
 	if opt.Store == nil || opt.Supervisor == nil || opt.Effects == nil {
 		return nil, errors.New("engine: Open needs a Store, a Supervisor and Effects")
@@ -78,7 +90,19 @@ func Open(ctx context.Context, opt Options) (*Engine, error) {
 	if opt.InboxSize <= 0 {
 		opt.InboxSize = DefaultInboxSize
 	}
-	e := &Engine{opt: opt, actors: map[string]*actor{}, stopping: make(chan struct{})}
+	e := &Engine{
+		opt: opt, actors: map[string]*actor{}, stopping: make(chan struct{}),
+		createSem: make(chan struct{}, 1), ledgerSem: make(chan struct{}, 1),
+		ledgerAnswers: map[string]journal.Record{},
+	}
+	if err := opt.Store.ReadLedger(func(r journal.Record) error {
+		if isLedgerAnswer(r) {
+			e.ledgerAnswers[r.Cause] = r
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("engine: reading the ledger: %w", err)
+	}
 	e.ctx, e.cancel = context.WithCancel(ctx)
 	if err := e.recover(); err != nil {
 		e.Close()

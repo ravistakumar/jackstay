@@ -51,6 +51,7 @@ type MemStore struct {
 	durable bool // whether the write at crashAt is kept
 	down    bool
 	delay   time.Duration
+	cdelay  time.Duration
 	now     func() time.Time
 }
 
@@ -123,6 +124,15 @@ func (m *MemStore) SetAppendDelay(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.delay = d
+}
+
+// SetCreateDelay makes every CreateRun sleep d after the run is durable,
+// before it returns: a window in which the run exists and its creator has
+// not heard so.
+func (m *MemStore) SetCreateDelay(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cdelay = d
 }
 
 // Records returns a copy of the run's journal.
@@ -255,6 +265,11 @@ func (m *MemStore) CreateRun(run string, ledgerData map[string]any, genesis jour
 	if crash {
 		return journal.Record{}, ErrCrashed
 	}
+	if d := m.cdelay; d > 0 {
+		m.mu.Unlock()
+		time.Sleep(d)
+		m.mu.Lock()
+	}
 	return recs[0], nil
 }
 
@@ -361,20 +376,34 @@ func (m *MemStore) Seal(run string) error {
 }
 
 // AppendLedger implements engine.Store.
-func (m *MemStore) AppendLedger(drafts ...journal.Draft) error {
+func (m *MemStore) AppendLedger(drafts ...journal.Draft) ([]journal.Record, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	do, crash := m.write()
 	if !do {
-		return ErrCrashed
+		return nil, ErrCrashed
 	}
-	if _, err := m.appendLedger(drafts...); err != nil {
-		return err
+	recs, err := m.appendLedger(drafts...)
+	if err != nil {
+		return nil, err
 	}
 	if crash {
-		return ErrCrashed
+		return nil, ErrCrashed
 	}
-	return nil
+	return recs, nil
+}
+
+// ReadLedger implements engine.Store: it scans the ledger as a file would
+// be read.
+func (m *MemStore) ReadLedger(fn func(journal.Record) error) error {
+	m.mu.Lock()
+	var buf bytes.Buffer
+	for _, rec := range m.ledger {
+		buf.Write(journal.Frame(rec))
+	}
+	m.mu.Unlock()
+	_, err := journal.Scan(&buf, journal.ZeroHash, fn)
+	return err
 }
 
 // Close implements engine.Store. It changes nothing: the records stay.

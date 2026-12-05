@@ -83,6 +83,9 @@ type Command struct {
 	Run   string
 	Args  json.RawMessage
 	Actor journal.Actor
+	// Via is how the command arrived, as its file says ("cli"). The engine
+	// records it as Actor.Via in the command's outcome.
+	Via string
 	// At is when the command was made; NotAfter, if set, is when it goes
 	// stale: a command handled later is rejected.
 	At, NotAfter time.Time
@@ -136,8 +139,11 @@ type replyResult struct {
 }
 
 type cmdRequest struct {
-	c     Command
-	reply chan cmdResult // buffered: the actor never waits on it
+	c Command
+	// refuse, when set, is the reason to reject c with (Engine.Reject)
+	// instead of validating it.
+	refuse *string
+	reply  chan cmdResult // buffered: the actor never waits on it
 }
 
 type cmdResult struct {
@@ -166,6 +172,7 @@ func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 	if c.ID == "" {
 		return Reply{}, errors.New("engine: a command needs an ID")
 	}
+	c = withVia(c)
 	if r, ok := e.ledgerAnswer("cmd:" + c.ID); ok {
 		return replyFrom(c.ID, r), nil
 	}
@@ -175,6 +182,74 @@ func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 	case CmdDaemonStop:
 		return e.daemonStop(c)
 	}
+	return e.toActor(ctx, &cmdRequest{c: c, reply: make(chan cmdResult, 1)})
+}
+
+// withVia copies c.Via into the actor its outcome is recorded with.
+func withVia(c Command) Command {
+	if c.Via != "" {
+		c.Actor.Via = c.Via
+	}
+	return c
+}
+
+// CodeBadCommand is the ReplyError code of a command rejected by Reject.
+const CodeBadCommand = "bad_command"
+
+// Reject journals a rejection of c with reason, for a caller that refuses a
+// command before the engine sees its arguments: the daemon, when it cannot
+// prepare a run.create. Like Submit it answers each command once: if c was
+// handled before (its outcome is in the ledger, its run.create made the run,
+// or its cause is in the run's journal), the Reply is rebuilt from that and
+// nothing is appended. Otherwise exactly one command.rejected{command,
+// reason} with code bad_command and cause "cmd:<id>" is appended: to the
+// run's journal when c names an open run, else to the ledger (a run.create,
+// an unknown or sealed run, a daemon.stop). The errors are Submit's.
+func (e *Engine) Reject(ctx context.Context, c Command, reason string) (Reply, error) {
+	if e.isClosed() {
+		return Reply{}, ErrClosed
+	}
+	if c.ID == "" {
+		return Reply{}, errors.New("engine: a command needs an ID")
+	}
+	c = withVia(c)
+	if r, ok := e.ledgerAnswer("cmd:" + c.ID); ok {
+		return replyFrom(c.ID, r), nil
+	}
+	switch c.Type {
+	case CmdRunCreate:
+		if err := e.lockCreate(ctx); err != nil {
+			return Reply{}, err
+		}
+		defer e.unlockCreate()
+		if run, err := RunIDFor(c.ID); err == nil {
+			c.Run = run
+			if r, ok, err := e.genesisOf(run); err != nil {
+				return Reply{}, err
+			} else if ok {
+				return replyFrom(c.ID, r), nil
+			}
+		}
+		return e.answerInLedger(c, refusal(c, reason, e.now(), c.Run))
+	case CmdDaemonStop:
+		return e.answerInLedger(c, refusal(c, reason, e.now(), c.Run))
+	}
+	return e.toActor(ctx, &cmdRequest{c: c, refuse: &reason, reply: make(chan cmdResult, 1)})
+}
+
+// refusal is the command.rejected record Reject appends for c. run is set
+// for a ledger rejection, whose envelope names no run.
+func refusal(c Command, reason string, now time.Time, run string) journal.Draft {
+	return journal.Draft{
+		Type: EventCommandRejected, TS: now, Actor: c.Actor, Cause: "cmd:" + c.ID,
+		Data: CommandRejected{Command: c.Type, Reason: reason, Code: CodeBadCommand, Run: run},
+	}
+}
+
+// toActor hands req to its run's actor and waits for the answer. A run
+// with no actor is answered by notOpen.
+func (e *Engine) toActor(ctx context.Context, req *cmdRequest) (Reply, error) {
+	c := req.c
 	a := e.actorOf(c.Run)
 	if a == nil {
 		// A run being created gets its actor before create lets go.
@@ -185,13 +260,12 @@ func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 		e.unlockCreate()
 	}
 	if a == nil {
-		return e.notOpen(c)
+		return e.notOpen(req)
 	}
-	req := &cmdRequest{c: c, reply: make(chan cmdResult, 1)}
 	select {
 	case a.inbox <- input{kind: inCommand, cmd: req}:
 	case <-a.done:
-		return e.afterActor(c)
+		return e.afterActor(req)
 	case <-ctx.Done():
 		return Reply{}, ctx.Err()
 	}
@@ -204,22 +278,23 @@ func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 			return r.reply, r.err
 		default:
 		}
-		return e.afterActor(c)
+		return e.afterActor(req)
 	case <-ctx.Done():
 		return Reply{}, ctx.Err()
 	}
 }
 
 // afterActor handles a command whose run's actor stopped before taking it.
-func (e *Engine) afterActor(c Command) (Reply, error) {
+func (e *Engine) afterActor(req *cmdRequest) (Reply, error) {
 	if e.isClosed() {
 		return Reply{}, ErrClosed
 	}
-	return e.notOpen(c)
+	return e.notOpen(req)
 }
 
 // command handles a command in the run's actor.
-func (a *actor) command(c Command) (Reply, error) {
+func (a *actor) command(req *cmdRequest) (Reply, error) {
+	c := req.c
 	cause := "cmd:" + c.ID
 	if r, ok := a.outcomes[cause]; ok {
 		return replyFrom(c.ID, r), nil
@@ -235,6 +310,13 @@ func (a *actor) command(c Command) (Reply, error) {
 		return Reply{}, fmt.Errorf("%w: %v", ErrPoisoned, a.poison)
 	}
 	now := a.e.now()
+	if req.refuse != nil {
+		recs, err := a.append([]journal.Draft{refusal(c, *req.refuse, now, "")})
+		if err != nil {
+			return Reply{}, err
+		}
+		return replyFrom(c.ID, recs[0]), nil
+	}
 	d, err := a.commandDraft(c, now)
 	if err == nil {
 		if derr := a.dryRun([]journal.Draft{d}); derr != nil {
@@ -328,7 +410,7 @@ func errorCode(err error) string {
 	}{
 		{ErrPoisoned, "poisoned"},
 		{ErrCommandExpired, "command_expired"},
-		{ErrBadCommand, "bad_command"},
+		{ErrBadCommand, CodeBadCommand},
 		{ErrNotFound, "not_found"},
 		{ErrRunSealed, "run_sealed"},
 		{ErrGateDecided, "gate_decided"},
@@ -381,10 +463,17 @@ func (e *Engine) answerInLedger(c Command, d journal.Draft) (Reply, error) {
 
 // notOpen handles a command for a run that has no actor: one handled before
 // the run was sealed gets its journaled answer; anything else is rejected
-// in the ledger.
-func (e *Engine) notOpen(c Command) (Reply, error) {
+// in the ledger (with the refusal's reason, for Reject).
+func (e *Engine) notOpen(req *cmdRequest) (Reply, error) {
+	c := req.c
+	rejectInLedger := e.rejectInLedger
+	if req.refuse != nil {
+		rejectInLedger = func(c Command, _ error) (Reply, error) {
+			return e.answerInLedger(c, refusal(c, *req.refuse, e.now(), c.Run))
+		}
+	}
 	if c.Run == "" {
-		return e.rejectInLedger(c, fmt.Errorf("%w: the command names no run", ErrNotFound))
+		return rejectInLedger(c, fmt.Errorf("%w: the command names no run", ErrNotFound))
 	}
 	cause := "cmd:" + c.ID
 	var found *journal.Record
@@ -398,13 +487,13 @@ func (e *Engine) notOpen(c Command) (Reply, error) {
 	})
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return e.rejectInLedger(c, fmt.Errorf("%w: no run %s", ErrNotFound, c.Run))
+		return rejectInLedger(c, fmt.Errorf("%w: no run %s", ErrNotFound, c.Run))
 	case err != nil:
 		return Reply{}, fmt.Errorf("engine: reading run %s: %w", c.Run, err)
 	case found != nil:
 		return replyFrom(c.ID, *found), nil
 	case last.Type == EventRunCompleted || last.Type == EventRunCancelled:
-		return e.rejectInLedger(c, fmt.Errorf("%w: run %s is over", ErrRunSealed, c.Run))
+		return rejectInLedger(c, fmt.Errorf("%w: run %s is over", ErrRunSealed, c.Run))
 	default:
 		return Reply{}, fmt.Errorf("%w: run %s", ErrRunNotOpen, c.Run)
 	}

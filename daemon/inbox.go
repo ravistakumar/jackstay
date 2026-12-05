@@ -59,6 +59,10 @@ const (
 	CodeRetryLater = "retry_later"
 )
 
+// maxVia is the longest via a command may name: it is recorded in every
+// outcome, and a long one could make a record too large to journal.
+const maxVia = 64
+
 // commandTypes are the command types the inbox accepts.
 var commandTypes = []string{
 	engine.CmdRunCreate, engine.CmdGateDecide, engine.CmdRunCancel, engine.CmdRunRetry, engine.CmdDaemonStop,
@@ -221,6 +225,9 @@ func parseCommand(name string, data []byte) (c mailbox.Command, reason string) {
 	if !slices.Contains(commandTypes, c.Type) {
 		return c, fmt.Sprintf("unknown command type %q", c.Type)
 	}
+	if len(c.Via) > maxVia {
+		return c, fmt.Sprintf("via is %d bytes, over the limit of %d", len(c.Via), maxVia)
+	}
 	return c, ""
 }
 
@@ -317,7 +324,7 @@ func (in *inbox) writeReason(name, reason string) error {
 // submit hands a command to the engine and answers it.
 func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop bool) {
 	ec := engine.Command{
-		ID: c.ID, Type: c.Type, Run: c.Run, Args: c.Args, At: c.At, NotAfter: c.NotAfter,
+		ID: c.ID, Type: c.Type, Run: c.Run, Args: c.Args, At: c.At, NotAfter: c.NotAfter, Via: c.Via,
 		Actor: journal.Actor{Kind: "human", Principal: fmt.Sprintf("uid:%d", uid), Auth: "file-owner"},
 	}
 	var invalid error
@@ -335,9 +342,9 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 		}
 		switch {
 		case errors.Is(err, errInvalid):
-			// The engine rejects a run.create without a workflow in the
-			// ledger, which makes the refusal durable and deduplicated.
-			invalid, ec.Args = err, json.RawMessage(`{}`)
+			// Engine.Reject journals the refusal, with this reason, in the
+			// ledger, which makes it durable and deduplicated.
+			invalid = err
 		case err != nil:
 			in.retryLater(name, c.ID, err)
 			return true, false
@@ -349,7 +356,13 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 		}
 	}
 
-	reply, err := in.eng.Submit(in.ctx, ec)
+	var reply engine.Reply
+	var err error
+	if invalid != nil {
+		reply, err = in.eng.Reject(in.ctx, ec, invalid.Error())
+	} else {
+		reply, err = in.eng.Submit(in.ctx, ec)
+	}
 	if err != nil {
 		if errors.Is(err, engine.ErrClosed) || in.ctx.Err() != nil {
 			return true, true
@@ -366,9 +379,6 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 	r := mailbox.Reply{ID: reply.ID, OK: reply.OK, Result: reply.Result}
 	if reply.Error != nil {
 		r.Error = &mailbox.ReplyError{Code: reply.Error.Code, Message: reply.Error.Message}
-		if invalid != nil && r.Error.Code == CodeBadCommand {
-			r.Error.Message = invalid.Error()
-		}
 	}
 	mailbox.InboxAfterAppend.Hit()
 	if err := mailbox.WriteReply(in.home, r); err != nil {

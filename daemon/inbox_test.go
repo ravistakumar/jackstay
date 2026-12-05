@@ -27,7 +27,7 @@ func TestBadCommandQuarantined(t *testing.T) {
 		scrub  bool // the body may hold environment values: not kept
 	}
 	cid := func() string { return id.New("cmd") }
-	ids := []string{cid(), cid(), cid(), cid(), cid(), cid()}
+	ids := []string{cid(), cid(), cid(), cid(), cid(), cid(), cid()}
 	cases := []bad{
 		{ids[0] + ".json", []byte("not json"), "JSON", true, true},
 		{ids[1] + ".json", []byte(`{"v":2,"id":"` + ids[1] + `","type":"run.cancel","run":"run_x","args":{}}`), "version", true, false},
@@ -35,6 +35,7 @@ func TestBadCommandQuarantined(t *testing.T) {
 		{ids[3] + ".json", []byte(`{"v":1,"id":"` + ids[0] + `","type":"daemon.stop","args":{}}`), "does not match", true, false},
 		{"junk.json", []byte(`{}`), "name", false, true},
 		{ids[4] + ".json", bytes.Repeat([]byte("x"), mailbox.MaxMessageSize+1), "large", true, true},
+		{ids[6] + ".json", []byte(`{"v":1,"id":"` + ids[6] + `","type":"run.cancel","via":"` + strings.Repeat("v", maxVia+1) + `","run":"run_x","args":{}}`), "via", true, false},
 	}
 	for _, c := range cases {
 		if err := mailbox.Publish(inbox.Dir, c.name, c.data); err != nil {

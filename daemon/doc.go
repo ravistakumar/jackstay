@@ -35,10 +35,13 @@
 //     file's name is a command ID);
 //  2. builds the engine command; the actor is the file's owner uid, as read
 //     from the open file ("uid:<n>", auth "file-owner"), never a name from
-//     inside the JSON;
+//     inside the JSON; the file's via (at most 64 bytes, else the file is
+//     set aside) is recorded as the actor's via;
 //  3. for run.create, prepares the run (see CreateArgs);
 //  4. submits it, which journals exactly one outcome or finds the earlier
-//     one;
+//     one; a run.create that cannot be prepared is refused through
+//     Engine.Reject, so the ledger's command.rejected carries the daemon's
+//     own reason;
 //  5. writes replies/<id>.json and removes the inbox file.
 //
 // A crash anywhere in between leaves the file, and the next daemon gets the

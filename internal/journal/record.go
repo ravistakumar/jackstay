@@ -92,6 +92,10 @@ type Actor struct {
 	Kind      string `json:"kind"` // human | agent | system
 	Principal string `json:"principal,omitempty"`
 	Auth      string `json:"auth,omitempty"`
+	// Via says how a person's command arrived ("cli"). It is what the
+	// command claimed, recorded for the audit; empty is left out, so a
+	// record made without it has the bytes it always had.
+	Via string `json:"via,omitempty"`
 }
 
 // Record is one entry of the journal. The JSON field names and their order

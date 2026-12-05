@@ -169,6 +169,18 @@ func TestCreateRejectedThroughTheLedger(t *testing.T) {
 	if len(rej) != 1 || rej[0].Cause != "cmd:"+c.ID {
 		t.Fatalf("ledger rejections %v", rej)
 	}
+	// The ledger has the daemon's real reason, not the engine's verdict on
+	// an empty create, and the command's via.
+	var d engine.CommandRejected
+	if err := json.Unmarshal(rej[0].Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Reason != r.Error.Message || !strings.Contains(d.Reason, "not a git repository") || d.Code != "bad_command" || d.Command != engine.CmdRunCreate {
+		t.Fatalf("ledger rejection %+v, reply %q", d, r.Error.Message)
+	}
+	if rej[0].Actor.Via != "cli" || rej[0].Actor.Kind != "human" {
+		t.Fatalf("ledger rejection actor %+v", rej[0].Actor)
+	}
 	run, _ := engine.RunIDFor(c.ID)
 	if _, err := os.Stat(filepath.Join(home, "runs", run, "env.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("env.json of a rejected run: %v", err)
@@ -176,7 +188,7 @@ func TestCreateRejectedThroughTheLedger(t *testing.T) {
 	os.Remove(filepath.Join(home, "replies", c.ID+".json"))
 	resend(t, home, c)
 	again := waitReply(t, home, c.ID, 10*time.Second)
-	if again.OK || again.Error.Code != "bad_command" {
+	if again.OK || again.Error.Code != "bad_command" || again.Error.Message != r.Error.Message {
 		t.Fatalf("redelivered reply %+v", again.Error)
 	}
 	if n := len(ledgerRecords(t, home, engine.EventCommandRejected)); n != 1 {

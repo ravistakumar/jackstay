@@ -138,7 +138,7 @@ func (a *actor) loop() {
 func (a *actor) handle(in input) {
 	switch in.kind {
 	case inCommand:
-		reply, err := a.command(in.cmd.c)
+		reply, err := a.command(in.cmd)
 		in.cmd.reply <- cmdResult{reply, err}
 	case inFollowDone:
 		delete(a.inflight, in.key)

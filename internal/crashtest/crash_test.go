@@ -23,6 +23,8 @@ type crashPoint struct {
 	// inShim marks a point hit in the shim rather than the daemon: the
 	// daemon lives on, and only the first shim keeps the failpoint.
 	inShim bool
+	// lost names the stages whose attempt may be lost once (see expect).
+	lost map[string]bool
 	// check, if set, makes extra assertions once the run converged.
 	check func(w *world, run string)
 }
@@ -82,7 +84,8 @@ var crashPoints = map[string]crashPoint{
 	// and no exit.json, waits for child.lock, journals attempt.lost and
 	// re-runs the command (design D: commands are repeatable), so build.txt
 	// has two lines.
-	"attempt.spawn.after_fork": {spec: "attempt.spawn.after_fork@1", inShim: true, check: wantLost},
+	"attempt.spawn.after_fork": {spec: "attempt.spawn.after_fork@1", inShim: true,
+		lost: map[string]bool{"build": true}, check: wantLost},
 }
 
 // wantRepaired checks the ledger records the repair of the run's torn tail.
@@ -195,7 +198,7 @@ func crashAt(t *testing.T, name string, pt crashPoint) []string {
 	}
 
 	d.finish()
-	w.converged(run, d.cmds[run], expect{lostOK: pt.inShim})
+	w.converged(run, d.cmds[run], expect{lost: pt.lost})
 	if pt.check != nil {
 		pt.check(w, run)
 	}
@@ -216,11 +219,7 @@ func TestCrashENOSPC(t *testing.T) {
 	waiting := filepath.Join(filepath.Dir(gate), "waiting")
 	// build waits for the test before it appends its line, so the shim and
 	// child are provably alive while the daemon is gone.
-	wf := strings.Replace(fixtureWorkflow, `"echo x >> build.txt"`,
-		`"touch `+waiting+`; while [ ! -f `+gate+` ]; do sleep 0.05; done; echo x >> build.txt"`, 1)
-	if wf == fixtureWorkflow {
-		t.Fatal("workflow not rewritten")
-	}
+	wf := gatedWorkflow(t, waiting, gate)
 	// Hit 8 of journal.append.torn is the append of attempt.started.
 	p := w.startDaemon("JACKSTAY_FAILPOINT=journal.append.torn@8:enospc")
 	w.waitStarted(p)
@@ -314,6 +313,101 @@ func TestCrashHalfPublishedCommand(t *testing.T) {
 			if left, _ := filepath.Glob(filepath.Join(w.home, "inbox", "tmp", "*")); len(left) != 0 {
 				t.Errorf("inbox/tmp still holds %v", left)
 			}
+		})
+	}
+}
+
+// gatedWorkflow is the fixture whose build waits, once it has started, for
+// the file gate to exist; it touches waiting first.
+func gatedWorkflow(t *testing.T, waiting, gate string) string {
+	t.Helper()
+	wf := strings.Replace(fixtureWorkflow, `"echo x >> build.txt"`,
+		`"touch `+waiting+`; while [ ! -f `+gate+` ]; do sleep 0.05; done; echo x >> build.txt"`, 1)
+	if wf == fixtureWorkflow {
+		t.Fatal("workflow not rewritten")
+	}
+	return wf
+}
+
+// A ledger write that fails outside command handling also fails the daemon
+// closed: the run.anchored after a gate decision, and the run.sealed of a
+// completed run. The daemon exits 1 without daemon.stopped, another run's
+// shim and child live on, and a new daemon converges both runs. Task 10
+// review I-1.
+func TestCrashLedgerWriteFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the crash suite runs real processes; skipped with -short")
+	}
+	// Hits of journal.append.torn: 1 daemon.started, 2-8 run B up to its
+	// attempt.started (B then waits), then run A as in crashPoints shifted
+	// by 7: 25 is A's run.anchored, 35 its run.sealed.
+	for _, tc := range []struct {
+		name, spec string
+		// landed checks the failure hit the ledger write meant.
+		landed func(w *world, run string) bool
+	}{
+		{"anchor", "journal.append.torn@25:enospc", func(w *world, run string) bool {
+			s := w.state(run)
+			return s.Gates["approve.1"].Status == engine.GateStatusDecided && w.countLedger(journal.TypeRunAnchored, run) == 0
+		}},
+		{"seal", "journal.append.torn@35:enospc", func(w *world, run string) bool {
+			return w.state(run).Status == engine.StatusCompleted && !w.sealed(run)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			dir := t.TempDir()
+			waiting, gate := filepath.Join(dir, "waiting"), filepath.Join(dir, "go")
+			p := w.startDaemon("JACKSTAY_FAILPOINT="+tc.spec, "JACKSTAY_FAILPOINT_LOG="+filepath.Join(dir, "fp.log"))
+			w.waitStarted(p)
+			d := w.driver()
+
+			cb, runB := w.sendCreateWorkflow("waits", gatedWorkflow(t, waiting, gate))
+			d.cmds[runB] = []string{cb.ID}
+			w.eventually(driveTimeout, "run B's child to wait", func() bool {
+				_, err := os.Stat(waiting)
+				return err == nil && len(w.records(runB)) >= 6
+			})
+			runA := d.create("ledger fails")
+
+			deadline := time.Now().Add(driveTimeout)
+			for !p.exited() {
+				d.step(false)
+				if time.Now().After(deadline) {
+					t.Fatalf("the daemon is still running after %s\n%s", driveTimeout, w.diag(runA))
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if ws, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || ws.Signaled() || ws.ExitStatus() != 1 {
+				t.Fatalf("the daemon ended with %v, want exit status 1\n%s", p.cmd.ProcessState, w.diag(runA))
+			}
+			if !tc.landed(w, runA) {
+				t.Fatalf("%s did not land on the %s ledger write\n%s", tc.spec, tc.name, w.diag(runA))
+			}
+			if log := w.daemonLog(); !strings.Contains(log, "failing closed") || !strings.Contains(log, "no space left on device") {
+				t.Fatalf("daemon.log does not say it failed closed\n%s", w.diag(runA))
+			}
+			stopped := 0
+			w.readLedger(func(r journal.Record) {
+				if r.Type == journal.TypeDaemonStopped {
+					stopped++
+				}
+			})
+			if stopped != 0 {
+				t.Fatalf("%d daemon.stopped in the ledger, want none\n%s", stopped, w.diag(runA))
+			}
+			att := filepath.Join(w.home, "runs", runB, "attempts", "build.1.1")
+			if held, err := shim.LockHeld(filepath.Join(att, shim.ShimLockFile)); err != nil || !held {
+				t.Fatalf("run B's shim.lock held = %v, %v; want its shim alive\n%s", held, err, w.diag(runB))
+			}
+
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d.finish()
+			w.converged(runA, d.cmds[runA], expect{})
+			w.converged(runB, d.cmds[runB], expect{})
 		})
 	}
 }

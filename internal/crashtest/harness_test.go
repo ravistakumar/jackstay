@@ -288,9 +288,10 @@ func (d *driver) finish() {
 
 // expect is what a converged run must show beyond the common checks.
 type expect struct {
-	// lostOK allows attempt.lost records: an attempt whose shim was killed
-	// is lost, and its command (already started) runs again.
-	lostOK bool
+	// lost names the stages allowed attempt.lost records, at most one
+	// each: an attempt whose shim was killed is lost, and its command
+	// (already started) runs again. Every other stage must have none.
+	lost map[string]bool
 }
 
 // converged checks that run converged, with the commands in cmds.
@@ -315,8 +316,12 @@ func (w *world) converged(run string, cmds []string, ex expect) {
 				lost++
 			}
 		}
-		if lost > 0 && !ex.lostOK {
-			t.Errorf("stage %s has %d attempt.lost records, want none\n%s", stage, lost, w.diag(run))
+		allowed := 0
+		if ex.lost[stage] {
+			allowed = 1
+		}
+		if lost > allowed {
+			t.Errorf("stage %s has %d attempt.lost records, want at most %d\n%s", stage, lost, allowed, w.diag(run))
 		}
 		b, err := os.ReadFile(filepath.Join(s.Worktree, file))
 		if err != nil {

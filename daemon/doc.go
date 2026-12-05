@@ -15,6 +15,14 @@
 // timer and nothing in the inbox, for Options.IdleAfter. Shims are never
 // touched: children keep running and the next daemon reattaches to them.
 //
+// A journal write that fails (journal.ErrFailed: a write or fsync error,
+// such as a full disk) fails the daemon closed. Once an open run is poisoned
+// by one, or handling a command meets one, Run closes the engine and the
+// data directory without daemon.stopped and returns the error, so `jackstay
+// daemon` exits 1. Shims and children keep running; the command being
+// handled stays in the inbox; the next daemon recovers from the journals as
+// they are on disk.
+//
 // A daemon going idle looks at the inbox once more before it closes, and
 // again after it has released the lock. A command sent in between found the
 // lock held, so its sender started no daemon; the stopping daemon then

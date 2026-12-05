@@ -98,6 +98,10 @@ type inbox struct {
 	// when to try again.
 	listFails int
 	listNext  retry
+
+	// failed is set when a journal write failed while handling a command:
+	// the daemon must fail closed (see journalFailed).
+	failed error
 }
 
 func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, blobs *blob.Store, now func() time.Time, logf func(string, ...any)) *inbox {
@@ -365,6 +369,12 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 	}
 	if err != nil {
 		if errors.Is(err, engine.ErrClosed) || in.ctx.Err() != nil {
+			return true, true
+		}
+		if errors.Is(err, journal.ErrFailed) {
+			// The ledger (or the run's journal) can no longer be written:
+			// the command stays in the inbox for the next daemon.
+			in.failed = err
 			return true, true
 		}
 		in.retryLater(name, c.ID, err)

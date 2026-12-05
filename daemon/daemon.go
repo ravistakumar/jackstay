@@ -103,7 +103,17 @@ func Run(ctx context.Context, opt Options) error {
 	}
 	opt.Logf("daemon: started (epoch %d, pid %d)", dir.Epoch(), os.Getpid())
 
-	why, idle := loop(ctx, home, eng, dir, opt)
+	why, idle, failed := loop(ctx, home, eng, dir, opt)
+	if failed != nil {
+		// Fail closed: nothing more is journaled, not even daemon.stopped,
+		// and shims are left running. The next daemon recovers from the
+		// journals as they are on disk.
+		err := fmt.Errorf("daemon: failing closed: a journal write failed: %w", failed)
+		opt.Logf("%v", err)
+		eng.Close()
+		dir.Close(false)
+		return err
+	}
 	opt.Logf("daemon: stopping: %s", why)
 	eng.Close()
 	if err := dir.Close(true); err != nil {
@@ -148,14 +158,18 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 var afterIdle func()
 
 // loop handles the inbox until the daemon is to stop, and says why; idle
-// reports that it stopped for idleness.
-func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) (why string, idle bool) {
+// reports that it stopped for idleness. failed, if not nil, is a journal
+// write that failed: the daemon must stop at once without a clean close.
+func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) (why string, idle bool, failed error) {
 	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Now, opt.Logf)
 	tick := time.NewTicker(opt.Poll)
 	defer tick.Stop()
 	var idleSince time.Time
 	for {
 		pending, stop := in.poll()
+		if err := journalFailed(in, eng, dir); err != nil {
+			return "a journal write failed", false, err
+		}
 		if stop {
 			break
 		}
@@ -176,7 +190,7 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 					if afterIdle != nil {
 						afterIdle()
 					}
-					return fmt.Sprintf("idle for %s", opt.IdleAfter), true
+					return fmt.Sprintf("idle for %s", opt.IdleAfter), true, nil
 				}
 			}
 		} else {
@@ -184,18 +198,34 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 		}
 		select {
 		case <-ctx.Done():
-			return "asked to stop", false
+			return "asked to stop", false, nil
 		case <-eng.Stopping():
-			return engine.CmdDaemonStop, false
+			return engine.CmdDaemonStop, false, nil
 		case <-tick.C:
 		}
 	}
 	select {
 	case <-eng.Stopping():
-		return engine.CmdDaemonStop, false
+		return engine.CmdDaemonStop, false, nil
 	default:
-		return "asked to stop", false
+		return "asked to stop", false, nil
 	}
+}
+
+// journalFailed returns the error of a journal write that failed (design:
+// a write error fails closed): one met while handling a command, or the
+// one that poisoned an open run. A run poisoned for another reason (a
+// record its state cannot fold) is left alone, as before.
+func journalFailed(in *inbox, eng *engine.Engine, dir *journal.Dir) error {
+	if in.failed != nil {
+		return in.failed
+	}
+	for _, run := range dir.Runs() {
+		if err := eng.Poisoned(run); errors.Is(err, journal.ErrFailed) {
+			return err
+		}
+	}
+	return nil
 }
 
 // beforeFinalLook, if set, runs just before the last look at the inbox

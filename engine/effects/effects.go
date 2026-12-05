@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackstay-run/jackstay/engine"
 	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/failpoint"
 	"github.com/jackstay-run/jackstay/internal/gitws"
 	"github.com/jackstay-run/jackstay/internal/journal"
 )
@@ -25,6 +26,17 @@ type Options struct {
 	// log.Printf.
 	Logf func(string, ...any)
 }
+
+// Failpoints around every effect's git work (design appendix L). gitws
+// reconciles and acts in one call, so before_do is hit before that call: a
+// crash there leaves the effect undone, and the next try's reconcile says so.
+// after_do is hit once the call succeeded, before the outcome is returned:
+// a crash there leaves the work done with no outcome journaled, and the next
+// try reconciles it.
+var (
+	fpBeforeDo = failpoint.Declare("effect.before_do")
+	fpAfterDo  = failpoint.Declare("effect.after_do")
+)
 
 // errUnknownKind is the error of an effect whose kind is not one of the
 // engine.Effect* constants.
@@ -69,6 +81,7 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 	var reconciled bool
 	err := gitws.CheckVersion(ctx)
 	if err == nil {
+		fpBeforeDo.Hit()
 		switch spec.Kind {
 		case engine.EffectWorktree:
 			res, reconciled, err = worktree(ctx, repo, spec)
@@ -76,6 +89,9 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 			res, reconciled, err = commit(ctx, repo, run, s, id, spec)
 		case engine.EffectGateMaterial:
 			res, err = x.material(ctx, repo, spec)
+		}
+		if err == nil {
+			fpAfterDo.Hit()
 		}
 	}
 	if err != nil {

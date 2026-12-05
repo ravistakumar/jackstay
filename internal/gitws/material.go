@@ -40,12 +40,17 @@ type Material struct {
 	Conflicts bool
 }
 
-// diffFlags pin everything about diff output that user config could otherwise
-// change: colour, external drivers, prefixes and algorithm. They do not ask for
-// a patch, so they can be combined with --numstat alone.
+// diffFlags pin everything about diff output that user config or the
+// repository could otherwise change: colour, external drivers, textconv,
+// prefixes, algorithm, the quoting of unusual paths, blank context lines, file
+// order and how submodules are shown. They do not ask for a patch, so they can
+// be combined with --numstat alone. (Attributes are pinned separately, with
+// GIT_ATTR_SOURCE.)
 var diffFlags = []string{
+	"-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false",
 	"diff", "--no-color", "--no-ext-diff", "--no-textconv",
 	"--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "-M",
+	"-O/dev/null", "--ignore-submodules=none", "--submodule=short",
 }
 
 // patchFlags are the extra flags for the patch: fixed context, and binary
@@ -70,17 +75,28 @@ func resolveCommit(ctx context.Context, repo, rev string) (string, error) {
 	return oneLine(out), nil
 }
 
-// GateMaterial computes what a gate shows for the change base..head in repo
-// (the user's repository or any of its worktrees): the per-file numstat with
-// renames detected, and the patch. Base and head are resolved to full SHAs.
+// GateMaterial computes what a gate shows for the change base..head in repo:
+// the per-file numstat with renames detected, and the patch. Base and head are
+// resolved to full SHAs.
+//
+// repo must be the user's repository, not the run's worktree. Git reads
+// attributes (-diff, binary, merge=union) from the checkout it runs in, and
+// the run's worktree is the agent's to write. GateMaterial also reads
+// attributes from an empty tree (GIT_ATTR_SOURCE), so a .gitattributes the run
+// committed cannot hide a change from the approver even when repo is a
+// worktree; that is a second line of defence, not a licence to pass one. It
+// needs git 2.40 or later and returns an error on an older one (CheckVersion).
 //
 // When baseRef (the branch the run will be merged into, such as "main") is
 // non-empty it also reports how far that branch has moved since base: Behind
 // is `git rev-list --count base..baseRef`, and Conflicts is the result of
 // `git merge-tree --write-tree` for head against the tip of baseRef, which
-// needs git 2.38. The probe writes objects but changes no ref, index or
+// needs git 2.38 (2.40 is required anyway). The probe writes objects but changes no ref, index or
 // working tree.
 func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Material, error) {
+	if err := CheckVersion(ctx); err != nil {
+		return Material{}, err
+	}
 	var m Material
 	var err error
 	if m.Base, err = resolveCommit(ctx, repo, base); err != nil {
@@ -89,7 +105,13 @@ func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Materi
 	if m.Head, err = resolveCommit(ctx, repo, head); err != nil {
 		return Material{}, err
 	}
-	g := call{dir: repo}
+	// The empty tree, spelled for this repository's hash algorithm, as the only
+	// source of attributes.
+	emptyTree, err := call{dir: repo}.run(ctx, "hash-object", "-t", "tree", "/dev/null")
+	if err != nil {
+		return Material{}, err
+	}
+	g := call{dir: repo, env: []string{"GIT_ATTR_SOURCE=" + oneLine(emptyTree)}}
 
 	stat, err := g.run(ctx, append(append([]string{}, diffFlags...), "--numstat", "-z", m.Base, m.Head, "--")...)
 	if err != nil {
@@ -116,18 +138,18 @@ func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Materi
 	if m.Behind, err = strconv.Atoi(oneLine(out)); err != nil {
 		return Material{}, fmt.Errorf("gitws: cannot read commit count %q: %w", out, err)
 	}
-	if m.Conflicts, err = mergeConflicts(ctx, repo, tip, m.Head); err != nil {
+	if m.Conflicts, err = mergeConflicts(ctx, g, tip, m.Head); err != nil {
 		return Material{}, err
 	}
 	return m, nil
 }
 
 // mergeConflicts asks `git merge-tree --write-tree` whether merging b into a
-// would conflict. It exits 0 for a clean merge and 1 for conflicts, and prints
+// would conflict, running as g (which carries the attribute pinning). It exits 0 for a clean merge and 1 for conflicts, and prints
 // the resulting tree's ID first in both cases; exit 1 without that line is an
 // error (an unknown revision also exits 1).
-func mergeConflicts(ctx context.Context, repo, a, b string) (bool, error) {
-	out, err := call{dir: repo}.run(ctx, "merge-tree", "--write-tree", a, b)
+func mergeConflicts(ctx context.Context, g call, a, b string) (bool, error) {
+	out, err := g.run(ctx, "merge-tree", "--write-tree", a, b)
 	if err == nil {
 		return false, nil
 	}
@@ -135,7 +157,7 @@ func mergeConflicts(ctx context.Context, repo, a, b string) (bool, error) {
 	if exitCode(err) == 1 && oidRE.MatchString(first) {
 		return true, nil
 	}
-	return false, fmt.Errorf("%w (merge-tree --write-tree needs git 2.38 or later)", err)
+	return false, fmt.Errorf("%w (merge-tree --write-tree needs git 2.38 or later; this package needs 2.40)", err)
 }
 
 // parseNumstat reads `git diff --numstat -z`. A plain entry is

@@ -84,8 +84,15 @@ func isolatedEnv(t *testing.T) string {
 // stdout; tests use it to build fixtures and to inspect results independently.
 func gitT(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	return gitEnvT(t, dir, nil, args...)
+}
+
+// gitEnvT is gitT with extra KEY=VALUE environment for this one command.
+func gitEnvT(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -147,7 +154,7 @@ func (r run) spec(effect string) CommitSpec {
 		EffectID:    effect,
 		Run:         "run_01",
 		Stage:       "implement",
-		Journal:     "ab12cd34",
+		Journals:    []string{"ab12cd34"},
 		Branch:      r.wt.Branch,
 	}
 }
@@ -159,6 +166,7 @@ func TestRunPrependsHarnessOverrides(t *testing.T) {
 		"core.hookspath": "/dev/null",
 		"commit.gpgsign": "false",
 		"gc.auto":        "0",
+		"core.fsmonitor": "false",
 	} {
 		out, err := call{dir: repo}.run(t.Context(), "config", "--get", key)
 		if err != nil {
@@ -167,6 +175,39 @@ func TestRunPrependsHarnessOverrides(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestRunDoesNotRunFsmonitor(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// core.fsmonitor can name a program that git runs on status and add. It is
+	// repository config, and the agent's sandbox may be able to write it.
+	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+	script := filepath.Join(t.TempDir(), "fsmonitor.sh")
+	body := "#!/bin/sh\necho ran >> '" + marker + "'\nprintf '\\0'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, r.repo, "config", "core.fsmonitor", script)
+
+	gitT(t, r.wt.Path, "status", "--porcelain")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("fixture: plain git did not run the fsmonitor program: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
+	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dirty(r.repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("harness git ran the repository's core.fsmonitor program")
 	}
 }
 
@@ -261,6 +302,23 @@ func TestRunStopsGitWhenContextEnds(t *testing.T) {
 	}
 	if took := time.Since(start); took > 4*time.Second {
 		t.Errorf("run returned after %v: git was not stopped when the context ended", took)
+	}
+}
+
+func TestIsIndexLockBusy(t *testing.T) {
+	for in, want := range map[string]bool{
+		"fatal: Unable to create '/r/.git/index.lock': File exists.\n\nAnother git process seems to be running": true,
+		"fatal: Unable to create '/r/.git/worktrees/run_01/index.lock': File exists.":                           true,
+		"error: pathspec 'index.lock' did not match any file(s) known to git":                                   false,
+		"fatal: unable to read index.lock":                                                                      false,
+		"error: open(\"index.lock\"): Permission denied":                                                        false,
+		"fatal: Unable to create '/r/index.lock': Permission denied":                                            false,
+		"fatal: Unable to create '/r/.git/refs/heads/x.lock': File exists.":                                     false,
+		"": false,
+	} {
+		if got := isIndexLockBusy(in); got != want {
+			t.Errorf("isIndexLockBusy(%q) = %v, want %v", in, got, want)
+		}
 	}
 }
 

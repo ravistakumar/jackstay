@@ -1,6 +1,7 @@
 package gitws
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -282,18 +283,32 @@ func TestCommitMessageIsNormalised(t *testing.T) {
 func TestCommitDivergedUnrelatedHistory(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	// HEAD jumps to a commit that does not descend from the stage's start.
-	gitT(t, r.wt.Path, "checkout", "-q", "--orphan", "elsewhere")
-	gitT(t, r.wt.Path, "commit", "-q", "--allow-empty", "-m", "unrelated")
+	// The run branch is moved onto a commit that does not descend from the
+	// stage's start: HEAD is still on the right branch, so only the ancestry
+	// check can catch it.
+	root := gitT(t, r.wt.Path, "commit-tree", "-m", "unrelated", gitT(t, r.wt.Path, "hash-object", "-t", "tree", "/dev/null"))
+	gitT(t, r.wt.Path, "reset", "-q", "--hard", root)
 	writeFile(t, r.wt.Path, "f.txt", "x\n")
 
-	spec := r.spec("implement.1.commit")
-	spec.Branch = "" // the ancestry check alone must catch it
-	_, _, _, err := Commit(t.Context(), spec)
+	_, _, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
 	if !errors.Is(err, ErrDiverged) {
 		t.Fatalf("err = %v, want ErrDiverged", err)
 	}
-	if st := gitT(t, r.wt.Path, "status", "--porcelain"); !strings.Contains(st, "f.txt") || strings.Contains(st, "A  f.txt") {
+	if st := gitT(t, r.wt.Path, "status", "--porcelain"); st != "?? f.txt" {
+		t.Errorf("a diverged workspace must be left as found, status:\n%s", st)
+	}
+}
+
+func TestCommitDivergedOrphanBranch(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	gitT(t, r.wt.Path, "checkout", "-q", "--orphan", "elsewhere")
+	gitT(t, r.wt.Path, "commit", "-q", "--allow-empty", "-m", "unrelated")
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
+	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("err = %v, want ErrDiverged", err)
+	}
+	if st := gitT(t, r.wt.Path, "status", "--porcelain"); !strings.Contains(st, "?? f.txt") {
 		t.Errorf("a diverged workspace must be left as found, status:\n%s", st)
 	}
 }
@@ -322,9 +337,7 @@ func TestCommitDivergedDetachedHead(t *testing.T) {
 	r := newRun(t)
 	gitT(t, r.wt.Path, "checkout", "-q", "--detach")
 	writeFile(t, r.wt.Path, "f.txt", "x\n")
-	spec := r.spec("implement.1.commit")
-	spec.Branch = ""
-	if _, _, _, err := Commit(t.Context(), spec); !errors.Is(err, ErrDiverged) {
+	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 		t.Fatalf("err = %v, want ErrDiverged", err)
 	}
 }
@@ -338,11 +351,206 @@ func TestCommitDivergedOtherBranch(t *testing.T) {
 	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 		t.Fatalf("err = %v, want ErrDiverged", err)
 	}
-	// Without naming the run branch the harness cannot tell, and commits.
+	if n := commitCount(t, r.wt.Path, r.base); n != "0" {
+		t.Errorf("%s commits on the side branch, want 0", n)
+	}
+}
+
+func TestCommitDivergenceIsCheckedBeforeReconcile(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
+	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); err != nil {
+		t.Fatal(err)
+	}
+	// The commit exists, but the worktree is no longer on the run branch: the
+	// stage must fail, not report success for a branch the harness has lost.
+	gitT(t, r.wt.Path, "checkout", "-q", "-b", "agent-side-branch")
+	sha, _, reconciled, err := Commit(t.Context(), r.spec("implement.1.commit"))
+	if !errors.Is(err, ErrDiverged) || reconciled {
+		t.Errorf("got %s reconciled=%v err=%v, want ErrDiverged", sha, reconciled, err)
+	}
+}
+
+// forge makes a commit the way an agent (or a finishing git child) could: with
+// the given message and committer name, over whatever is in the worktree.
+func forge(t *testing.T, dir, message, committer string) string {
+	t.Helper()
+	gitT(t, dir, "add", "-A")
+	gitEnvT(t, dir, []string{"GIT_COMMITTER_NAME=" + committer}, "commit", "-q", "-m", message)
+	return gitT(t, dir, "rev-parse", "HEAD")
+}
+
+func TestCommitForgedTrailersAreNotReconciled(t *testing.T) {
+	testEnv(t)
+	const good = "agent work\n\nJackstay-Run: run_01\nJackstay-Stage: implement\nJackstay-Effect: implement.1.commit\nJackstay-Journal: ab12cd34"
+	for _, tc := range []struct {
+		name, message, committer string
+		reconciled               bool
+	}{
+		{"all four trailers and the jackstay committer", good, "jackstay", true},
+		{"wrong journal", strings.Replace(good, "ab12cd34", "00000000", 1), "jackstay", false},
+		{"no journal", strings.Replace(good, "\nJackstay-Journal: ab12cd34", "", 1), "jackstay", false},
+		{"wrong stage", strings.Replace(good, "Stage: implement", "Stage: review", 1), "jackstay", false},
+		{"no stage", strings.Replace(good, "\nJackstay-Stage: implement", "", 1), "jackstay", false},
+		{"wrong run", strings.Replace(good, "run_01", "run_99", 1), "jackstay", false},
+		{"committed by the user, not jackstay", good, "Ada Lovelace", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRun(t)
+			writeFile(t, r.wt.Path, "agent.txt", "agent\n")
+			forged := forge(t, r.wt.Path, tc.message, tc.committer)
+			writeFile(t, r.wt.Path, "rest.txt", "the rest of the work\n")
+
+			sha, empty, reconciled, err := Commit(t.Context(), r.spec("implement.1.commit"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty || reconciled != tc.reconciled {
+				t.Fatalf("empty=%v reconciled=%v, want reconciled=%v", empty, reconciled, tc.reconciled)
+			}
+			if tc.reconciled {
+				if sha != forged {
+					t.Errorf("sha = %s, want the matching commit %s", sha, forged)
+				}
+				return
+			}
+			// The forgery did not stand in for the harness commit: the rest of
+			// the worktree was committed, with the real trailers.
+			if sha == forged || sha != gitT(t, r.wt.Path, "rev-parse", "HEAD") {
+				t.Errorf("sha = %s (forged %s)", sha, forged)
+			}
+			if st := gitT(t, r.wt.Path, "status", "--porcelain"); st != "" {
+				t.Errorf("worktree not committed:\n%s", st)
+			}
+			if n := commitCount(t, r.wt.Path, r.base); n != "2" {
+				t.Errorf("%s commits, want 2", n)
+			}
+			tr, err := Trailers(t.Context(), r.repo, sha)
+			if err != nil || tr[TrailerJournal] != "ab12cd34" || tr[TrailerStage] != "implement" {
+				t.Errorf("trailers of the harness commit = %v, %v", tr, err)
+			}
+		})
+	}
+}
+
+func TestCommitReconcilesUnderAnEarlierRequest(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	first := r.spec("implement.1.commit")
+	first.Journals = []string{"j1"}
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
+	sha, _, _, err := Commit(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr, _ := Trailers(t.Context(), r.repo, sha); tr[TrailerJournal] != "j1" {
+		t.Errorf("Jackstay-Journal = %q, want j1", tr[TrailerJournal])
+	}
+
+	// The effect failed retryably after the commit landed and was requested
+	// again: the request hash changed, the commit it made did not.
+	again := first
+	again.Journals = []string{"j1", "j2"}
+	got, empty, reconciled, err := Commit(t.Context(), again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != sha || empty || !reconciled {
+		t.Errorf("got %s empty=%v reconciled=%v; want %s, false, true", got, empty, reconciled, sha)
+	}
+
+	// A new commit under the second request carries the last hash.
+	writeFile(t, r.wt.Path, "g.txt", "y\n")
+	second := r.spec("implement.2.commit")
+	second.Journals = []string{"j1", "j2"}
+	sha2, _, reconciled, err := Commit(t.Context(), second)
+	if err != nil || reconciled {
+		t.Fatalf("reconciled=%v err=%v", reconciled, err)
+	}
+	if tr, _ := Trailers(t.Context(), r.repo, sha2); tr[TrailerJournal] != "j2" {
+		t.Errorf("Jackstay-Journal = %q, want the last request's j2", tr[TrailerJournal])
+	}
+	// ...and is found again under the same list.
+	if got, _, reconciled, err := Commit(t.Context(), second); err != nil || !reconciled || got != sha2 {
+		t.Errorf("got %s reconciled=%v err=%v; want %s, true", got, reconciled, err, sha2)
+	}
+	// A request list that does not include the commit's hash does not find it.
+	other := second
+	other.Journals = []string{"j9"}
+	writeFile(t, r.wt.Path, "h.txt", "z\n")
+	if got, _, reconciled, err := Commit(t.Context(), other); err != nil || reconciled || got == sha2 {
+		t.Errorf("got %s reconciled=%v err=%v; want a new commit", got, reconciled, err)
+	}
+}
+
+func TestCommitFindsRacingChildCommitBeforeReportingEmpty(t *testing.T) {
+	isolatedEnv(t) // serial: it sets a package-level hook
+	r := newRun(t)
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
 	spec := r.spec("implement.1.commit")
-	spec.Branch = ""
-	if _, _, _, err := Commit(t.Context(), spec); err != nil {
-		t.Errorf("Branch unset: %v", err)
+	var racer string
+	afterReconcile = func() {
+		// A git child of the killed daemon finishes the commit just after
+		// Commit looked for it and before Commit stages anything.
+		racer = forge(t, r.wt.Path, string(spec.message()), committerName)
+	}
+	t.Cleanup(func() { afterReconcile = nil })
+
+	sha, empty, reconciled, err := Commit(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if racer == "" {
+		t.Fatal("fixture: the hook did not run")
+	}
+	if empty || !reconciled || sha != racer {
+		t.Errorf("got %s empty=%v reconciled=%v; want %s, false, true", sha, empty, reconciled, racer)
+	}
+	if n := commitCount(t, r.wt.Path, r.base); n != "1" {
+		t.Errorf("%s commits, want 1", n)
+	}
+}
+
+func TestCommitCountsSubmoduleChangesWhateverTheUserIgnores(t *testing.T) {
+	cfg := isolatedEnv(t)
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("[diff]\n\tignoreSubmodules = all\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	r := newRun(t)
+
+	nested := filepath.Join(r.wt.Path, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, nested, "init", "-q", "-b", "main", "--template=")
+	writeFile(t, nested, "l.txt", "l\n")
+	gitT(t, nested, "add", "-A")
+	gitT(t, nested, "commit", "-q", "-m", "nested 1")
+	first, empty, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
+	if err != nil || empty {
+		t.Fatalf("first commit: empty=%v err=%v", empty, err)
+	}
+
+	// The nested repository moves on; the outer one sees a changed gitlink.
+	writeFile(t, nested, "m.txt", "m\n")
+	gitT(t, nested, "add", "-A")
+	gitT(t, nested, "commit", "-q", "-m", "nested 2")
+	second, empty, _, err := Commit(t.Context(), r.spec("implement.2.commit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty || second == first {
+		t.Fatalf("a changed gitlink was reported as no change: %s empty=%v", second, empty)
+	}
+	if a, b := gitT(t, r.wt.Path, "rev-parse", first+":vendor/lib"), gitT(t, r.wt.Path, "rev-parse", second+":vendor/lib"); a == b {
+		t.Error("the new commit does not record the new gitlink")
 	}
 }
 
@@ -483,7 +691,7 @@ func TestCommitRefusesMainWorkingTree(t *testing.T) {
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	writeFile(t, repo, "mine.txt", "the user's own uncommitted work\n")
 	_, _, _, err := Commit(t.Context(), CommitSpec{
-		Worktree: repo, Message: "m", InputCommit: base, EffectID: "e.1", Run: "r", Stage: "s", Journal: "j",
+		Worktree: repo, Message: "m", InputCommit: base, EffectID: "e.1", Run: "r", Stage: "s", Journals: []string{"j"}, Branch: "main",
 	})
 	if err == nil {
 		t.Fatal("Commit ran in the user's own checkout")
@@ -504,7 +712,10 @@ func TestCommitValidatesSpec(t *testing.T) {
 		"no effect":      func(c *CommitSpec) { c.EffectID = "" },
 		"no run":         func(c *CommitSpec) { c.Run = "" },
 		"no stage":       func(c *CommitSpec) { c.Stage = "" },
-		"no journal":     func(c *CommitSpec) { c.Journal = "" },
+		"no journal":     func(c *CommitSpec) { c.Journals = nil },
+		"empty journal":  func(c *CommitSpec) { c.Journals = []string{"j1", ""} },
+		"no branch":      func(c *CommitSpec) { c.Branch = "" },
+		"option branch":  func(c *CommitSpec) { c.Branch = "--all" },
 		"newline effect": func(c *CommitSpec) { c.EffectID = "a\nJackstay-Run: forged" },
 		"padded stage":   func(c *CommitSpec) { c.Stage = " implement" },
 		"option input":   func(c *CommitSpec) { c.InputCommit = "--all" },
@@ -568,7 +779,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 	writeFile(t, r.wt.Path, "cache/blob", "ignored\n")
 	statusBefore := gitT(t, r.wt.Path, "status", "--porcelain")
 
-	snap, err := SnapshotFailed(t.Context(), r.wt.Path, "run_01", "implement.1.a1")
+	snap, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +817,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 	writeFile(t, r.wt.Path, "later.txt", "a later commit by the agent\n")
 	gitT(t, r.wt.Path, "add", "-A")
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "agent commit")
-	if err := ResetHard(t.Context(), r.wt.Path, start); err != nil {
+	if err := ResetHard(t.Context(), r.wt.Path, r.wt.Branch, start); err != nil {
 		t.Fatal(err)
 	}
 	if got := gitT(t, r.wt.Path, "rev-parse", "HEAD"); got != start {
@@ -635,7 +846,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 
 	// Taking the snapshot again (the daemon died before moving on) returns the
 	// original, not a snapshot of the clean tree that ResetHard left.
-	again, err := SnapshotFailed(t.Context(), r.wt.Path, "run_01", "implement.1.a1")
+	again, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +861,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 func TestSnapshotFailedCleanTree(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	snap, err := SnapshotFailed(t.Context(), r.wt.Path, "run_01", "verify.1.a1")
+	snap, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "verify.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +877,7 @@ func TestSnapshotFailedValidatesNames(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
 	for _, c := range [][2]string{{"", "a"}, {"r", ""}, {"a/b", "x"}, {"r", "../x"}, {"r", "x.lock"}, {"-r", "a"}, {"r", "a b"}} {
-		if _, err := SnapshotFailed(t.Context(), r.wt.Path, c[0], c[1]); err == nil {
+		if _, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, c[0], c[1]); err == nil {
 			t.Errorf("SnapshotFailed(run=%q, attempt=%q): want an error", c[0], c[1])
 		}
 	}
@@ -681,7 +892,7 @@ func TestResetHardRefusesMainWorkingTree(t *testing.T) {
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	writeFile(t, repo, "mine.txt", "the user's own work\n")
 	writeFile(t, repo, "a.txt", "edited by the user\n")
-	if err := ResetHard(t.Context(), repo, base); err == nil {
+	if err := ResetHard(t.Context(), repo, "main", base); err == nil {
 		t.Fatal("ResetHard ran in the user's own checkout")
 	}
 	if b, err := os.ReadFile(filepath.Join(repo, "mine.txt")); err != nil || string(b) != "the user's own work\n" {
@@ -698,12 +909,63 @@ func TestResetHardFromSubdirectory(t *testing.T) {
 	writeFile(t, r.wt.Path, "top.txt", "t\n")
 	writeFile(t, r.wt.Path, "sub/deep.txt", "d\n")
 	// Called with a subdirectory, the whole tree is still reset.
-	if err := ResetHard(t.Context(), filepath.Join(r.wt.Path, "sub"), r.base); err != nil {
+	if err := ResetHard(t.Context(), filepath.Join(r.wt.Path, "sub"), r.wt.Branch, r.base); err != nil {
 		t.Fatal(err)
 	}
 	for _, gone := range []string{"top.txt", "sub/deep.txt"} {
 		if _, err := os.Stat(filepath.Join(r.wt.Path, gone)); err == nil {
 			t.Errorf("%s survived", gone)
 		}
+	}
+}
+
+func TestRewrittenGitFileIsRefused(t *testing.T) {
+	testEnv(t)
+	a := newRun(t)
+	// A sibling run in the same repository, with work in progress.
+	sib := Worktree{Path: filepath.Join(t.TempDir(), "run_02"), Branch: "jackstay/sibling-cd34", Base: a.base}
+	if _, _, err := EnsureWorktree(t.Context(), a.repo, sib); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sib.Path, "sibling-work.txt", "sibling\n")
+	sibAdmin := gitT(t, sib.Path, "rev-parse", "--path-format=absolute", "--git-dir")
+	sibIndex, err := os.ReadFile(filepath.Join(sibAdmin, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibBefore := gitT(t, sib.Path, "rev-parse", "HEAD") + "|" + gitT(t, sib.Path, "status", "--porcelain")
+
+	// The agent rewrites its worktree's .git file to point at the sibling's
+	// administrative directory, so that harness git acts on the sibling.
+	if err := os.WriteFile(filepath.Join(a.wt.Path, ".git"), []byte("gitdir: "+sibAdmin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, a.wt.Path, "agent.txt", "agent\n")
+
+	if _, _, _, err := Commit(t.Context(), a.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
+		t.Errorf("Commit: err = %v, want ErrDiverged", err)
+	}
+	if err := ResetHard(t.Context(), a.wt.Path, a.wt.Branch, a.base); !errors.Is(err, ErrDiverged) {
+		t.Errorf("ResetHard: err = %v, want ErrDiverged", err)
+	}
+	if _, err := SnapshotFailed(t.Context(), a.wt.Path, a.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
+		t.Errorf("SnapshotFailed: err = %v, want ErrDiverged", err)
+	}
+
+	// The sibling is exactly as it was, and nothing was written for the snapshot.
+	if got := gitT(t, sib.Path, "rev-parse", "HEAD") + "|" + gitT(t, sib.Path, "status", "--porcelain"); got != sibBefore {
+		t.Errorf("sibling changed:\n%s\n--\n%s", sibBefore, got)
+	}
+	if got := gitT(t, a.repo, "rev-parse", sib.Branch); got != a.base {
+		t.Errorf("sibling branch moved to %s", got)
+	}
+	if idx, err := os.ReadFile(filepath.Join(sibAdmin, "index")); err != nil || !bytes.Equal(idx, sibIndex) {
+		t.Errorf("sibling's index was rewritten (%v)", err)
+	}
+	if out := gitT(t, a.repo, "for-each-ref", "refs/jackstay/"); out != "" {
+		t.Errorf("refs written:\n%s", out)
+	}
+	if got := mustRead(t, filepath.Join(a.wt.Path, "agent.txt")); got != "agent\n" {
+		t.Errorf("agent's file changed: %q", got)
 	}
 }

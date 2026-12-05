@@ -146,8 +146,24 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if major < 2 || (major == 2 && minor < 38) {
-		t.Errorf("git %d.%d is older than the 2.38 this package supports", major, minor)
+	if !supportedVersion(major, minor) {
+		t.Errorf("git %d.%d is older than the 2.40 this package supports", major, minor)
+	}
+	if err := CheckVersion(t.Context()); err != nil {
+		t.Errorf("CheckVersion: %v", err)
+	}
+}
+
+func TestSupportedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		major, minor int
+		want         bool
+	}{
+		{2, 54, true}, {2, 40, true}, {2, 39, false}, {2, 38, false}, {1, 99, false}, {3, 0, true}, {10, 1, true},
+	} {
+		if got := supportedVersion(tc.major, tc.minor); got != tc.want {
+			t.Errorf("supportedVersion(%d, %d) = %v, want %v", tc.major, tc.minor, got, tc.want)
+		}
 	}
 }
 

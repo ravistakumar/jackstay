@@ -16,6 +16,12 @@ import (
 // the branch is not merged into the repository's HEAD and force was not set.
 var ErrBranchUnmerged = errors.New("gitws: branch kept: it is not merged")
 
+// ErrWorktreeLocked is returned by EnsureWorktree for a registered worktree
+// that is locked. It is deliberately not retryable: git locks a worktree for
+// the length of `worktree add` and a kill leaves the lock behind for good, so
+// someone has to look and run `git worktree unlock`.
+var ErrWorktreeLocked = errors.New("gitws: worktree is locked")
+
 // Worktree names the workspace of one run.
 type Worktree struct {
 	// Path is the absolute path of the worktree directory.
@@ -171,14 +177,18 @@ func isAncestor(ctx context.Context, dir, a, b string) (bool, error) {
 //     The branch must descend from wt.Base, or ErrDiverged is returned.
 //   - Otherwise `git worktree add --no-track -b` creates both from wt.Base.
 //
-// A failed add is retried once after `git worktree prune`, which clears
-// registrations left by an interrupted add or by a worktree directory deleted
-// by hand. A directory at wt.Path that is not a worktree and is not empty is
-// never touched; the add fails and the error says why.
+// A failed add is retried once after `git worktree prune`, but only when git
+// lists a prunable registration for this path or this branch (a worktree
+// directory deleted by hand, or an interrupted add): pruning also drops the
+// registrations of the user's own worktrees whose directories are missing, so
+// it is not done for failures it cannot cure. A directory at wt.Path that is
+// not a worktree and is not empty is never touched; the add fails and the
+// error says why.
 //
-// A registered worktree that is locked is reported as ErrRetryable: git locks
-// a worktree while `worktree add` is still checking it out, and an interrupted
-// add leaves it locked, so it may be half populated and is not handed out.
+// A registered worktree that is locked is reported as ErrWorktreeLocked, with
+// the `git worktree unlock` command in the message: git locks a worktree while
+// `worktree add` is still checking it out, and a killed add leaves it locked
+// and possibly half populated, so it is not handed out.
 func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA string, reconciled bool, err error) {
 	if err := wt.validate(); err != nil {
 		return "", false, err
@@ -195,7 +205,8 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		case e.Branch != "refs/heads/"+wt.Branch:
 			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, e.Branch, wt.Branch)
 		case e.Locked:
-			return "", false, fmt.Errorf("%w: worktree %s is locked: an add is still running or was interrupted", ErrRetryable, wt.Path)
+			return "", false, fmt.Errorf("%w: %s: an add is still running, or was killed and left it half checked out; "+
+				"if no git process is adding it, run `git worktree unlock %s` (or clean the run) and try again", ErrWorktreeLocked, wt.Path, wt.Path)
 		}
 		return e.Head, true, nil
 	}
@@ -224,6 +235,13 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		if attempt > 0 || ctx.Err() != nil || errors.Is(err, ErrRetryable) {
 			return "", false, err
 		}
+		stale, lerr := hasStaleRegistration(ctx, repo, wt)
+		if lerr != nil {
+			return "", false, lerr
+		}
+		if !stale {
+			return "", false, err
+		}
 		if _, perr := g.run(ctx, "worktree", "prune"); perr != nil {
 			return "", false, perr
 		}
@@ -233,6 +251,22 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		return "", false, err
 	}
 	return oneLine(out), false, nil
+}
+
+// hasStaleRegistration reports whether git lists a prunable worktree at wt's
+// path or on wt's branch: the kind of leftover that makes `worktree add` fail
+// and that `worktree prune` clears.
+func hasStaleRegistration(ctx context.Context, repo string, wt Worktree) (bool, error) {
+	list, err := listWorktrees(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range list {
+		if e.Prunable && (samePath(e.Path, wt.Path) || e.Branch == "refs/heads/"+wt.Branch) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var refComponent = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
@@ -273,15 +307,17 @@ func DeleteRunRefs(ctx context.Context, repo, run string) error {
 
 // RemoveWorktree is `jackstay clean` for one run: it removes the worktree
 // (even with uncommitted changes, even if git has it locked), prunes stale
-// registrations, and deletes the run's refs/jackstay/<run>/ refs, where <run>
-// is the last element of path (the layout is <root>/<run>; use DeleteRunRefs
-// directly for any other). It is safe to call again.
+// registrations, and deletes the run's refs under refs/jackstay/<run>/. It is
+// safe to call again. An invalid run is refused before anything is removed.
 //
 // With deleteBranch set it then deletes branch, but only if the branch is
 // merged into the HEAD of repo or force is set. When it keeps an unmerged
 // branch it still does everything above and returns an error wrapping
 // ErrBranchUnmerged. A branch that does not exist is not an error.
-func RemoveWorktree(ctx context.Context, repo, path string, deleteBranch bool, branch string, force bool) error {
+func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bool, branch string, force bool) error {
+	if err := checkRefComponent("run", run); err != nil {
+		return err
+	}
 	list, err := listWorktrees(ctx, repo)
 	if err != nil {
 		return err
@@ -298,10 +334,8 @@ func RemoveWorktree(ctx context.Context, repo, path string, deleteBranch bool, b
 	if _, err := g.run(ctx, "worktree", "prune"); err != nil {
 		return err
 	}
-	if run := filepath.Base(path); checkRefComponent("run", run) == nil {
-		if err := DeleteRunRefs(ctx, repo, run); err != nil {
-			return err
-		}
+	if err := DeleteRunRefs(ctx, repo, run); err != nil {
+		return err
 	}
 	if !deleteBranch || branch == "" {
 		return nil

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 var (
@@ -79,8 +80,40 @@ func parseVersion(s string) (major, minor int, err error) {
 	return major, minor, nil
 }
 
+// minGitMajor and minGitMinor are the oldest git this package supports. 2.40
+// is the first with GIT_ATTR_SOURCE, which GateMaterial relies on; `git
+// merge-tree --write-tree` came in 2.38.
+const minGitMajor, minGitMinor = 2, 40
+
+// supportedVersion reports whether git major.minor is new enough.
+func supportedVersion(major, minor int) bool {
+	return major > minGitMajor || (major == minGitMajor && minor >= minGitMinor)
+}
+
+// versionOK remembers a successful CheckVersion for the life of the process.
+var versionOK atomic.Bool
+
+// CheckVersion returns an error unless the git binary on PATH is 2.40 or
+// later. Older git ignores GIT_ATTR_SOURCE without a word, which would let a
+// run's own .gitattributes change what a gate shows, so GateMaterial calls it
+// and refuses to run on an old git. A success is remembered.
+func CheckVersion(ctx context.Context) error {
+	if versionOK.Load() {
+		return nil
+	}
+	major, minor, err := Version(ctx)
+	if err != nil {
+		return err
+	}
+	if !supportedVersion(major, minor) {
+		return fmt.Errorf("gitws: git %d.%d is too old: %d.%d or later is required", major, minor, minGitMajor, minGitMinor)
+	}
+	versionOK.Store(true)
+	return nil
+}
+
 // Version returns the major and minor version of the git binary on PATH. The
-// package needs 2.38 or later, for `git merge-tree --write-tree`.
+// package needs 2.40 or later; see CheckVersion.
 func Version(ctx context.Context) (major, minor int, err error) {
 	out, err := call{}.run(ctx, "version")
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -19,13 +20,16 @@ import (
 var ErrRetryable = errors.New("gitws: git is busy; retry")
 
 // harnessArgs is put in front of every git command the harness runs. It keeps
-// the user's hooks and signing setup out of harness commits, and stops git
-// from running a garbage collection in the middle of a run. The user's own
-// global config is left alone: it is where the author identity comes from.
+// the user's hooks and signing setup out of harness commits, stops git from
+// running a garbage collection in the middle of a run, and stops it from
+// starting the program a repository's core.fsmonitor names (repository config
+// is something an agent may be able to write). The user's own global config is
+// left alone: it is where the author identity comes from.
 var harnessArgs = []string{
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "commit.gpgsign=false",
 	"-c", "gc.auto=0",
+	"-c", "core.fsmonitor=false",
 }
 
 // inheritedGitVars are variables that would point git at some other
@@ -81,6 +85,14 @@ func (e *Error) Unwrap() []error {
 	return errs
 }
 
+// indexLockBusy matches git's complaint that another process holds an
+// index.lock. Anything that merely mentions a file called index.lock does not
+// match, so it cannot send a caller into a retry loop.
+var indexLockBusy = regexp.MustCompile(`Unable to create '[^']*index\.lock': File exists`)
+
+// isIndexLockBusy reports whether git's stderr is that complaint.
+func isIndexLockBusy(stderr string) bool { return indexLockBusy.MatchString(stderr) }
+
 // exitCode reports git's exit status carried by err, or -1.
 func exitCode(err error) int {
 	var ge *Error
@@ -135,7 +147,7 @@ func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
 		if errors.As(err, &ee) {
 			ge.ExitCode = ee.ExitCode()
 		}
-		ge.retryable = strings.Contains(ge.Stderr, "index.lock")
+		ge.retryable = isIndexLockBusy(ge.Stderr)
 		return stdout.Bytes(), ge
 	}
 	return stdout.Bytes(), nil

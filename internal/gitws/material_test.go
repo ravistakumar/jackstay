@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ func newMaterialFixture(t *testing.T) materialFixture {
 	writeFile(t, repo, "mod.txt", lines(10, "m"))
 	writeFile(t, repo, "del.txt", lines(7, "d"))
 	writeFile(t, repo, "ren_old.txt", lines(20, "r"))
+	writeFile(t, repo, "blank.txt", "a\n\nb\nc\n\nd\n")
 	if err := os.WriteFile(filepath.Join(repo, "bin.dat"), []byte{0, 1, 2, 3, 0, 255, 0, 7}, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +64,9 @@ func newMaterialFixture(t *testing.T) materialFixture {
 	}
 	f.WriteString("appended\n")
 	f.Close()
+	// a change between blank context lines, and a path that is not ASCII
+	writeFile(t, wt.Path, "blank.txt", "a\n\nb\nC\n\nd\n")
+	writeFile(t, wt.Path, "ünï/β.txt", "α\nβ\n")
 	// binary
 	if err := os.WriteFile(filepath.Join(wt.Path, "bin.dat"), []byte{0, 1, 2, 9, 9, 0, 255, 0, 7, 8}, 0o644); err != nil {
 		t.Fatal(err)
@@ -99,6 +104,8 @@ func TestGateMaterialNumstat(t *testing.T) {
 		"del.txt":         {Path: "del.txt", Deleted: 7},
 		"sub/ren_new.txt": {Path: "sub/ren_new.txt", OldPath: "ren_old.txt", Added: 1},
 		"bin.dat":         {Path: "bin.dat", Binary: true},
+		"blank.txt":       {Path: "blank.txt", Added: 1, Deleted: 1},
+		"ünï/β.txt":       {Path: "ünï/β.txt", Added: 2},
 	}
 	if len(got) != len(want) {
 		t.Errorf("numstat has %d entries, want %d: %+v", len(got), len(want), m.Numstat)
@@ -128,6 +135,8 @@ func TestGateMaterialPatch(t *testing.T) {
 		"rename from ren_old.txt\nrename to sub/ren_new.txt\n",
 		"GIT binary patch\n",
 		"+MODIFIED\n",
+		`\303\274n\303\257/\316\262.txt`, // quoted, whatever core.quotePath the user has
+		"\n \n",                          // a blank context line keeps its space
 	} {
 		if !strings.Contains(patch, want) {
 			t.Errorf("patch lacks %q", want)
@@ -150,32 +159,119 @@ func TestGateMaterialPatch(t *testing.T) {
 	}
 }
 
-func TestGateMaterialPatchIgnoresUserDiffConfig(t *testing.T) {
-	cfg := isolatedEnv(t)
-	fx := newMaterialFixture(t)
-	plain, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "")
+// addNestedRepo makes vendor/lib in the run's worktree a nested git repository
+// and commits it (as a gitlink) on top of the fixture's head.
+func addNestedRepo(t *testing.T, fx materialFixture) string {
+	t.Helper()
+	nested := filepath.Join(fx.r.wt.Path, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, nested, "init", "-q", "-b", "main", "--template=")
+	writeFile(t, nested, "l.txt", "l\n")
+	gitT(t, nested, "add", "-A")
+	gitT(t, nested, "commit", "-q", "-m", "nested")
+	head, _, _, err := Commit(t.Context(), fx.r.spec("implement.2.commit"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return head
+}
+
+func TestGateMaterialPatchIgnoresUserDiffConfig(t *testing.T) {
+	cfg := isolatedEnv(t)
+	fx := newMaterialFixture(t)
+	head := addNestedRepo(t, fx)
+	plain, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := string(plain.Patch); !strings.Contains(p, "Subproject commit") || !strings.Contains(p, "\n \n") || !strings.Contains(p, `\303\274`) {
+		t.Fatalf("fixture: the patch lacks a submodule, a blank context line or a quoted path:\n%s", p)
+	}
+
 	// Settings people really have: they must not change the bytes whose digest
 	// an approval is bound to.
+	order := filepath.Join(t.TempDir(), "order")
+	if err := os.WriteFile(order, []byte("vendor/*\nsub/*\nnew.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := f.WriteString("[diff]\n\tnoprefix = true\n\talgorithm = histogram\n\tcontext = 9\n\tmnemonicPrefix = true\n\trenames = false\n\texternal = /bin/false\n[color]\n\tui = always\n\tdiff = always\n[core]\n\tquotepath = false\n"); err != nil {
+	if _, err := f.WriteString("[diff]\n\tnoprefix = true\n\talgorithm = histogram\n\tcontext = 9\n\tmnemonicPrefix = true\n\trenames = false\n\texternal = /bin/false\n" +
+		"\tsuppressBlankEmpty = true\n\tignoreSubmodules = all\n\tsubmodule = log\n\torderFile = " + order + "\n" +
+		"[color]\n\tui = always\n\tdiff = always\n[core]\n\tquotepath = false\n"); err != nil {
 		t.Fatal(err)
 	}
-	withConfig, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "")
+	withConfig, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(plain.Patch, withConfig.Patch) {
 		t.Errorf("user diff config changed the patch:\n%s", withConfig.Patch)
 	}
-	if byPath(withConfig)["sub/ren_new.txt"].OldPath != "ren_old.txt" {
-		t.Error("user diff config disabled rename detection in the numstat")
+	if !reflect.DeepEqual(plain.Numstat, withConfig.Numstat) {
+		t.Errorf("user diff config changed the numstat:\n%+v\n%+v", plain.Numstat, withConfig.Numstat)
+	}
+	if byPath(withConfig)["sub/ren_new.txt"].OldPath != "ren_old.txt" || byPath(withConfig)["vendor/lib"].Added != 1 {
+		t.Errorf("user diff config hid a rename or a submodule change: %+v", withConfig.Numstat)
+	}
+}
+
+func TestGateMaterialIgnoresAttributesCommittedByTheRun(t *testing.T) {
+	testEnv(t)
+	fx := newMaterialFixture(t)
+	// The run commits attributes that would show its text files to the
+	// approver as binary ones, and has them checked out in its worktree.
+	writeFile(t, fx.r.wt.Path, ".gitattributes", "*.txt -diff\nmod.txt binary\n")
+	head, _, _, err := Commit(t.Context(), fx.r.spec("implement.2.commit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fromUser, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromWorktree, err := GateMaterial(t.Context(), fx.r.wt.Path, fx.base, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := byPath(fromWorktree)["mod.txt"]; got.Binary || got.Added != 2 || got.Deleted != 1 {
+		t.Errorf("mod.txt = %+v: the run's attributes changed what the gate shows", got)
+	}
+	if p := string(fromWorktree.Patch); !strings.Contains(p, "+MODIFIED\n") || strings.Count(p, "GIT binary patch") != 1 {
+		t.Errorf("the patch hides text behind the run's attributes:\n%s", p)
+	}
+	if !reflect.DeepEqual(fromUser.Numstat, fromWorktree.Numstat) || !bytes.Equal(fromUser.Patch, fromWorktree.Patch) {
+		t.Error("the same change reads differently from the user's repository and from the run's worktree")
+	}
+}
+
+func TestGateMaterialConflictProbeIgnoresMergeAttributes(t *testing.T) {
+	testEnv(t)
+	fx := newMaterialFixture(t)
+	// main changes the line the run changed...
+	writeFile(t, fx.r.repo, "mod.txt", strings.Replace(mustRead(t, filepath.Join(fx.r.repo, "mod.txt")), "mxxx\n", "CONFLICTING\n", 1))
+	gitT(t, fx.r.repo, "add", "-A")
+	gitT(t, fx.r.repo, "commit", "-q", "-m", "main change")
+	// ...and the run commits a merge driver that would resolve it silently.
+	writeFile(t, fx.r.wt.Path, ".gitattributes", "mod.txt merge=union\n")
+	head, _, _, err := Commit(t.Context(), fx.r.spec("implement.2.commit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, repo := range map[string]string{"user repo": fx.r.repo, "run worktree": fx.r.wt.Path} {
+		m, err := GateMaterial(t.Context(), repo, fx.base, head, "main")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !m.Conflicts {
+			t.Errorf("%s: the conflict was hidden by an attribute the run committed", name)
+		}
 	}
 }
 

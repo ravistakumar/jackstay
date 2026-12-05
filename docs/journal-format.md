@@ -137,14 +137,28 @@ directory and when `verify` runs (check 1); a ledger that breaks one is
 corrupt, and the error names the record's seq. (`status` and the other
 readers take the ledger as it comes and ignore a record they cannot use.)
 
-1. Each record's data decodes into its type's members with the JSON
-   types they have: for `daemon.started`, `epoch` is an unsigned integer;
-   for `run.created`, `run` is a string and `genesis` any JSON value; for
-   `run.anchored`, `seq` is an unsigned integer and `run` and `hash` are
-   strings; for `run.sealed`, `last_seq` is an unsigned integer, `size` an
-   integer, and `run`, `head` and `file_sha256` strings. Other ledger
-   types' data is not decoded on reading.
-2. A `run.created` has a non-empty `run` and a non-empty `genesis`.
+1. The data of the four types below decodes into exactly these JSON types,
+   member by member (`internal/journal/dir.go`, `startedData`,
+   `createdData`, `anchorData`, `sealData`, `repairData`). "Unsigned" is
+   an integer from 0 to 2^64-1, "integer" one from -2^63 to 2^63-1.
+   - `daemon.started`: `epoch` unsigned; `version` string; `prev_clean`
+     boolean; `repaired` null or an object with `run` string, `bytes`
+     integer, `sha256` string and `saved_as` string.
+   - `run.created`: `run` string; `genesis` any JSON value.
+   - `run.anchored`: `run` string; `seq` unsigned; `hash` string.
+   - `run.sealed`: `run` string; `last_seq` unsigned; `head` string;
+     `file_sha256` string; `size` integer.
+
+   A member present with another JSON type (a string for a number, a
+   number for a string, a fraction or a negative number for an unsigned)
+   makes the ledger corrupt. As Go's `encoding/json` decodes, a member
+   that is absent or `null` reads as empty, zero or false and is not an
+   error here (rule 2 still applies), and members not listed are ignored.
+   The data of `daemon.stopping`, `daemon.stopped`, `run.repaired` and
+   `command.rejected` is not decoded when the ledger is read.
+2. A `run.created` has a non-empty `run`, and has a `genesis` member.
+   Any JSON value counts as present, `null` included; only an absent
+   `genesis` breaks this rule.
 3. No two `run.created` records name the same run.
 4. A `run.anchored` or `run.sealed` names a run that an earlier
    `run.created` created. If a run has more than one `run.sealed`, the

@@ -206,7 +206,9 @@ func gateMaterial(home string, s engine.RunState, id string) (effects.Manifest, 
 
 // diffCmd is `jackstay diff`.
 func diffCmd(c *cmd, args []string) int {
-	pos, err := c.parse(c.flags(), args)
+	fs := c.flags()
+	fs.BoolVar(&c.raw, "raw", false, "")
+	pos, err := c.parse(fs, args)
 	if err != nil || len(pos) < 1 || len(pos) > 2 {
 		return c.usage("name a run, and optionally one of its gates")
 	}
@@ -223,7 +225,7 @@ func diffCmd(c *cmd, args []string) int {
 		if patch == nil {
 			return c.fail("gate %s shows no diff", pos[1])
 		}
-		c.env.Stdout.Write(patch)
+		c.write(patch)
 		return ExitOK
 	}
 	if s.Status == engine.StatusNone {
@@ -240,14 +242,14 @@ func diffCmd(c *cmd, args []string) int {
 	if err != nil {
 		return c.fail("%v", err)
 	}
-	c.env.Stdout.Write(mat.Patch)
+	c.write(mat.Patch)
 	return ExitOK
 }
 
 // logCmd is `jackstay log`.
 func logCmd(c *cmd, args []string) int {
 	fs := c.flags()
-	raw := fs.Bool("raw", false, "")
+	fs.BoolVar(&c.raw, "raw", false, "")
 	pos, err := c.parse(fs, args)
 	if err != nil || len(pos) != 1 {
 		return c.usage("name one run")
@@ -257,8 +259,8 @@ func logCmd(c *cmd, args []string) int {
 		return c.fail("%v", err)
 	}
 	for _, r := range v.Records {
-		if *raw {
-			c.env.Stdout.Write(journal.Frame(r))
+		if c.raw {
+			c.write(journal.Frame(r))
 			continue
 		}
 		c.out("%s", logLine(r))

@@ -47,6 +47,11 @@ type Env struct {
 	Dir string
 	// Stdout and Stderr are where output and errors go.
 	Stdout, Stderr io.Writer
+	// TTY says Stdout is a terminal: text from the journal, blobs and the
+	// repository is then written with its control characters made visible
+	// (see visible), unless a command's --raw asks for the bytes. A
+	// non-nil Term implies it.
+	TTY bool
 	// Getenv reads one variable of the caller's environment; Environ lists
 	// them all as KEY=VALUE (what `run` captures from).
 	Getenv  func(string) string
@@ -80,8 +85,11 @@ func FromOS(stdin *os.File, stdout, stderr io.Writer) (Env, error) {
 		return Env{}, fmt.Errorf("cli: %w", err)
 	}
 	env := Env{Home: home, Exe: exe, Dir: dir, Stdout: stdout, Stderr: stderr, Getenv: os.Getenv, Environ: os.Environ}
-	if out, ok := stdout.(*os.File); ok && isTerminal(stdin) && isTerminal(out) {
-		env.Term = &ttyTerm{in: bufio.NewReader(stdin), out: stdout}
+	if out, ok := stdout.(*os.File); ok && isTerminal(out) {
+		env.TTY = true
+		if isTerminal(stdin) {
+			env.Term = &ttyTerm{in: bufio.NewReader(stdin), out: stdout}
+		}
 	}
 	return env, nil
 }
@@ -93,7 +101,7 @@ type ttyTerm struct {
 }
 
 func (t *ttyTerm) ReadLine(prompt string) (string, error) {
-	fmt.Fprint(t.out, prompt)
+	t.out.Write(visible([]byte(prompt)))
 	line, err := t.in.ReadString('\n')
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
 		return "", err
@@ -105,31 +113,50 @@ func (t *ttyTerm) ReadLine(prompt string) (string, error) {
 type cmd struct {
 	name string
 	env  Env
+	// raw is set by a command's --raw: its output is written as it is,
+	// even to a terminal.
+	raw bool
 }
 
-func (c *cmd) out(format string, args ...any) { fmt.Fprintf(c.env.Stdout, format+"\n", args...) }
+// write writes b to stdout: as it is, or through visible when stdout is a
+// terminal and --raw was not given.
+func (c *cmd) write(b []byte) {
+	if (c.env.TTY || c.env.Term != nil) && !c.raw {
+		b = visible(b)
+	}
+	c.env.Stdout.Write(b)
+}
+
+// out writes one line to stdout.
+func (c *cmd) out(format string, args ...any) { c.write(fmt.Appendf(nil, format+"\n", args...)) }
+
+// errLine writes one line to stderr. Its control characters are always
+// made visible: an error message is never data to pass through.
+func (c *cmd) errLine(format string, args ...any) {
+	c.env.Stderr.Write(visible(fmt.Appendf(nil, format, args...)))
+}
 
 // fail reports an error and returns ExitError.
 func (c *cmd) fail(format string, args ...any) int {
-	fmt.Fprintf(c.env.Stderr, "jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
+	c.errLine("jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
 	return ExitError
 }
 
 // usage reports a usage error and returns ExitUsage.
 func (c *cmd) usage(format string, args ...any) int {
-	fmt.Fprintf(c.env.Stderr, "jackstay %s: %s\nusage: %s\n", c.name, fmt.Sprintf(format, args...), commands[c.name].usage)
+	c.errLine("jackstay %s: %s\nusage: %s\n", c.name, fmt.Sprintf(format, args...), commands[c.name].usage)
 	return ExitUsage
 }
 
 // refuse reports a refusal and returns ExitRefused.
 func (c *cmd) refuse(format string, args ...any) int {
-	fmt.Fprintf(c.env.Stderr, "jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
+	c.errLine("jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
 	return ExitRefused
 }
 
 // note writes a remark that is not an error to stderr.
 func (c *cmd) note(format string, args ...any) {
-	fmt.Fprintf(c.env.Stderr, "jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
+	c.errLine("jackstay %s: %s\n", c.name, fmt.Sprintf(format, args...))
 }
 
 // flags returns an empty flag set for the command; errors are reported by
@@ -181,7 +208,7 @@ func init() {
 		"approve": {approveCmd, "jackstay approve <gate> [--run RUN] [--comment TEXT]", "approve a gate"},
 		"reject":  {rejectCmd, `jackstay reject <gate> [--run RUN] --comment "<why>"`, "reject a gate"},
 		"show":    {showCmd, "jackstay show [--json] <run>", "show a run and its attempts"},
-		"diff":    {diffCmd, "jackstay diff <run> [gate]", "print a gate's patch, or the run's change so far"},
+		"diff":    {diffCmd, "jackstay diff [--raw] <run> [gate]", "print a gate's patch, or the run's change so far"},
 		"log":     {logCmd, "jackstay log [--raw] <run>", "print a run's journal"},
 		"verify":  {verifyCmd, "jackstay verify [run]", "check the journals, blobs and commits"},
 		"cancel":  {cancelCmd, "jackstay cancel <run> [--reason TEXT]", "cancel a run"},

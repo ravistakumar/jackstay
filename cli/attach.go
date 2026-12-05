@@ -142,7 +142,7 @@ func (c *cmd) view(v *runView, id string) error {
 		c.out("  result %s: %s exited %d", name, r.Attempt, r.Code)
 	}
 	if patch != nil {
-		c.env.Stdout.Write(patch)
+		c.write(patch)
 	}
 	return nil
 }

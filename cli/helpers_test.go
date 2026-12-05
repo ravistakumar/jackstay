@@ -352,10 +352,16 @@ type fixture struct {
 // returns, so the journals are read with no daemon.
 func newFixture(t *testing.T, approve bool) *fixture {
 	t.Helper()
-	f := &fixture{home: newHome(t), repo: initRepo(t, wfBuildGate)}
+	return newFixtureWith(t, wfBuildGate, "Add the f file", approve)
+}
+
+// newFixtureWith is newFixture with workflow wf and the run's intent.
+func newFixtureWith(t *testing.T, wf, intent string, approve bool) *fixture {
+	t.Helper()
+	f := &fixture{home: newHome(t), repo: initRepo(t, wf)}
 	f.env, _, _ = testEnv(t, f.home, f.repo)
 	f.d = startDaemon(t, f.home)
-	r := cliRun(t, f.env, "run", "--detach", "Add the f file")
+	r := cliRun(t, f.env, "run", "--detach", intent)
 	if r.code != 0 {
 		t.Fatalf("run: %+v", r)
 	}

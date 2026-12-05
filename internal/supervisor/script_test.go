@@ -71,6 +71,13 @@ func TestScriptQuoting(t *testing.T) {
 	if out != want || code != 0 {
 		t.Fatalf("out =\n%s\ncode %d; want\n%s", out, code, want)
 	}
+	// A command that starts with a dash is a command, not options of sh:
+	// "-n" is looked up (and not found, 127), rather than rejected as an
+	// invalid option (2).
+	out, code = runScript(t, []string{"-n echo hi"})
+	if out != "### jackstay: [1/1] -n echo hi\n" || code != 127 {
+		t.Fatalf("leading dash: out %q, code %d; want the marker and 127", out, code)
+	}
 }
 
 // An interrupt to the script's shell stops it after the running command:

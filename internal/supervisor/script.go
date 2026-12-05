@@ -6,7 +6,7 @@ import (
 )
 
 // Script returns a POSIX sh script that runs cmds in order, each with
-// `sh -c`, and stops at the first that fails, exiting with its code. Before
+// `sh -c --`, and stops at the first that fails, exiting with its code. Before
 // each command it prints a marker line on stdout:
 //
 //	### jackstay: [i/n] <command>
@@ -27,7 +27,9 @@ func Script(cmds []string) string {
 	for i, c := range cmds {
 		marker := fmt.Sprintf("### jackstay: [%d/%d] %s", i+1, len(cmds), strings.ReplaceAll(c, "\n", " "))
 		fmt.Fprintf(&b, "printf '%%s\\n' %s\n", quote(marker))
-		fmt.Fprintf(&b, "sh -c %s || exit $?\n", quote(c))
+		// "--" keeps a command that starts with "-" from being taken
+		// for options of sh.
+		fmt.Fprintf(&b, "sh -c -- %s || exit $?\n", quote(c))
 	}
 	b.WriteString("exit 0\n")
 	return b.String()

@@ -41,9 +41,15 @@ func TestStartHappyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k sink
-	err := s.StartAttempt(context.Background(), ref, cmdSpec(work,
-		"echo one", "sleep 0.3", `echo "$FROM_ENV_FILE $JACKSTAY_RUN $JACKSTAY_IDEMPOTENCY_KEY $(pwd)"`), &k)
-	if err != nil {
+	gate := filepath.Join(t.TempDir(), "go")
+	done := result(func() error {
+		return s.StartAttempt(context.Background(), ref, cmdSpec(work,
+			"echo one", waitFile(gate), `echo "$FROM_ENV_FILE $JACKSTAY_RUN $JACKSTAY_IDEMPOTENCY_KEY $(pwd)"`), &k)
+	})
+	// The child waits for the gate, so progress must come while it runs.
+	k.wait(t, engine.ObsProgress, 10*time.Second)
+	open(t, gate)
+	if err := await(t, done, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	obs := k.all()
@@ -195,7 +201,8 @@ func TestStartTwiceConcurrently(t *testing.T) {
 func TestDaemonCrashAndReattach(t *testing.T) {
 	s, home := newSupervisor(t)
 	count := filepath.Join(t.TempDir(), "count")
-	spec := cmdSpec(t.TempDir(), "echo run >> "+count+"; echo first", "sleep 0.6", "echo second", "sleep 0.3", "echo third")
+	gate := filepath.Join(t.TempDir(), "go")
+	spec := cmdSpec(t.TempDir(), "echo run >> "+count+"; echo first", waitFile(gate), "echo second", "echo third")
 	ctx, cancel := context.WithCancel(context.Background())
 	var k1 sink
 	done := result(func() error { return s.StartAttempt(ctx, ref, spec, &k1) })
@@ -209,11 +216,17 @@ func TestDaemonCrashAndReattach(t *testing.T) {
 		t.Fatalf("verdict after the daemon died = %+v, %v", v, err)
 	}
 	var k2 sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{Offset: p.Offset}, &k2); err != nil {
+	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{Offset: p.Offset}, &k2) })
+	k2.wait(t, engine.ObsStarted, 5*time.Second)
+	open(t, gate)
+	if err := await(t, re, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	obs := k2.all()
-	for _, o := range obs {
+	if obs[0].Kind != engine.ObsStarted {
+		t.Fatalf("first observation after reattach = %+v", obs[0])
+	}
+	for _, o := range obs[1:] {
 		if o.Kind == engine.ObsStarted || (o.Kind == engine.ObsProgress && o.Offset <= p.Offset) {
 			t.Fatalf("reattach repeated %+v (from %d)", o, p.Offset)
 		}
@@ -234,7 +247,8 @@ func TestShimKilledReattachWaitsForChild(t *testing.T) {
 	s, home := newSupervisor(t)
 	count := filepath.Join(t.TempDir(), "count")
 	finished := filepath.Join(t.TempDir(), "finished")
-	spec := cmdSpec(t.TempDir(), "echo run >> "+count, "sleep 1", "echo done > "+finished)
+	gate := filepath.Join(t.TempDir(), "go")
+	spec := cmdSpec(t.TempDir(), "echo run >> "+count, waitFile(gate), "echo done > "+finished)
 	ctx, cancel := context.WithCancel(context.Background())
 	var k1 sink
 	done := result(func() error { return s.StartAttempt(ctx, ref, spec, &k1) })
@@ -252,7 +266,17 @@ func TestShimKilledReattachWaitsForChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k2 sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k2); err != nil {
+	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{}, &k2) })
+	// While the orphaned child waits for the gate, Reattach must wait too.
+	k2.wait(t, engine.ObsStarted, 5*time.Second)
+	time.Sleep(200 * time.Millisecond) // ten polls
+	for _, o := range k2.all() {
+		if o.Kind == engine.ObsLost || o.Kind == engine.ObsExited {
+			t.Fatalf("end reported while the child still runs: %+v", o)
+		}
+	}
+	open(t, gate)
+	if err := await(t, re, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	end := k2.last(t)
@@ -437,5 +461,140 @@ func TestBlobsDefaultToHome(t *testing.T) {
 	}
 	if err := blob.New(home).Check(r); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// waitFile is a command that waits until the file gate exists.
+func waitFile(gate string) string {
+	return "while [ ! -e " + gate + " ]; do sleep 0.02; done"
+}
+
+// open creates the file gate, letting a waitFile command go on.
+func open(t *testing.T, gate string) {
+	t.Helper()
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reattach reports started first when the attempt has a claim, so that an
+// engine that never journaled the start accepts what follows.
+func TestReattachReportsStarted(t *testing.T) {
+	s, _ := newSupervisor(t)
+	var k1 sink
+	if err := s.StartAttempt(context.Background(), ref, cmdSpec(t.TempDir(), "echo hi"), &k1); err != nil {
+		t.Fatal(err)
+	}
+	var k2 sink
+	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k2); err != nil {
+		t.Fatal(err)
+	}
+	got := k2.all()
+	if len(got) != 2 || got[0].Kind != engine.ObsStarted || got[0].ShimPID != k1.all()[0].ShimPID || got[1].Kind != engine.ObsExited {
+		t.Fatalf("observations = %+v", got)
+	}
+}
+
+// Reattach on a directory with no claim fences off any shim still on its
+// way: it requests cancel before it reports never started, so a shim that
+// arrives afterwards never runs the child.
+func TestReattachNeverStartedFencesLateShim(t *testing.T) {
+	s, home := newSupervisor(t)
+	count := filepath.Join(t.TempDir(), "count")
+	dir := AttemptDir(home, ref)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := shim.WriteJSONAtomic(dir, shim.LaunchFile, s.launchFor(ref, cmdSpec(t.TempDir(), "echo run >> "+count))); err != nil {
+		t.Fatal(err)
+	}
+	var k sink
+	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k); err != nil {
+		t.Fatal(err)
+	}
+	if got := k.all(); len(got) != 1 || got[0].Kind != engine.ObsLost || got[0].Reason != "never started" {
+		t.Fatalf("observations = %+v", got)
+	}
+	// The late shim.
+	if _, err := shim.Start(os.Args[0], dir); err != nil {
+		t.Fatal(err)
+	}
+	var e shim.Exit
+	waitFor(t, 10*time.Second, "exit.json", func() bool {
+		return shim.ReadJSON(filepath.Join(dir, shim.ExitFile), &e) == nil
+	})
+	if e.ExitCode != -1 || e.Error != "cancelled before start" {
+		t.Fatalf("exit = %+v", e)
+	}
+	if _, err := os.Stat(count); err == nil {
+		t.Fatal("the late shim ran the child")
+	}
+}
+
+// An exit code -1 from a child that did run (its Wait failed) is reported
+// lost only once child.lock is free.
+func TestFailedWaitLostWaitsForChildLock(t *testing.T) {
+	s, home := newSupervisor(t)
+	dir := AttemptDir(home, ref)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{
+		shim.StartedFile: shim.Started{V: shim.Version, ShimPID: 1},
+		shim.ChildFile:   shim.Child{ChildPID: 1, PGID: 1},
+		shim.ExitFile:    shim.Exit{V: shim.Version, ExitCode: -1, Error: "shim: waiting for the child: boom"},
+	} {
+		if err := shim.WriteJSONAtomic(dir, name, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, shim.ChildLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	var k sink
+	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{}, &k) })
+	k.wait(t, engine.ObsStarted, 5*time.Second)
+	time.Sleep(200 * time.Millisecond) // ten polls
+	if got := k.kinds(); len(got) != 1 {
+		t.Fatalf("observed %v while child.lock is held", got)
+	}
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if err := await(t, re, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if end := k.last(t); end.Kind != engine.ObsLost || end.Reason != "shim: waiting for the child: boom" {
+		t.Fatalf("end = %+v", end)
+	}
+}
+
+// An attempt directory that disappears while it is followed is reported
+// lost with a reason of its own: the attempt did start.
+func TestDirectoryRemovedMidFollow(t *testing.T) {
+	s, home := newSupervisor(t)
+	gate := filepath.Join(t.TempDir(), "go")
+	t.Cleanup(func() { os.WriteFile(gate, nil, 0o600) }) // lets the child end
+	var k sink
+	done := result(func() error {
+		return s.StartAttempt(context.Background(), ref, cmdSpec(t.TempDir(), waitFile(gate)), &k)
+	})
+	k.wait(t, engine.ObsStarted, 5*time.Second)
+	dir := AttemptDir(home, ref)
+	waitFor(t, 5*time.Second, "child.json", func() bool {
+		_, err := os.Stat(filepath.Join(dir, shim.ChildFile))
+		return err == nil
+	})
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := await(t, done, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if end := k.last(t); end.Kind != engine.ObsLost || end.Reason != "attempt directory removed" {
+		t.Fatalf("end = %+v", end)
 	}
 }

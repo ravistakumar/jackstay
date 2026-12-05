@@ -44,6 +44,9 @@ const (
 const (
 	ReasonNeverStarted = "never started"
 	ReasonShimDied     = "shim died"
+	// ReasonDirRemoved: the attempt directory disappeared while the
+	// attempt was followed.
+	ReasonDirRemoved = "attempt directory removed"
 )
 
 // Supervisor runs command attempts in detached shims and follows them. It
@@ -179,20 +182,39 @@ func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, 
 	}
 }
 
-// Reattach follows the attempt ref from the cursor from, reporting progress
-// past from.Offset and then the end. An attempt that was never started is
-// reported lost. Like StartAttempt it blocks until the end was reported or
-// ctx is done.
+// Reattach follows the attempt ref from the cursor from: it reports
+// started (the engine may never have journaled it; a repeat is dropped),
+// then progress past from.Offset, then the end. An attempt that was never
+// started is reported lost, after a cancel request has made sure that no
+// shim still on its way can start it. Like StartAttempt it blocks until the
+// end was reported or ctx is done.
 func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
 	dir := AttemptDir(s.opt.Home, ref)
 	v, err := shim.Probe(dir)
 	if err != nil {
 		return fmt.Errorf("supervisor: %w", err)
 	}
+	if v.State == shim.NotStarted && exists(dir) {
+		// A shim may have been started and not have claimed the attempt
+		// yet. With the cancel file in place it can no longer start the
+		// child (it checks after claiming), so a second NotStarted is
+		// final; anything else is followed.
+		if err := shim.RequestCancel(dir); err != nil {
+			return fmt.Errorf("supervisor: %w", err)
+		}
+		if v, err = shim.Probe(dir); err != nil {
+			return fmt.Errorf("supervisor: %w", err)
+		}
+	}
 	if v.State == shim.NotStarted {
 		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonNeverStarted}))
 		return nil
 	}
+	st, err := s.awaitClaim(ctx, dir)
+	if err != nil {
+		return err
+	}
+	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
 	return s.follow(ctx, ref, dir, from.Offset, sink)
 }
 

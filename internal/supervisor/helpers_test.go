@@ -119,8 +119,11 @@ func reapAll(t *testing.T, home string) {
 					syscall.Kill(s.ShimPID, syscall.SIGKILL)
 				}
 			}
+			// A free child.lock means the group may be gone and its id
+			// reused: never signal it then.
 			var c shim.Child
-			if shim.ReadJSON(filepath.Join(dir, shim.ChildFile), &c) == nil && c.PGID > 0 {
+			if held(filepath.Join(dir, shim.ChildLockFile)) &&
+				shim.ReadJSON(filepath.Join(dir, shim.ChildFile), &c) == nil && c.PGID > 0 {
 				syscall.Kill(-c.PGID, syscall.SIGKILL)
 			}
 		}

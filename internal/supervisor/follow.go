@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackstay-run/jackstay/engine"
@@ -31,10 +32,15 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 		}
 		switch v.State {
 		case shim.Exited:
+			if lostChildRunning(dir, v.Exit) {
+				// The child ran but its status is unknown: report it lost
+				// only once nothing it started is still running.
+				break
+			}
 			return s.reportExit(ref, dir, v.Exit, sink)
 		case shim.NotStarted:
 			// The claim is gone: the directory was removed under us.
-			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonNeverStarted}))
+			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonDirRemoved}))
 			return nil
 		case shim.Lost:
 			if !v.ChildLockHeld {
@@ -90,6 +96,38 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 		Stdout: &out,
 	}))
 	return nil
+}
+
+// lostChildRunning reports whether e is an exit with no status (code -1)
+// for a child that did start (child.json exists: a Wait that failed, not a
+// spawn failure or a cancel before start) while child.lock is still held.
+func lostChildRunning(dir string, e *shim.Exit) bool {
+	if e.ExitCode != -1 || !exists(filepath.Join(dir, shim.ChildFile)) {
+		return false
+	}
+	return lockHeld(filepath.Join(dir, shim.ChildLockFile))
+}
+
+// lockHeld reports whether someone holds a lock on the file at path. It
+// takes a shared lock without blocking for an instant, as shim.Probe does;
+// a file it cannot open counts as not held.
+func lockHeld(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			return false
+		case errors.Is(err, syscall.EINTR):
+			continue
+		}
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
 }
 
 // tail finds the end of the last whole line of a growing file.

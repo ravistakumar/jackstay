@@ -46,7 +46,9 @@ func nextBackoff(d time.Duration) time.Duration {
 // for the cancel file and the wall-clock limit and keeps the daemon alive.
 // When the child exits it kills what is left of the child's process group
 // and writes exit.json. A child that cannot be started gets an exit.json
-// with exit code -1 and the error.
+// with exit code -1 and the error. So does a child whose attempt was
+// cancelled before it started: the shim then never starts it, and exit.json
+// has the error "cancelled before start" and cancel.requested set.
 //
 // Run returns 0 once exit.json is written or the attempt turns out to be
 // someone else's, and 1 if it could not do its job; its own errors go to
@@ -184,6 +186,12 @@ func (s *shim) supervise() int {
 	if cmd.Path, err = lookPath(l.Argv[0], cmd.Env, cmd.Dir); err != nil {
 		return s.finish(s.spawnFailure(err))
 	}
+	// A cancel that came before the child started means it never starts.
+	// Checked as late as possible; a cancel after this point stops the
+	// running child through the ladder instead.
+	if s.cancelRequested() {
+		return s.finish(s.spawnFailure(errCancelledBeforeStart))
+	}
 	if err := cmd.Start(); err != nil {
 		return s.finish(s.spawnFailure(fmt.Errorf("shim: starting %s: %w", l.Argv[0], err)))
 	}
@@ -201,8 +209,11 @@ func (s *shim) supervise() int {
 	fpAfterFork.Hit()
 
 	done := make(chan struct{})
+	var waitErr error
 	go func() {
-		cmd.Wait() // the exit status is read from cmd.ProcessState
+		// The exit status is read from cmd.ProcessState; waitErr matters
+		// only when Wait failed and left that nil.
+		waitErr = cmd.Wait()
 		close(done)
 	}()
 	if err := WriteJSONAtomic(s.dir, ChildFile, Child{ChildPID: cmd.Process.Pid, PGID: pgid}); err != nil {
@@ -213,16 +224,16 @@ func (s *shim) supervise() int {
 
 	// Sweep what is left of the child's process group. ESRCH (nothing
 	// left) and EPERM (macOS, when only zombies are left) are expected.
+	//
+	// The leader has been reaped, so pgid could in principle name a new
+	// group by now. That race is harmless: a process group id cannot be
+	// reused while any member of the group is alive, so if the sweep has
+	// something to kill, pgid still names the child's group; pgid can only
+	// have been recycled when the group is empty and the sweep has nothing
+	// to do.
 	syscall.Kill(-pgid, syscall.SIGKILL)
 
-	e := Exit{V: Version, EndedAt: time.Now().UTC()}
-	ps := cmd.ProcessState
-	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		e.Signal = signalName(ws.Signal())
-		e.ExitCode = 128 + int(ws.Signal())
-	} else {
-		e.ExitCode = ps.ExitCode()
-	}
+	e := exitRecord(cmd.ProcessState, waitErr)
 	if fi, err := stdout.Stat(); err == nil {
 		e.StdoutBytes = fi.Size()
 	} else {
@@ -279,6 +290,33 @@ func (s *shim) watch(child *os.Process, pgid int, startedAt time.Time, done <-ch
 		}
 		daemon.check(now)
 	}
+}
+
+// errCancelledBeforeStart is the exit.json error of an attempt cancelled
+// before its child started.
+var errCancelledBeforeStart = errors.New("cancelled before start")
+
+// exitRecord is the exit record of a child whose Wait gave ps and waitErr.
+// If Wait failed without a process state, the exit status is unknown: the
+// record has exit code -1 and the error.
+func exitRecord(ps *os.ProcessState, waitErr error) Exit {
+	e := Exit{V: Version, EndedAt: time.Now().UTC()}
+	if ps == nil {
+		e.ExitCode = -1
+		if waitErr == nil {
+			waitErr = errors.New("no process state")
+		}
+		e.Error = fmt.Sprintf("shim: waiting for the child: %v", waitErr)
+		return e
+	}
+	switch ws, ok := ps.Sys().(syscall.WaitStatus); {
+	case ok && ws.Signaled():
+		e.Signal = signalName(ws.Signal())
+		e.ExitCode = 128 + int(ws.Signal())
+	default:
+		e.ExitCode = ps.ExitCode()
+	}
+	return e
 }
 
 // cancelRequested reports whether the cancel file exists.

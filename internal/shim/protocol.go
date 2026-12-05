@@ -115,23 +115,58 @@ func WriteJSONAtomic(dir, name string, v any) error {
 // errClaimed is returned by claim when started.json already exists.
 var errClaimed = errors.New("shim: attempt already claimed")
 
+// linkFn is os.Link; tests replace it to simulate a filesystem without hard
+// links.
+var linkFn = os.Link
+
 // claim creates dir/started.json from s, failing with errClaimed if it
 // exists. Like O_EXCL, but the file appears whole: the content is written to
 // a temporary file first and hard-linked into place, which fails if the name
-// is taken.
+// is taken. On a filesystem without hard links it falls back to creating the
+// file with O_EXCL, where a reader may for an instant see it incomplete.
 func claim(dir string, s Started) error {
 	tmp, err := writeTemp(dir, StartedFile, s)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
-	if err := os.Link(tmp, filepath.Join(dir, StartedFile)); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return errClaimed
-		}
-		return fmt.Errorf("shim: claiming %s: %w", dir, err)
+	err = linkFn(tmp, filepath.Join(dir, StartedFile))
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return errClaimed
+	case err != nil:
+		os.Remove(tmp)
+		return claimExclusive(dir, s)
 	}
 	if err := os.Remove(tmp); err != nil {
+		return fmt.Errorf("shim: claiming %s: %w", dir, err)
+	}
+	return syncDir(dir)
+}
+
+// claimExclusive is claim without hard links: it creates started.json with
+// O_CREATE|O_EXCL and writes it in place.
+func claimExclusive(dir string, s Started) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("shim: encoding %s: %w", StartedFile, err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, StartedFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_CLOEXEC, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return errClaimed
+	}
+	if err != nil {
+		return fmt.Errorf("shim: claiming %s: %w", dir, err)
+	}
+	_, err = f.Write(append(b, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		// The claim stands even half-written: the attempt is this shim's.
 		return fmt.Errorf("shim: claiming %s: %w", dir, err)
 	}
 	return syncDir(dir)

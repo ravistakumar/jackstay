@@ -1,0 +1,233 @@
+package supervisor
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/shim"
+)
+
+// Options configures a Supervisor.
+type Options struct {
+	// Home is the data directory (JACKSTAY_HOME).
+	Home string
+	// Exe is the path of the jackstay binary that shims are started from
+	// (os.Executable in production).
+	Exe string
+	// Blobs is where an attempt's stdout goes when it ends. Nil means the
+	// store under Home.
+	Blobs *blob.Store
+	// Poll is how often an attempt directory is looked at. Default 250ms.
+	Poll time.Duration
+	// ProgressEvery is the shortest time between two progress
+	// observations of one attempt. Default 15s.
+	ProgressEvery time.Duration
+	// Logf receives diagnostics. Nil discards them.
+	Logf func(string, ...any)
+}
+
+// The defaults of Options and of launch.json.
+const (
+	DefaultPoll          = 250 * time.Millisecond
+	DefaultProgressEvery = 15 * time.Second
+	// defaultStartWait is how long StartAttempt waits for a shim it started
+	// to claim the attempt before giving up with an error.
+	defaultStartWait = 30 * time.Second
+)
+
+// Observation reasons for a lost attempt.
+const (
+	ReasonNeverStarted = "never started"
+	ReasonShimDied     = "shim died"
+)
+
+// Supervisor runs command attempts in detached shims and follows them. It
+// implements engine.Supervisor and is safe for concurrent use.
+type Supervisor struct {
+	opt Options
+	// grace is launch.json's grace_ms; tests shorten it.
+	grace [2]int
+	// startWait bounds the wait for a claim; tests shorten it.
+	startWait time.Duration
+
+	mu       sync.Mutex
+	starting map[string]*sync.Mutex // per attempt dir
+}
+
+var _ engine.Supervisor = (*Supervisor)(nil)
+
+// New returns a Supervisor with opt, defaults filled in.
+func New(opt Options) *Supervisor {
+	if opt.Blobs == nil {
+		opt.Blobs = blob.New(opt.Home)
+	}
+	if opt.Poll <= 0 {
+		opt.Poll = DefaultPoll
+	}
+	if opt.ProgressEvery <= 0 {
+		opt.ProgressEvery = DefaultProgressEvery
+	}
+	if opt.Logf == nil {
+		opt.Logf = func(string, ...any) {}
+	}
+	return &Supervisor{
+		opt:       opt,
+		grace:     [2]int{5000, 10000},
+		startWait: defaultStartWait,
+		starting:  map[string]*sync.Mutex{},
+	}
+}
+
+// StartAttempt starts the attempt ref unless it was started already, then
+// follows it, reporting started, progress and the end to sink. It blocks
+// until the attempt ends and was reported (and returns nil) or ctx is done
+// (and returns ctx's error, leaving the attempt running). It is idempotent
+// per ref: for an attempt that was started before, it starts nothing and
+// reports what it finds, from the start.
+func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, sink engine.Sink) error {
+	if spec.Kind != engine.AttemptKindCommand {
+		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost,
+			Reason: fmt.Sprintf("attempt kind %q is not supported", spec.Kind)}))
+		return nil
+	}
+	dir := AttemptDir(s.opt.Home, ref)
+	if err := s.launch(ref, spec, dir); err != nil {
+		return err
+	}
+	st, err := s.awaitClaim(ctx, dir)
+	if err != nil {
+		return err
+	}
+	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
+	return s.follow(ctx, ref, dir, 0, sink)
+}
+
+// launch writes launch.json and starts a shim, unless the attempt has been
+// started (it has a claim, or a live shim). Calls for one attempt are
+// serialised in this process; across processes the shim's lock and claim
+// keep a second shim from running the child again.
+func (s *Supervisor) launch(ref engine.AttemptRef, spec engine.AttemptSpec, dir string) error {
+	mu := s.dirLock(dir)
+	mu.Lock()
+	defer mu.Unlock()
+	v, err := shim.Probe(dir)
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	if v.State != shim.NotStarted {
+		return nil
+	}
+	if err := mkdirDurable(dir); err != nil {
+		return err
+	}
+	if err := shim.WriteJSONAtomic(dir, shim.LaunchFile, s.launchFor(ref, spec)); err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	pid, err := shim.Start(s.opt.Exe, dir)
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	s.opt.Logf("supervisor: started shim %d for %s", pid, dir)
+	return nil
+}
+
+func (s *Supervisor) dirLock(dir string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mu, ok := s.starting[dir]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.starting[dir] = mu
+	}
+	return mu
+}
+
+// awaitClaim polls until the attempt has a claim (started.json) and
+// returns it. A shim that has not claimed the attempt within startWait,
+// while no shim holds the attempt, is an error: the caller may start
+// again.
+func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, error) {
+	deadline := time.Now().Add(s.startWait)
+	for {
+		st, ok, err := readStarted(dir)
+		if err != nil || ok {
+			return st, err
+		}
+		v, err := shim.Probe(dir)
+		if err != nil {
+			return st, fmt.Errorf("supervisor: %w", err)
+		}
+		if v.State == shim.Exited || v.State == shim.Lost {
+			// Claimed for sure; a claim still unreadable now was left
+			// damaged by a shim that died, and has no pid to give.
+			if st, ok, _ := readStarted(dir); ok {
+				return st, nil
+			}
+			return shim.Started{}, nil
+		}
+		if v.State == shim.NotStarted && time.Now().After(deadline) {
+			return st, fmt.Errorf("supervisor: no shim claimed %s within %v", dir, s.startWait)
+		}
+		if err := s.sleep(ctx); err != nil {
+			return st, err
+		}
+	}
+}
+
+// Reattach follows the attempt ref from the cursor from, reporting progress
+// past from.Offset and then the end. An attempt that was never started is
+// reported lost. Like StartAttempt it blocks until the end was reported or
+// ctx is done.
+func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
+	dir := AttemptDir(s.opt.Home, ref)
+	v, err := shim.Probe(dir)
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	if v.State == shim.NotStarted {
+		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonNeverStarted}))
+		return nil
+	}
+	return s.follow(ctx, ref, dir, from.Offset, sink)
+}
+
+// CancelAttempt asks the attempt's shim to stop its child, by creating the
+// cancel file, and returns once that request is durable. The end is
+// reported by whoever follows the attempt. For an attempt that has not
+// started, it creates the directory and the cancel file first: a shim
+// started afterwards then never starts the child, and the attempt ends
+// lost.
+func (s *Supervisor) CancelAttempt(ctx context.Context, ref engine.AttemptRef) error {
+	dir := AttemptDir(s.opt.Home, ref)
+	if err := mkdirDurable(dir); err != nil {
+		return err
+	}
+	if err := shim.RequestCancel(dir); err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	s.opt.Logf("supervisor: requested cancel of %s", filepath.Base(dir))
+	return nil
+}
+
+// obs fills in the attempt's names.
+func (s *Supervisor) obs(ref engine.AttemptRef, o engine.Observation) engine.Observation {
+	o.Run, o.Ref = ref.Run, ref
+	return o
+}
+
+// sleep waits one poll interval, or returns ctx's error.
+func (s *Supervisor) sleep(ctx context.Context) error {
+	t := time.NewTimer(s.opt.Poll)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

@@ -1,0 +1,306 @@
+package engine
+
+import (
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// Status is a run's state (design appendix B).
+type Status string
+
+// Run states. Completed and cancelled are terminal: the run's journal is
+// sealed. Failed is a resting state a retry leaves.
+const (
+	StatusNone       Status = "" // no run.created yet
+	StatusPreparing  Status = "preparing"
+	StatusRunning    Status = "running"
+	StatusFailed     Status = "failed"
+	StatusCancelling Status = "cancelling"
+	StatusCompleted  Status = "completed"
+	StatusCancelled  Status = "cancelled"
+)
+
+// Terminal reports whether the run is over.
+func (st Status) Terminal() bool { return st == StatusCompleted || st == StatusCancelled }
+
+// Phase is where the current stage visit stands.
+type Phase string
+
+// Stage visit phases.
+const (
+	PhaseNone      Phase = ""          // no stage entered yet
+	PhaseActive    Phase = "active"    // entered, no outcome
+	PhaseSucceeded Phase = "succeeded" // stage.succeeded
+	PhaseFailed    Phase = "failed"    // stage.failed
+)
+
+// AttemptStatus is an attempt's state (design appendix B).
+type AttemptStatus string
+
+// Attempt states.
+const (
+	AttemptStatusRequested  AttemptStatus = "requested"
+	AttemptStatusRunning    AttemptStatus = "running"
+	AttemptStatusCompleted  AttemptStatus = "completed"
+	AttemptStatusCancelling AttemptStatus = "cancelling"
+	AttemptStatusExited     AttemptStatus = "exited"
+	AttemptStatusLost       AttemptStatus = "lost"
+)
+
+// Live reports whether an attempt's process may exist or be about to.
+func (st AttemptStatus) Live() bool { return st != AttemptStatusExited && st != AttemptStatusLost }
+
+// EffectStatus is an effect's state.
+type EffectStatus string
+
+// Effect states.
+const (
+	EffectStatusRequested EffectStatus = "requested"
+	EffectStatusSucceeded EffectStatus = "succeeded"
+	EffectStatusFailed    EffectStatus = "failed"
+	EffectStatusAmbiguous EffectStatus = "ambiguous"
+	EffectStatusResolved  EffectStatus = "resolved"
+)
+
+// GateStatus is a gate's state.
+type GateStatus string
+
+// Gate states.
+const (
+	GateStatusOpen       GateStatus = "open"
+	GateStatusDecided    GateStatus = "decided"
+	GateStatusExpired    GateStatus = "expired"
+	GateStatusSuperseded GateStatus = "superseded"
+)
+
+// Cursor is how far the engine has ingested an attempt's output: the point
+// a watcher reattaches from.
+type Cursor struct {
+	Offset int64  `json:"offset"`
+	OutSeq uint64 `json:"out_seq"`
+}
+
+// Attempt is the state of one attempt.
+type Attempt struct {
+	ID         string
+	Stage      string
+	Visit, N   int
+	Spec       AttemptSpec
+	Idempotent bool
+	ResumeOf   string
+	Status     AttemptStatus
+	Cursor     Cursor
+	// RequestedAt, StartedAt and EndedAt are the ts of attempt.requested,
+	// attempt.started, and attempt.exited or attempt.lost.
+	RequestedAt, StartedAt, EndedAt time.Time
+	// CancelReason is set by attempt.cancel_requested.
+	CancelReason string
+	// Code, Signal and Stdout come from attempt.exited.
+	Code   int
+	Signal string
+	Stdout *blob.Ref
+	// LostReason comes from attempt.lost.
+	LostReason string
+	// NativeSession comes from attempt.session_bound (M2).
+	NativeSession string
+	// Gate is the question gate the attempt is parked on (M2).
+	Gate string
+}
+
+// Effect is the state of one effect.
+type Effect struct {
+	ID     string
+	Stage  string // empty for run-level effects
+	Visit  int
+	Spec   EffectSpec
+	Status EffectStatus
+	Result EffectResult
+	// Error and Retryable come from effect.failed; Evidence from
+	// effect.ambiguous; ResolvedAs from effect.resolved.
+	Error      string
+	Retryable  bool
+	Evidence   string
+	ResolvedAs string
+	// OutcomeSeq is the seq of the latest outcome record.
+	OutcomeSeq uint64
+}
+
+// Gate is the state of one gate.
+type Gate struct {
+	ID       string
+	Kind     string
+	Stage    string
+	Visit    int
+	Attempt  int // for an ambiguity gate
+	Subject  GateSubject
+	Options  []string
+	Prompt   string
+	OpenedAt time.Time
+	Expires  workflow.Duration
+	Status   GateStatus
+	// Choice, Seen and Comment come from gate.decided.
+	Choice, Seen, Comment string
+}
+
+// Deadline returns when the gate expires, and false if it never does.
+func (g Gate) Deadline() (time.Time, bool) {
+	if g.Expires <= 0 {
+		return time.Time{}, false
+	}
+	return g.OpenedAt.Add(time.Duration(g.Expires)), true
+}
+
+// Head is the position of the last record folded into a state.
+type Head struct {
+	Seq  uint64
+	Hash string
+	TS   time.Time
+}
+
+// RunState is everything the engine knows about a run: the fold of its
+// journal by [Evolve]. It is a value: a copy made with [RunState.Clone] shares
+// nothing that Evolve writes to. Evolve never changes the state it is given;
+// it clones first. Workflow and the slices inside the sub-states are never
+// written in place, so they are safely shared.
+type RunState struct {
+	Run    string
+	Status Status
+	Epoch  uint64
+	Last   Head
+
+	// From run.created.
+	Workflow   *workflow.Workflow
+	Created    RunCreated
+	Worktree   string
+	BaseCommit string
+	// Head is the latest commit: the base, then each stage's output.
+	Head string
+
+	// Stage is the index in Workflow.Stages of the current stage, -1 before
+	// the first stage.entered. Visit is its current visit and Phase where
+	// that visit stands.
+	Stage int
+	Visit int
+	Phase Phase
+	// FailClass and FailReason come from the current visit's stage.failed.
+	FailClass, FailReason string
+
+	// Visits counts the visits of each stage by ID.
+	Visits map[string]int
+	// Loops counts, per stage ID, the on_fail loops back from that stage.
+	// A retry resets them.
+	Loops map[string]int
+
+	Attempts map[string]Attempt
+	Effects  map[string]Effect
+	Gates    map[string]Gate
+
+	// Seen maps each cause ("cmd:<id>", "out:<attempt>/<n>") to the seq of
+	// the record that carried it.
+	Seen map[string]uint64
+
+	// Reason is why the run failed (run.failed) or was cancelled.
+	Reason string
+	// RetryStage is the stage a run.retried asked to re-enter, until it is
+	// entered. RetriedSeq is the seq of the latest run.retried.
+	RetryStage string
+	RetriedSeq uint64
+
+	// Artifacts maps artifact names to their latest blob.
+	Artifacts map[string]blob.Ref
+	// Notes counts note.added records.
+	Notes int
+}
+
+// Clone returns a copy of s that shares no map with it.
+func (s RunState) Clone() RunState {
+	c := s
+	c.Visits = maps.Clone(s.Visits)
+	c.Loops = maps.Clone(s.Loops)
+	c.Attempts = maps.Clone(s.Attempts)
+	c.Effects = maps.Clone(s.Effects)
+	c.Gates = maps.Clone(s.Gates)
+	c.Seen = maps.Clone(s.Seen)
+	c.Artifacts = maps.Clone(s.Artifacts)
+	return c
+}
+
+// CurrentStage returns the current stage, and false before the first.
+func (s RunState) CurrentStage() (workflow.Stage, bool) {
+	if s.Workflow == nil || s.Stage < 0 || s.Stage >= len(s.Workflow.Stages) {
+		return workflow.Stage{}, false
+	}
+	return s.Workflow.Stages[s.Stage], true
+}
+
+// LiveAttempts returns the IDs of attempts that may still have a process,
+// sorted.
+func (s RunState) LiveAttempts() []string {
+	var ids []string
+	for id, a := range s.Attempts {
+		if a.Status.Live() {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// EffectsInFlight returns the IDs of effects requested with no outcome yet,
+// sorted.
+func (s RunState) EffectsInFlight() []string {
+	var ids []string
+	for id, e := range s.Effects {
+		if e.Status == EffectStatusRequested {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// OpenGates returns the IDs of open gates, sorted.
+func (s RunState) OpenGates() []string {
+	var ids []string
+	for id, g := range s.Gates {
+		if g.Status == GateStatusOpen {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// Blocked reports whether the run waits on a person: a gate is open and no
+// attempt is live.
+func (s RunState) Blocked() bool {
+	return len(s.OpenGates()) > 0 && len(s.LiveAttempts()) == 0
+}
+
+// LatestAttempt returns the highest-numbered attempt of a stage visit, and
+// false if it has none.
+func (s RunState) LatestAttempt(stage string, visit int) (Attempt, bool) {
+	var best Attempt
+	found := false
+	for _, a := range s.Attempts {
+		if a.Stage == stage && a.Visit == visit && (!found || a.N > best.N) {
+			best, found = a, true
+		}
+	}
+	return best, found
+}
+
+// LostCount returns how many attempts of a stage visit were lost.
+func (s RunState) LostCount(stage string, visit int) int {
+	n := 0
+	for _, a := range s.Attempts {
+		if a.Stage == stage && a.Visit == visit && a.Status == AttemptStatusLost {
+			n++
+		}
+	}
+	return n
+}

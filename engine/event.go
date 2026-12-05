@@ -1,0 +1,494 @@
+package engine
+
+import (
+	"fmt"
+
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// Event types of a run's journal (design appendix B). Each has a payload
+// struct below, named after it, which is what a record of that type carries
+// in its data.
+const (
+	// Run group.
+	EventRunCreated         = "run.created"
+	EventRunRecovered       = "run.recovered"
+	EventRunFailed          = "run.failed"
+	EventRunRetried         = "run.retried"
+	EventRunCancelRequested = "run.cancel_requested"
+	EventRunCancelled       = "run.cancelled"
+	EventRunCompleted       = "run.completed"
+	EventCommandRejected    = "command.rejected"
+
+	// Stage group.
+	EventStageEntered   = "stage.entered"
+	EventStageSucceeded = "stage.succeeded"
+	EventStageFailed    = "stage.failed"
+
+	// Attempt group.
+	EventAttemptRequested       = "attempt.requested"
+	EventAttemptStarted         = "attempt.started"
+	EventAttemptSessionBound    = "attempt.session_bound"
+	EventAttemptProgress        = "attempt.progress"
+	EventAttemptToolRequested   = "attempt.tool_requested"
+	EventAttemptToolAnswered    = "attempt.tool_answered"
+	EventAttemptParked          = "attempt.parked"
+	EventAttemptCompleted       = "attempt.completed"
+	EventAttemptCancelRequested = "attempt.cancel_requested"
+	EventAttemptExited          = "attempt.exited"
+	EventAttemptLost            = "attempt.lost"
+
+	// Gate group.
+	EventGateOpened     = "gate.opened"
+	EventGateDecided    = "gate.decided"
+	EventGateExpired    = "gate.expired"
+	EventGateSuperseded = "gate.superseded"
+
+	// Effect group.
+	EventEffectRequested = "effect.requested"
+	EventEffectSucceeded = "effect.succeeded"
+	EventEffectFailed    = "effect.failed"
+	EventEffectAmbiguous = "effect.ambiguous"
+	EventEffectResolved  = "effect.resolved"
+
+	// Other.
+	EventArtifactRecorded = "artifact.recorded"
+	EventNoteAdded        = "note.added"
+	EventBudgetExceeded   = "budget.exceeded"
+	EventBudgetExtended   = "budget.extended"
+)
+
+// Effect kinds: the Kind of an [EffectSpec].
+const (
+	// EffectWorktree creates the run's worktree and branch at the base commit.
+	// Params: Path, Branch, Base. Result: Path, SHA (the worktree's HEAD).
+	EffectWorktree = "worktree"
+	// EffectCommit commits everything in the worktree on top of InputCommit,
+	// with a "Jackstay-Effect: <effect id>" trailer. Params: Message,
+	// InputCommit. Result: SHA (the new head, or InputCommit's head if the
+	// tree was clean), Empty.
+	EffectCommit = "commit"
+	// EffectGateMaterial builds the manifest a gate shows (the diff Base..Head
+	// and the named results), stores it as a blob, and reports its digest.
+	// Params: Show, Base, Head, Results. Result: Digest, Manifest.
+	EffectGateMaterial = "gate_material"
+)
+
+// Gate kinds: the Kind of a [GateOpened].
+const (
+	// GateApproval is a gate stage waiting for approve or reject.
+	GateApproval = "approval"
+	// GateQuestion is an agent's question to a person (agent stages, M2).
+	GateQuestion = "question"
+	// GateAmbiguous asks a person what happened to something the engine cannot
+	// safely repeat, such as a lost run-once command.
+	GateAmbiguous = "ambiguous"
+)
+
+// Gate choices the engine understands.
+const (
+	ChoiceApprove = "approve"
+	ChoiceReject  = "reject"
+	// An ambiguous attempt gate's choices.
+	ChoiceSucceeded = "succeeded"
+	ChoiceFailed    = "failed"
+	ChoiceRerun     = "rerun"
+)
+
+// Stage failure classes: the Class of a [StageFailed].
+const (
+	ClassExit     = "exit"     // a command exited non-zero
+	ClassTimeout  = "timeout"  // the stage ran past its timeout and was cancelled
+	ClassRejected = "rejected" // a person rejected the gate
+)
+
+// Cancel reasons the engine writes in [AttemptCancelRequested].
+const (
+	ReasonRunCancelled = "run cancelled"
+	ReasonTimeout      = "timeout"
+)
+
+// AttemptKindCommand is the Kind of an [AttemptSpec] that runs a command
+// stage's commands.
+const AttemptKindCommand = "command"
+
+// Structural IDs. Everything inside a run is named from the stage and visit,
+// so that Decide never needs a random source.
+
+// VisitID names a visit of a stage: "verify.2". Visits count from 1. A gate
+// stage's gate has this ID too.
+func VisitID(stage string, visit int) string { return fmt.Sprintf("%s.%d", stage, visit) }
+
+// AttemptID names attempt n (from 1) of a stage visit: "verify.2.a1". The
+// ambiguity gate opened for a lost run-once attempt has this ID too.
+func AttemptID(stage string, visit, n int) string {
+	return fmt.Sprintf("%s.%d.a%d", stage, visit, n)
+}
+
+// WorktreeEffectID is the ID of the effect that creates the run's worktree.
+const WorktreeEffectID = "run.worktree"
+
+// CommitEffectID names the commit effect of a command stage visit:
+// "verify.2.commit".
+func CommitEffectID(stage string, visit int) string { return VisitID(stage, visit) + ".commit" }
+
+// MaterialEffectID names the gate-material effect of a gate stage visit:
+// "approve.1.material".
+func MaterialEffectID(stage string, visit int) string {
+	return VisitID(stage, visit) + ".material"
+}
+
+// RunCreated is the first record of a run's journal. It carries everything
+// the run needs to be rebuilt without reading anything else.
+type RunCreated struct {
+	// Workflow is the parsed workflow the run follows, fixed for its life.
+	Workflow *workflow.Workflow `json:"workflow"`
+	// WorkflowDigest is workflow.Digest of the file's bytes.
+	WorkflowDigest string `json:"workflow_digest"`
+	// WorkflowBlob is the file's bytes in the blob store.
+	WorkflowBlob blob.Ref `json:"workflow_blob"`
+	// Repo is the repository's root directory.
+	Repo string `json:"repo"`
+	// BaseCommit is the full SHA the run starts from.
+	BaseCommit string `json:"base_commit"`
+	// Branch is the branch the run's worktree works on.
+	Branch string `json:"branch"`
+	// Worktree is the path of the run's worktree.
+	Worktree string `json:"worktree"`
+	// Intent is the text given to "jackstay run".
+	Intent string `json:"intent"`
+	// EnvDigest is the digest of the non-secret environment captured at
+	// creation, stored as a blob.
+	EnvDigest string `json:"env_digest,omitempty"`
+}
+
+// RunRecovered is a run's first record in a new daemon epoch.
+type RunRecovered struct {
+	Epoch      uint64 `json:"epoch"`
+	LedgerSeq  uint64 `json:"ledger_seq"`
+	LedgerHash string `json:"ledger_hash"`
+}
+
+// RunFailed puts the run to rest in the failed state until a retry.
+type RunFailed struct {
+	Reason string `json:"reason"`
+}
+
+// RunRetried is appended by the command handler for "jackstay retry". It
+// re-enters Stage with a new visit; an empty Stage means the stage the run
+// failed in. If the worktree was never made, the run goes back to preparing.
+type RunRetried struct {
+	Stage string `json:"stage,omitempty"`
+}
+
+// RunCancelRequested is appended by the command handler for "jackstay
+// cancel".
+type RunCancelRequested struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// RunCancelled ends a cancelled run once its attempts have settled.
+type RunCancelled struct{}
+
+// RunCompleted ends a run whose last stage succeeded.
+type RunCompleted struct {
+	// Head is the run's final commit.
+	Head string `json:"head,omitempty"`
+}
+
+// CommandRejected records a command the handler refused, so a redelivered
+// command gets the same answer.
+type CommandRejected struct {
+	Command string `json:"command,omitempty"`
+	Reason  string `json:"reason"`
+}
+
+// StageEntered starts a visit of a stage. Stage and Visit are in the record's
+// envelope.
+type StageEntered struct {
+	// Kind is the stage's type: workflow.TypeCommand or workflow.TypeGate.
+	Kind string `json:"kind"`
+	// From says why the run came here when it was not a plain step forward:
+	// an on_fail or on_reject loop, or a retry.
+	From *StageFrom `json:"from,omitempty"`
+	// InputCommit is the commit the visit starts from.
+	InputCommit string `json:"input_commit"`
+}
+
+// StageFrom names the stage visit a loop or retry came from, and why.
+type StageFrom struct {
+	Stage  string `json:"stage"`
+	Visit  int    `json:"visit"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// StageSucceeded ends a visit successfully.
+type StageSucceeded struct {
+	// OutputCommit is the run's head after the visit.
+	OutputCommit string `json:"output_commit,omitempty"`
+}
+
+// StageFailed ends a visit unsuccessfully.
+type StageFailed struct {
+	// Class is ClassExit, ClassTimeout or ClassRejected.
+	Class string `json:"class"`
+	// Reason is a person-readable detail: the exit status, or the comment a
+	// rejection carried. It becomes the From.Reason of the loop it causes.
+	Reason string `json:"reason,omitempty"`
+}
+
+// AttemptSpec says what an attempt runs. It is journaled in
+// attempt.requested and is what the supervisor is given.
+type AttemptSpec struct {
+	// Kind is AttemptKindCommand in this milestone.
+	Kind string `json:"kind"`
+	// Commands run in order, each with sh -c, each announced by a marker line,
+	// stopping at the first that exits non-zero.
+	Commands []string `json:"commands"`
+	// Workdir is the directory they run in: the run's worktree.
+	Workdir string `json:"workdir"`
+	// Timeout is how long the attempt may run, counted from attempt.started.
+	Timeout workflow.Duration `json:"timeout,omitzero"`
+	// Idempotent says the commands may safely run again if lost.
+	Idempotent bool `json:"idempotent"`
+}
+
+// AttemptRequested asks for an attempt to be started. Stage, Visit and
+// Attempt (n) are in the envelope; the attempt's ID is AttemptID of them.
+type AttemptRequested struct {
+	Spec AttemptSpec `json:"spec"`
+	// Agent-stage fields (M2); empty for commands.
+	Runner  string `json:"runner,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Prompt  string `json:"prompt,omitempty"`
+	Policy  string `json:"policy,omitempty"`
+	// ResumeOf is the ID of the lost attempt this one replaces, if any.
+	ResumeOf string `json:"resume_of,omitempty"`
+	// Idempotent repeats Spec.Idempotent.
+	Idempotent bool `json:"idempotent"`
+}
+
+// AttemptStarted records that the shim claimed the attempt.
+type AttemptStarted struct {
+	ShimPID int `json:"shim_pid"`
+}
+
+// AttemptSessionBound records the agent session an attempt runs in (M2).
+type AttemptSessionBound struct {
+	NativeSession string `json:"native_session"`
+	Model         string `json:"model,omitempty"`
+	Version       string `json:"version,omitempty"`
+}
+
+// Usage is what an attempt has consumed so far (M2; zero for commands).
+type Usage struct {
+	InputTokens  int64   `json:"input_tokens,omitempty"`
+	OutputTokens int64   `json:"output_tokens,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+// AttemptProgress advances the attempt's output cursor.
+type AttemptProgress struct {
+	// Offset is the end of the last stdout line ingested.
+	Offset int64 `json:"offset"`
+	Usage  Usage `json:"usage,omitzero"`
+}
+
+// AttemptToolRequested ingests out/<OutSeq>.json from the attempt's spool (M2).
+type AttemptToolRequested struct {
+	OutSeq uint64 `json:"out_seq"`
+	Tool   string `json:"tool"`
+	Args   any    `json:"args,omitempty"`
+}
+
+// AttemptToolAnswered records the answer written to in/<OutSeq>.json (M2).
+type AttemptToolAnswered struct {
+	OutSeq uint64 `json:"out_seq"`
+	Answer any    `json:"answer,omitempty"`
+}
+
+// AttemptParked records that an attempt waits on a question gate (M2).
+type AttemptParked struct {
+	Gate string `json:"gate"`
+}
+
+// AttemptCompleted records an agent's completion call (M2).
+type AttemptCompleted struct {
+	Offset     int64  `json:"offset"`
+	Result     string `json:"result,omitempty"`
+	Structured any    `json:"structured,omitempty"`
+}
+
+// AttemptCancelRequested asks for the attempt's process to be stopped.
+type AttemptCancelRequested struct {
+	// Reason is ReasonRunCancelled or ReasonTimeout.
+	Reason string `json:"reason"`
+}
+
+// AttemptExited records how the attempt's process ended.
+type AttemptExited struct {
+	// Code is the exit status; it is meaningful when Signal is empty.
+	Code   int    `json:"code"`
+	Signal string `json:"signal,omitempty"`
+	// Offset is the end of the output ingested.
+	Offset int64 `json:"offset"`
+	// Stdout is the attempt's whole output, stored as a blob.
+	Stdout *blob.Ref `json:"stdout,omitempty"`
+}
+
+// AttemptLost records that the attempt's process is gone with no exit
+// status (a crash or a reboot), or never started and never will.
+type AttemptLost struct {
+	Reason string `json:"reason"`
+}
+
+// GateSubject is what a gate shows. A decision must echo Digest as seen.
+type GateSubject struct {
+	// Kind is "manifest" for an approval gate and "attempt" for an ambiguity
+	// gate.
+	Kind string `json:"kind"`
+	// Digest is the lowercase hex SHA-256 of the subject.
+	Digest string `json:"digest"`
+	// Manifest is the manifest blob, for an approval gate.
+	Manifest *blob.Ref `json:"manifest,omitempty"`
+}
+
+// GateOpened opens a gate. Stage and Visit (and Attempt, for an ambiguity
+// gate) are in the envelope.
+type GateOpened struct {
+	// Gate is the gate's ID: VisitID for a gate stage, AttemptID for an
+	// ambiguity gate.
+	Gate string `json:"gate"`
+	// Kind is GateApproval, GateQuestion or GateAmbiguous.
+	Kind    string      `json:"kind"`
+	Subject GateSubject `json:"subject"`
+	Options []string    `json:"options"`
+	// Prompt says to a person what is being asked.
+	Prompt string `json:"prompt,omitempty"`
+	// Expires is how long the gate waits, counted from this record's ts; zero
+	// means it never expires.
+	Expires workflow.Duration `json:"expires,omitzero"`
+}
+
+// GateDecided is appended by the command handler for "jackstay approve",
+// "reject" or "decide", after [CheckGateDecision] accepts it.
+type GateDecided struct {
+	Gate    string `json:"gate"`
+	Choice  string `json:"choice"`
+	Seen    string `json:"seen"`
+	Comment string `json:"comment,omitempty"`
+}
+
+// GateExpired closes a gate whose time ran out.
+type GateExpired struct {
+	Gate string `json:"gate"`
+}
+
+// GateSuperseded closes a gate that no longer matters, such as one still
+// open when the run is cancelled.
+type GateSuperseded struct {
+	Gate string `json:"gate"`
+}
+
+// EffectParams are an effect's inputs. Which fields apply depends on the
+// effect's kind (see the Effect* constants); the rest are empty.
+type EffectParams struct {
+	// Worktree.
+	Path   string `json:"path,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	// Worktree (the base commit) and gate material (the diff's base).
+	Base string `json:"base,omitempty"`
+	// Commit.
+	Message     string `json:"message,omitempty"`
+	InputCommit string `json:"input_commit,omitempty"`
+	// Gate material.
+	Show    []string               `json:"show,omitempty"`
+	Head    string                 `json:"head,omitempty"`
+	Results map[string]StageResult `json:"results,omitempty"`
+}
+
+// StageResult is the latest result of a command stage, as a gate shows it.
+type StageResult struct {
+	Attempt string    `json:"attempt"`
+	Code    int       `json:"code"`
+	Stdout  *blob.Ref `json:"stdout,omitempty"`
+}
+
+// EffectSpec is an effect to perform: what effect.requested carries and what
+// an executor is given.
+type EffectSpec struct {
+	Kind   string       `json:"kind"`
+	Params EffectParams `json:"params"`
+	// Try counts requests of this effect, from 1.
+	Try int `json:"try"`
+}
+
+// EffectRequested asks for an effect. The effect ID is the record's Effect
+// envelope field.
+type EffectRequested = EffectSpec
+
+// EffectResult is what a succeeded effect reports. Which fields apply depends
+// on the effect's kind.
+type EffectResult struct {
+	// Worktree.
+	Path string `json:"path,omitempty"`
+	// Worktree (its HEAD) and commit (the new head).
+	SHA string `json:"sha,omitempty"`
+	// Commit: the tree was clean, so SHA is the input commit.
+	Empty bool `json:"empty,omitempty"`
+	// Gate material.
+	Digest   string    `json:"digest,omitempty"`
+	Manifest *blob.Ref `json:"manifest,omitempty"`
+}
+
+// EffectSucceeded records an effect's success.
+type EffectSucceeded struct {
+	Result EffectResult `json:"result"`
+	// Reconciled says the effect was found already done.
+	Reconciled bool `json:"reconciled,omitempty"`
+}
+
+// EffectFailed records an effect's failure. A retryable failure is requested
+// again, up to MaxEffectTries in all; any other fails the run.
+type EffectFailed struct {
+	Error     string `json:"error"`
+	Retryable bool   `json:"retryable,omitempty"`
+}
+
+// EffectAmbiguous records that an effect's outcome cannot be determined.
+type EffectAmbiguous struct {
+	Evidence string `json:"evidence"`
+}
+
+// EffectResolved settles an ambiguous effect: As is "succeeded" or "failed".
+type EffectResolved struct {
+	As   string `json:"as"`
+	Gate string `json:"gate,omitempty"`
+}
+
+// ArtifactRecorded names a blob a stage produced.
+type ArtifactRecorded struct {
+	Name string   `json:"name"`
+	Blob blob.Ref `json:"blob"`
+}
+
+// NoteAdded is a free-text note on the run.
+type NoteAdded struct {
+	Text string `json:"text"`
+}
+
+// BudgetExceeded records an agent stage over its budget (M2).
+type BudgetExceeded struct {
+	Scope string  `json:"scope"`
+	Dim   string  `json:"dim"`
+	Limit float64 `json:"limit"`
+	Used  float64 `json:"used"`
+}
+
+// BudgetExtended records a person raising a budget (M2).
+type BudgetExtended struct {
+	Limit float64 `json:"limit"`
+	Gate  string  `json:"gate,omitempty"`
+}

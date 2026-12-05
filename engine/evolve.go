@@ -1,0 +1,745 @@
+package engine
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// MaxEffectTries is how many times an effect is requested in all when it
+// keeps failing with a retryable error.
+const MaxEffectTries = 3
+
+// Evolve folds the record r into s and returns the new state. It never
+// changes s: the returned state is a clone with r applied.
+//
+// Evolve checks that r is a legal next step: that it follows the chain s has
+// folded (next seq, matching prev, no epoch regression), that its type is
+// known, that its data decodes, that each state machine it touches allows it
+// (design appendix B), and that its cause, if any, has not been seen before.
+// An illegal record yields an error wrapping ErrIllegal that names the
+// record's seq and the states involved; any error means the journal cannot be
+// folded and poisons the run. On error Evolve returns s unchanged.
+func Evolve(s RunState, r journal.Record) (RunState, error) {
+	if err := checkChain(s, r); err != nil {
+		return s, err
+	}
+	apply, ok := appliers[r.Type]
+	if !ok {
+		return s, fmt.Errorf("engine: seq %d: unknown event type %q", r.Seq, r.Type)
+	}
+	switch {
+	case s.Status == StatusNone && r.Type != EventRunCreated:
+		return s, illegal(r, "the run has no run.created yet")
+	case s.Status.Terminal():
+		return s, illegal(r, "the run is %s", s.Status)
+	}
+	if r.Cause != "" {
+		if seq, dup := s.Seen[r.Cause]; dup {
+			return s, illegal(r, "cause %q was already consumed at seq %d", r.Cause, seq)
+		}
+	}
+	n := s.Clone()
+	if err := apply(&n, r); err != nil {
+		return s, err
+	}
+	if r.Cause != "" {
+		n.Seen[r.Cause] = r.Seq
+	}
+	n.Epoch = r.Epoch
+	n.Last = Head{Seq: r.Seq, Hash: r.Hash, TS: r.TS}
+	return n, nil
+}
+
+// checkChain checks that r is the record after the last one s folded.
+func checkChain(s RunState, r journal.Record) error {
+	if r.Seq != s.Last.Seq+1 {
+		return illegal(r, "seq does not follow %d", s.Last.Seq)
+	}
+	if s.Last.Seq > 0 && r.Prev != s.Last.Hash {
+		return illegal(r, "prev %s is not the hash of seq %d", r.Prev, s.Last.Seq)
+	}
+	if r.Epoch < s.Epoch {
+		return illegal(r, "epoch %d is below %d", r.Epoch, s.Epoch)
+	}
+	if r.TS.Before(s.Last.TS) {
+		return illegal(r, "ts %s is before %s", r.TS, s.Last.TS)
+	}
+	return nil
+}
+
+// illegal makes an ErrIllegal error naming r.
+func illegal(r journal.Record, format string, args ...any) error {
+	return fmt.Errorf("%w: seq %d %s: %s", ErrIllegal, r.Seq, r.Type, fmt.Sprintf(format, args...))
+}
+
+// decodeData decodes r's data into a T.
+func decodeData[T any](r journal.Record) (T, error) {
+	var v T
+	if err := json.Unmarshal(r.Data, &v); err != nil {
+		return v, fmt.Errorf("engine: seq %d %s: bad data: %w", r.Seq, r.Type, err)
+	}
+	return v, nil
+}
+
+// on adapts a typed applier to the table.
+func on[T any](f func(s *RunState, r journal.Record, d T) error) func(*RunState, journal.Record) error {
+	return func(s *RunState, r journal.Record) error {
+		d, err := decodeData[T](r)
+		if err != nil {
+			return err
+		}
+		return f(s, r, d)
+	}
+}
+
+// appliers applies each event type to a state that Evolve has already
+// cloned. An applier that returns an error leaves Evolve to discard the clone.
+var appliers map[string]func(*RunState, journal.Record) error
+
+func init() {
+	appliers = map[string]func(*RunState, journal.Record) error{
+		EventRunCreated:         on(applyRunCreated),
+		EventRunRecovered:       on(func(*RunState, journal.Record, RunRecovered) error { return nil }),
+		EventRunFailed:          on(applyRunFailed),
+		EventRunRetried:         on(applyRunRetried),
+		EventRunCancelRequested: on(applyRunCancelRequested),
+		EventRunCancelled:       on(applyRunCancelled),
+		EventRunCompleted:       on(applyRunCompleted),
+		EventCommandRejected:    on(func(*RunState, journal.Record, CommandRejected) error { return nil }),
+
+		EventStageEntered:   on(applyStageEntered),
+		EventStageSucceeded: on(applyStageSucceeded),
+		EventStageFailed:    on(applyStageFailed),
+
+		EventAttemptRequested:       on(applyAttemptRequested),
+		EventAttemptStarted:         on(applyAttemptStarted),
+		EventAttemptSessionBound:    on(applyAttemptSessionBound),
+		EventAttemptProgress:        on(applyAttemptProgress),
+		EventAttemptToolRequested:   on(applyAttemptToolRequested),
+		EventAttemptToolAnswered:    on(applyAttemptToolAnswered),
+		EventAttemptParked:          on(applyAttemptParked),
+		EventAttemptCompleted:       on(applyAttemptCompleted),
+		EventAttemptCancelRequested: on(applyAttemptCancelRequested),
+		EventAttemptExited:          on(applyAttemptExited),
+		EventAttemptLost:            on(applyAttemptLost),
+
+		EventGateOpened:     on(applyGateOpened),
+		EventGateDecided:    on(applyGateDecided),
+		EventGateExpired:    on(applyGateClosed[GateExpired](GateStatusExpired, func(d GateExpired) string { return d.Gate })),
+		EventGateSuperseded: on(applyGateClosed[GateSuperseded](GateStatusSuperseded, func(d GateSuperseded) string { return d.Gate })),
+
+		EventEffectRequested: on(applyEffectRequested),
+		EventEffectSucceeded: on(applyEffectSucceeded),
+		EventEffectFailed:    on(applyEffectFailed),
+		EventEffectAmbiguous: on(applyEffectAmbiguous),
+		EventEffectResolved:  on(applyEffectResolved),
+
+		EventArtifactRecorded: on(applyArtifactRecorded),
+		EventNoteAdded:        on(func(s *RunState, _ journal.Record, _ NoteAdded) error { s.Notes++; return nil }),
+		// Budgets belong to agent stages (M2); the records are accepted and
+		// change nothing yet.
+		EventBudgetExceeded: on(func(*RunState, journal.Record, BudgetExceeded) error { return nil }),
+		EventBudgetExtended: on(func(*RunState, journal.Record, BudgetExtended) error { return nil }),
+	}
+}
+
+// wantStatus checks that the run is in one of the given states.
+func wantStatus(s *RunState, r journal.Record, ok ...Status) error {
+	if slices.Contains(ok, s.Status) {
+		return nil
+	}
+	return illegal(r, "the run is %s, want %v", statusName(s.Status), ok)
+}
+
+func statusName(st Status) string {
+	if st == StatusNone {
+		return "(none)"
+	}
+	return string(st)
+}
+
+// --- run ---
+
+func applyRunCreated(s *RunState, r journal.Record, d RunCreated) error {
+	if s.Status != StatusNone {
+		return illegal(r, "the run is %s, want (none)", s.Status)
+	}
+	if d.Workflow == nil || len(d.Workflow.Stages) == 0 {
+		return illegal(r, "the run has no workflow stages")
+	}
+	*s = RunState{
+		Run:        r.Run,
+		Status:     StatusPreparing,
+		Workflow:   d.Workflow,
+		Created:    d,
+		Worktree:   d.Worktree,
+		BaseCommit: d.BaseCommit,
+		Head:       d.BaseCommit,
+		Stage:      -1,
+		Visits:     map[string]int{},
+		Loops:      map[string]int{},
+		Attempts:   map[string]Attempt{},
+		Effects:    map[string]Effect{},
+		Gates:      map[string]Gate{},
+		Seen:       map[string]uint64{},
+		Artifacts:  map[string]blob.Ref{},
+	}
+	return nil
+}
+
+func applyRunFailed(s *RunState, r journal.Record, d RunFailed) error {
+	if err := wantStatus(s, r, StatusPreparing, StatusRunning); err != nil {
+		return err
+	}
+	if live := s.LiveAttempts(); len(live) > 0 {
+		return illegal(r, "attempt %s is still live", live[0])
+	}
+	s.Status = StatusFailed
+	s.Reason = d.Reason
+	return nil
+}
+
+func applyRunRetried(s *RunState, r journal.Record, d RunRetried) error {
+	if err := wantStatus(s, r, StatusFailed); err != nil {
+		return err
+	}
+	if err := checkRetryStage(*s, d.Stage); err != nil {
+		return illegal(r, "%v", err)
+	}
+	s.Reason = ""
+	s.RetriedSeq = r.Seq
+	s.Loops = map[string]int{}
+	if s.Stage < 0 {
+		// The worktree was never made: prepare again.
+		s.Status = StatusPreparing
+		return nil
+	}
+	s.Status = StatusRunning
+	s.RetryStage = d.Stage
+	if s.RetryStage == "" {
+		s.RetryStage = s.Workflow.Stages[s.Stage].ID
+	}
+	return nil
+}
+
+// checkRetryStage checks that a retry may re-enter stage: the current stage
+// or an earlier one ("" means the current one). Before any stage was entered
+// only "" or the first stage will do.
+func checkRetryStage(s RunState, stage string) error {
+	if stage == "" {
+		return nil
+	}
+	_, idx, ok := s.Workflow.Stage(stage)
+	if !ok {
+		return fmt.Errorf("%w: no stage %q", ErrNotFound, stage)
+	}
+	cur := max(s.Stage, 0)
+	if idx > cur {
+		return fmt.Errorf("%w: stage %q comes after the stage the run failed in", ErrIllegal, stage)
+	}
+	return nil
+}
+
+func applyRunCancelRequested(s *RunState, r journal.Record, d RunCancelRequested) error {
+	if err := wantStatus(s, r, StatusPreparing, StatusRunning, StatusFailed); err != nil {
+		return err
+	}
+	s.Status = StatusCancelling
+	s.Reason = d.Reason
+	if s.Reason == "" {
+		s.Reason = "cancelled"
+	}
+	return nil
+}
+
+func applyRunCancelled(s *RunState, r journal.Record, _ RunCancelled) error {
+	if err := wantStatus(s, r, StatusCancelling); err != nil {
+		return err
+	}
+	if live := s.LiveAttempts(); len(live) > 0 {
+		return illegal(r, "attempt %s is still live", live[0])
+	}
+	if busy := s.EffectsInFlight(); len(busy) > 0 {
+		return illegal(r, "effect %s is still in flight", busy[0])
+	}
+	s.Status = StatusCancelled
+	return nil
+}
+
+func applyRunCompleted(s *RunState, r journal.Record, _ RunCompleted) error {
+	if err := wantStatus(s, r, StatusRunning); err != nil {
+		return err
+	}
+	if s.Phase != PhaseSucceeded || s.Stage != len(s.Workflow.Stages)-1 {
+		return illegal(r, "the last stage has not succeeded (stage %d of %d is %s)",
+			s.Stage+1, len(s.Workflow.Stages), phaseName(s.Phase))
+	}
+	s.Status = StatusCompleted
+	return nil
+}
+
+func phaseName(p Phase) string {
+	if p == PhaseNone {
+		return "(none)"
+	}
+	return string(p)
+}
+
+// --- stage ---
+
+// enterTarget returns the index of the stage the run may enter next, or an
+// error saying why none may be entered now.
+func enterTarget(s *RunState) (allowed []int, why string) {
+	switch {
+	case s.Status == StatusPreparing:
+		if e, ok := s.Effects[WorktreeEffectID]; !ok || e.Status != EffectStatusSucceeded {
+			return nil, "the worktree is not ready"
+		}
+		if s.Stage >= 0 {
+			return nil, "a stage was already entered"
+		}
+		return []int{0}, ""
+	case s.Status != StatusRunning:
+		return nil, fmt.Sprintf("the run is %s", statusName(s.Status))
+	case s.RetryStage != "":
+		_, idx, _ := s.Workflow.Stage(s.RetryStage)
+		return []int{idx}, ""
+	case s.Phase == PhaseSucceeded:
+		if s.Stage+1 >= len(s.Workflow.Stages) {
+			return nil, "the last stage has succeeded"
+		}
+		return []int{s.Stage + 1}, ""
+	case s.Phase == PhaseFailed:
+		cur := s.Workflow.Stages[s.Stage]
+		for _, target := range []string{cur.OnFail, cur.OnReject} {
+			if _, idx, ok := s.Workflow.Stage(target); ok {
+				allowed = append(allowed, idx)
+			}
+		}
+		if len(allowed) == 0 {
+			return nil, fmt.Sprintf("stage %s failed and loops nowhere", cur.ID)
+		}
+		return allowed, ""
+	default:
+		return nil, fmt.Sprintf("stage visit %s is %s", VisitID(s.Workflow.Stages[s.Stage].ID, s.Visit), phaseName(s.Phase))
+	}
+}
+
+func applyStageEntered(s *RunState, r journal.Record, d StageEntered) error {
+	allowed, why := enterTarget(s)
+	if why != "" {
+		return illegal(r, "cannot enter %s: %s", VisitID(r.Stage, r.Visit), why)
+	}
+	st, idx, ok := s.Workflow.Stage(r.Stage)
+	if !ok || !slices.Contains(allowed, idx) {
+		var names []string
+		for _, i := range allowed {
+			names = append(names, s.Workflow.Stages[i].ID)
+		}
+		return illegal(r, "cannot enter stage %q: the next stage is one of %v", r.Stage, names)
+	}
+	if want := s.Visits[st.ID] + 1; r.Visit != want {
+		return illegal(r, "visit %d of %s, want %d", r.Visit, st.ID, want)
+	}
+	if d.Kind != st.Type {
+		return illegal(r, "kind %q, but stage %s is %q", d.Kind, st.ID, st.Type)
+	}
+	if live := s.LiveAttempts(); len(live) > 0 {
+		return illegal(r, "attempt %s is still live", live[0])
+	}
+	if open := s.OpenGates(); len(open) > 0 {
+		return illegal(r, "gate %s is still open", open[0])
+	}
+	// An automatic loop back from a failed stage counts against its cap; a
+	// rejection (a person's choice) and a retry do not.
+	if s.Status == StatusRunning && s.RetryStage == "" && s.Phase == PhaseFailed && s.FailClass != ClassRejected {
+		s.Loops[s.Workflow.Stages[s.Stage].ID]++
+	}
+	s.Status = StatusRunning
+	s.Stage, s.Visit, s.Phase = idx, r.Visit, PhaseActive
+	s.FailClass, s.FailReason = "", ""
+	s.RetryStage = ""
+	s.Visits[st.ID] = r.Visit
+	return nil
+}
+
+// checkActiveVisit checks that r names the current stage visit and that it
+// has no outcome yet.
+func checkActiveVisit(s *RunState, r journal.Record) error {
+	if err := wantStatus(s, r, StatusRunning); err != nil {
+		return err
+	}
+	cur, ok := s.CurrentStage()
+	if !ok {
+		return illegal(r, "no stage has been entered")
+	}
+	if r.Stage != cur.ID || r.Visit != s.Visit {
+		return illegal(r, "record names %s, the current visit is %s", VisitID(r.Stage, r.Visit), VisitID(cur.ID, s.Visit))
+	}
+	if s.Phase != PhaseActive {
+		return illegal(r, "visit %s is %s, want active", VisitID(cur.ID, s.Visit), phaseName(s.Phase))
+	}
+	return nil
+}
+
+func applyStageSucceeded(s *RunState, r journal.Record, d StageSucceeded) error {
+	if err := checkStageOutcome(s, r); err != nil {
+		return err
+	}
+	s.Phase = PhaseSucceeded
+	if d.OutputCommit != "" {
+		s.Head = d.OutputCommit
+	}
+	return nil
+}
+
+func applyStageFailed(s *RunState, r journal.Record, d StageFailed) error {
+	if err := checkStageOutcome(s, r); err != nil {
+		return err
+	}
+	if d.Class == "" {
+		return illegal(r, "no failure class")
+	}
+	s.Phase = PhaseFailed
+	s.FailClass, s.FailReason = d.Class, d.Reason
+	return nil
+}
+
+func checkStageOutcome(s *RunState, r journal.Record) error {
+	if err := checkActiveVisit(s, r); err != nil {
+		return err
+	}
+	if live := s.LiveAttempts(); len(live) > 0 {
+		return illegal(r, "attempt %s is still live", live[0])
+	}
+	if open := s.OpenGates(); len(open) > 0 {
+		return illegal(r, "gate %s is still open", open[0])
+	}
+	return nil
+}
+
+// --- attempt ---
+
+// attemptOf returns the attempt r names and checks that it is in one of the
+// given states.
+func attemptOf(s *RunState, r journal.Record, ok ...AttemptStatus) (Attempt, error) {
+	id := AttemptID(r.Stage, r.Visit, r.Attempt)
+	a, found := s.Attempts[id]
+	if !found {
+		return a, illegal(r, "attempt %s is (none), want %v", id, ok)
+	}
+	if !slices.Contains(ok, a.Status) {
+		return a, illegal(r, "attempt %s is %s, want %v", id, a.Status, ok)
+	}
+	return a, nil
+}
+
+func applyAttemptRequested(s *RunState, r journal.Record, d AttemptRequested) error {
+	if r.Stage == "" || r.Visit < 1 || r.Attempt < 1 {
+		return illegal(r, "the record does not name a stage, visit and attempt")
+	}
+	if err := checkActiveVisit(s, r); err != nil {
+		return err
+	}
+	if cur, _ := s.CurrentStage(); cur.Type != workflow.TypeCommand {
+		return illegal(r, "stage %s is a %s stage, which runs no attempts", cur.ID, cur.Type)
+	}
+	id := AttemptID(r.Stage, r.Visit, r.Attempt)
+	if a, ok := s.Attempts[id]; ok {
+		return illegal(r, "attempt %s is %s, want (none)", id, a.Status)
+	}
+	last, ok := s.LatestAttempt(r.Stage, r.Visit)
+	if ok && last.Status.Live() {
+		return illegal(r, "attempt %s is still %s", last.ID, last.Status)
+	}
+	if r.Attempt != last.N+1 {
+		return illegal(r, "attempt %d of %s, want %d", r.Attempt, VisitID(r.Stage, r.Visit), last.N+1)
+	}
+	s.Attempts[id] = Attempt{
+		ID: id, Stage: r.Stage, Visit: r.Visit, N: r.Attempt,
+		Spec: d.Spec, Idempotent: d.Idempotent, ResumeOf: d.ResumeOf,
+		Status: AttemptStatusRequested, RequestedAt: r.TS,
+	}
+	return nil
+}
+
+func applyAttemptStarted(s *RunState, r journal.Record, _ AttemptStarted) error {
+	a, err := attemptOf(s, r, AttemptStatusRequested, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	if !a.StartedAt.IsZero() {
+		return illegal(r, "attempt %s already started", a.ID)
+	}
+	if a.Status == AttemptStatusRequested {
+		a.Status = AttemptStatusRunning
+	}
+	a.StartedAt = r.TS
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptSessionBound(s *RunState, r journal.Record, d AttemptSessionBound) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning)
+	if err != nil {
+		return err
+	}
+	a.NativeSession = d.NativeSession
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptProgress(s *RunState, r journal.Record, d AttemptProgress) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	if a.StartedAt.IsZero() {
+		return illegal(r, "attempt %s has not started", a.ID)
+	}
+	if d.Offset <= a.Cursor.Offset {
+		return illegal(r, "offset %d is not past the cursor %d of attempt %s", d.Offset, a.Cursor.Offset, a.ID)
+	}
+	a.Cursor.Offset = d.Offset
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptToolRequested(s *RunState, r journal.Record, d AttemptToolRequested) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning)
+	if err != nil {
+		return err
+	}
+	if d.OutSeq != a.Cursor.OutSeq+1 {
+		return illegal(r, "out_seq %d of attempt %s, want %d", d.OutSeq, a.ID, a.Cursor.OutSeq+1)
+	}
+	a.Cursor.OutSeq = d.OutSeq
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptToolAnswered(s *RunState, r journal.Record, d AttemptToolAnswered) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	if d.OutSeq < 1 || d.OutSeq > a.Cursor.OutSeq {
+		return illegal(r, "out_seq %d of attempt %s was never requested", d.OutSeq, a.ID)
+	}
+	return nil
+}
+
+func applyAttemptParked(s *RunState, r journal.Record, d AttemptParked) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning)
+	if err != nil {
+		return err
+	}
+	if d.Gate == "" {
+		return illegal(r, "no gate")
+	}
+	a.Gate = d.Gate
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptCompleted(s *RunState, r journal.Record, d AttemptCompleted) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning)
+	if err != nil {
+		return err
+	}
+	if d.Offset < a.Cursor.Offset {
+		return illegal(r, "offset %d is before the cursor %d of attempt %s", d.Offset, a.Cursor.Offset, a.ID)
+	}
+	a.Status = AttemptStatusCompleted
+	a.Cursor.Offset = d.Offset
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptCancelRequested(s *RunState, r journal.Record, d AttemptCancelRequested) error {
+	a, err := attemptOf(s, r, AttemptStatusRequested, AttemptStatusRunning, AttemptStatusCompleted)
+	if err != nil {
+		return err
+	}
+	a.Status = AttemptStatusCancelling
+	a.CancelReason = d.Reason
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptExited(s *RunState, r journal.Record, d AttemptExited) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	if a.StartedAt.IsZero() {
+		return illegal(r, "attempt %s never started", a.ID)
+	}
+	if d.Offset < a.Cursor.Offset {
+		return illegal(r, "offset %d is before the cursor %d of attempt %s", d.Offset, a.Cursor.Offset, a.ID)
+	}
+	a.Status = AttemptStatusExited
+	a.Code, a.Signal, a.Stdout = d.Code, d.Signal, d.Stdout
+	a.Cursor.Offset = d.Offset
+	a.EndedAt = r.TS
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+func applyAttemptLost(s *RunState, r journal.Record, d AttemptLost) error {
+	a, err := attemptOf(s, r, AttemptStatusRequested, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	a.Status = AttemptStatusLost
+	a.LostReason = d.Reason
+	a.EndedAt = r.TS
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+// --- gate ---
+
+func applyGateOpened(s *RunState, r journal.Record, d GateOpened) error {
+	if err := wantStatus(s, r, StatusRunning); err != nil {
+		return err
+	}
+	if d.Gate == "" || d.Kind == "" || len(d.Options) == 0 {
+		return illegal(r, "a gate needs an ID, a kind and options")
+	}
+	if g, ok := s.Gates[d.Gate]; ok {
+		return illegal(r, "gate %s is %s, want (none)", d.Gate, g.Status)
+	}
+	s.Gates[d.Gate] = Gate{
+		ID: d.Gate, Kind: d.Kind, Stage: r.Stage, Visit: r.Visit, Attempt: r.Attempt,
+		Subject: d.Subject, Options: d.Options, Prompt: d.Prompt,
+		OpenedAt: r.TS, Expires: d.Expires, Status: GateStatusOpen,
+	}
+	return nil
+}
+
+func applyGateDecided(s *RunState, r journal.Record, d GateDecided) error {
+	if err := wantStatus(s, r, StatusRunning); err != nil {
+		return err
+	}
+	if err := checkDecision(*s, d.Gate, d.Choice, d.Seen); err != nil {
+		return illegal(r, "%v", err)
+	}
+	g := s.Gates[d.Gate]
+	g.Status = GateStatusDecided
+	g.Choice, g.Seen, g.Comment = d.Choice, d.Seen, d.Comment
+	s.Gates[d.Gate] = g
+	return nil
+}
+
+func applyGateClosed[T any](to GateStatus, gateOf func(T) string) func(*RunState, journal.Record, T) error {
+	return func(s *RunState, r journal.Record, d T) error {
+		id := gateOf(d)
+		g, ok := s.Gates[id]
+		if !ok {
+			return illegal(r, "gate %q is (none), want open", id)
+		}
+		if g.Status != GateStatusOpen {
+			return illegal(r, "gate %s is %s, want open", id, g.Status)
+		}
+		g.Status = to
+		s.Gates[id] = g
+		return nil
+	}
+}
+
+// --- effect ---
+
+func effectOf(s *RunState, r journal.Record, ok ...EffectStatus) (Effect, error) {
+	e, found := s.Effects[r.Effect]
+	if !found {
+		return e, illegal(r, "effect %q is (none), want %v", r.Effect, ok)
+	}
+	if !slices.Contains(ok, e.Status) {
+		return e, illegal(r, "effect %s is %s, want %v", r.Effect, e.Status, ok)
+	}
+	return e, nil
+}
+
+func applyEffectRequested(s *RunState, r journal.Record, d EffectRequested) error {
+	if r.Effect == "" || d.Kind == "" {
+		return illegal(r, "an effect needs an ID and a kind")
+	}
+	if err := wantStatus(s, r, StatusPreparing, StatusRunning); err != nil {
+		return err
+	}
+	if r.Stage != "" {
+		if err := checkActiveVisit(s, r); err != nil {
+			return err
+		}
+	}
+	prev, exists := s.Effects[r.Effect]
+	switch {
+	case !exists && d.Try != 1:
+		return illegal(r, "effect %s is (none), so try must be 1, not %d", r.Effect, d.Try)
+	case exists && prev.Status != EffectStatusFailed:
+		return illegal(r, "effect %s is %s, want (none) or failed", r.Effect, prev.Status)
+	case exists && (d.Try != prev.Spec.Try+1 || d.Kind != prev.Spec.Kind):
+		return illegal(r, "effect %s: try %d of %q follows try %d of %q", r.Effect, d.Try, d.Kind, prev.Spec.Try, prev.Spec.Kind)
+	}
+	s.Effects[r.Effect] = Effect{ID: r.Effect, Stage: r.Stage, Visit: r.Visit, Spec: d, Status: EffectStatusRequested}
+	return nil
+}
+
+func applyEffectSucceeded(s *RunState, r journal.Record, d EffectSucceeded) error {
+	e, err := effectOf(s, r, EffectStatusRequested)
+	if err != nil {
+		return err
+	}
+	e.Status, e.Result, e.OutcomeSeq = EffectStatusSucceeded, d.Result, r.Seq
+	s.Effects[e.ID] = e
+	return nil
+}
+
+func applyEffectFailed(s *RunState, r journal.Record, d EffectFailed) error {
+	e, err := effectOf(s, r, EffectStatusRequested)
+	if err != nil {
+		return err
+	}
+	e.Status, e.Error, e.Retryable, e.OutcomeSeq = EffectStatusFailed, d.Error, d.Retryable, r.Seq
+	s.Effects[e.ID] = e
+	return nil
+}
+
+func applyEffectAmbiguous(s *RunState, r journal.Record, d EffectAmbiguous) error {
+	e, err := effectOf(s, r, EffectStatusRequested)
+	if err != nil {
+		return err
+	}
+	e.Status, e.Evidence, e.OutcomeSeq = EffectStatusAmbiguous, d.Evidence, r.Seq
+	s.Effects[e.ID] = e
+	return nil
+}
+
+func applyEffectResolved(s *RunState, r journal.Record, d EffectResolved) error {
+	e, err := effectOf(s, r, EffectStatusAmbiguous)
+	if err != nil {
+		return err
+	}
+	if d.As != "succeeded" && d.As != "failed" {
+		return illegal(r, "resolved as %q, want succeeded or failed", d.As)
+	}
+	e.Status, e.ResolvedAs, e.OutcomeSeq = EffectStatusResolved, d.As, r.Seq
+	s.Effects[e.ID] = e
+	return nil
+}
+
+// --- other ---
+
+func applyArtifactRecorded(s *RunState, r journal.Record, d ArtifactRecorded) error {
+	if d.Name == "" {
+		return illegal(r, "an artifact needs a name")
+	}
+	s.Artifacts[d.Name] = d.Blob
+	return nil
+}

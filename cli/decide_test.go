@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackstay-run/jackstay/engine"
 	"github.com/jackstay-run/jackstay/internal/journal"
@@ -91,5 +92,96 @@ func TestReject(t *testing.T) {
 	waitStatus(t, f.home, f.run, engine.StatusFailed)
 	if c := state(t, f.home, f.run).Gates[g.ID].Comment; c != "not like this" {
 		t.Fatalf("comment %q", c)
+	}
+}
+
+// wfRunOnce is one run-once command stage. Its first attempt waits long
+// enough to be killed; any later one finishes at once.
+const wfRunOnce = `{"version": 1, "stages": [
+  {"id": "ship", "type": "command", "idempotent": false, "timeout": "10m",
+   "run": ["if [ -e ran ]; then echo again; else : > ran; sleep 60; fi"]}
+]}`
+
+// lostRunOnce starts a run of wfRunOnce against a daemon in this process,
+// kills the first attempt's shim and child, and waits for the ambiguity gate
+// that opens. The daemon keeps running.
+func lostRunOnce(t *testing.T) (*fixture, engine.Gate) {
+	t.Helper()
+	f := &fixture{home: newHome(t), repo: initRepo(t, wfRunOnce)}
+	f.env, _, _ = testEnv(t, f.home, f.repo)
+	f.d = startDaemon(t, f.home)
+	r := cliRun(t, f.env, "run", "--detach", "Ship it")
+	if r.code != 0 {
+		t.Fatalf("run: %+v", r)
+	}
+	f.run = strings.Fields(r.out)[0]
+	att := filepath.Join(f.home, "runs", f.run, "attempts", "ship.1.1")
+	eventually(t, 30*time.Second, "the child to start", func() bool {
+		_, err := os.Stat(filepath.Join(att, "child.json"))
+		return err == nil
+	})
+	// Killed before it made "ran", the rerun would wait a minute too.
+	ran := filepath.Join(state(t, f.home, f.run).Worktree, "ran")
+	eventually(t, 30*time.Second, "the child to make "+ran, func() bool {
+		_, err := os.Stat(ran)
+		return err == nil
+	})
+	killAttempts(f.home)
+	g := waitGate(t, f.home, f.run)
+	if g.Kind != engine.GateAmbiguous {
+		t.Fatalf("gate %+v", g)
+	}
+	return f, g
+}
+
+// A lost run-once stage opens an ambiguity gate. approve cannot answer it
+// and says what can; attach without a terminal prints that command; decide
+// sends one of the gate's own options, and the run converges.
+func TestDecideAmbiguousGate(t *testing.T) {
+	f, g := lostRunOnce(t)
+	want := "jackstay decide " + g.ID + " succeeded|failed|rerun"
+	if r := cliRun(t, f.env, "approve", g.ID); r.code != 2 || !strings.Contains(r.errOut, want) {
+		t.Fatalf("approve of an ambiguity gate: %+v", r)
+	}
+	if r := cliRun(t, f.env, "attach", f.run); r.code != 0 || !strings.Contains(r.out, "gate "+g.ID+" open: "+want) {
+		t.Fatalf("attach: %+v", r)
+	}
+	if r := cliRun(t, f.env, "decide", g.ID, "approve"); r.code != 2 || !strings.Contains(r.errOut, "succeeded, failed or rerun") {
+		t.Fatalf("decide with a choice the gate does not offer: %+v", r)
+	}
+	if r := cliRun(t, f.env, "decide", g.ID); r.code != 2 {
+		t.Fatalf("decide with no choice: %+v", r)
+	}
+	r := cliRun(t, f.env, "decide", g.ID, "rerun")
+	if r.code != 0 || !strings.Contains(r.out, "decided "+g.ID+": rerun") {
+		t.Fatalf("decide: %+v", r)
+	}
+	waitStatus(t, f.home, f.run, engine.StatusCompleted)
+	s := state(t, f.home, f.run)
+	if got := s.Gates[g.ID]; got.Choice != engine.ChoiceRerun || got.Seen != g.Subject.Digest {
+		t.Fatalf("gate %+v", got)
+	}
+	if a, ok := s.LatestAttempt("ship", 1); !ok || a.N != 2 || a.Status != engine.AttemptStatusExited || a.Code != 0 {
+		t.Fatalf("latest attempt %+v", a)
+	}
+}
+
+// On a terminal, attach offers an ambiguity gate's own options.
+func TestAttachPromptsAmbiguousGate(t *testing.T) {
+	f, g := lostRunOnce(t)
+	term := &fakeTerm{answers: []string{"a", "rerun"}}
+	env := f.env
+	env.Term = term
+	r := cliRun(t, env, "attach", f.run)
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if len(term.prompts) != 2 || !strings.Contains(term.prompts[0], "succeeded, failed, rerun") {
+		t.Fatalf("prompts %q", term.prompts)
+	}
+	for _, want := range []string{"was lost", "answer succeeded, failed, rerun or d", "decided " + g.ID + ": rerun", "run completed"} {
+		if !strings.Contains(r.out, want) {
+			t.Fatalf("no %q in\n%s", want, r.out)
+		}
 	}
 }

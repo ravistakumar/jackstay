@@ -207,7 +207,7 @@ run_01kf3x…   branch jackstay/add-rate-limiting-3x7q   from main@4c1d2e7
                  [a]pprove  [r]eject  [v]iew diff  [d]etach  >
 ```
 
-Without a terminal it prints `gate approve-spec open: jackstay approve <gate>` instead of prompting.
+Without a terminal it prints `gate approve-spec open: jackstay approve <gate>` instead of prompting. A gate whose options are not approve and reject, such as the ambiguity gate a lost run-once stage opens, is answered with `jackstay decide <gate> <option>` (`succeeded`, `failed` or `rerun`); `attach` prompts with the gate's own options and prints that command when there is no terminal.
 
 ### Trust model, stated plainly
 
@@ -301,7 +301,7 @@ Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping`
 
 `blocked` is derived: an open gate and no live attempt.
 
-- A gate's `subject.digest` is the SHA-256 of a small manifest blob listing exactly what the gate shows: head SHA and patch digest for a diff, blob digests for artifacts and check results (format: `engine/effects` package doc, and `journal-format.md`). A decision must echo it as `seen`, as bare lowercase hex. A lost run-once attempt opens a gate of kind `ambiguous` whose subject is the attempt itself.
+- A gate's `subject.digest` is the SHA-256 of a small manifest blob listing exactly what the gate shows: head SHA and patch digest for a diff, blob digests for artifacts and check results (format: `engine/effects` package doc, and `journal-format.md`). A decision must echo it as `seen`, as bare lowercase hex. A lost run-once attempt opens a gate of kind `ambiguous` whose subject is the attempt itself, with options `succeeded`, `failed` and `rerun`; `jackstay decide <gate> <option>` answers it.
 - A question from `jackstay_ask_human` is a gate of kind `question` whose decision carries the answer text; `jackstay answer` sends `gate.decide`.
 - Gates do not expire unless the workflow sets `expires`; an expired gate fails the run, which rests and can be retried.
 - `command.rejected` goes to the run's journal when the command names an open run, otherwise to the ledger.

@@ -207,6 +207,7 @@ func init() {
 		"gates":   {gatesCmd, "jackstay gates [--json] [run]", "list open gates"},
 		"approve": {approveCmd, "jackstay approve <gate> [--run RUN] [--comment TEXT]", "approve a gate"},
 		"reject":  {rejectCmd, `jackstay reject <gate> [--run RUN] --comment "<why>"`, "reject a gate"},
+		"decide":  {decideCmd, "jackstay decide <gate> <choice> [--run RUN] [--comment TEXT]", "answer a gate with one of its options (succeeded, failed, rerun)"},
 		"show":    {showCmd, "jackstay show [--json] <run>", "show a run and its attempts"},
 		"diff":    {diffCmd, "jackstay diff [--raw] <run> [gate]", "print a gate's patch, or the run's change so far"},
 		"log":     {logCmd, "jackstay log [--raw] <run>", "print a run's journal"},
@@ -219,7 +220,7 @@ func init() {
 }
 
 // Names lists the commands Main runs, in the order Usage shows them.
-var Names = []string{"run", "status", "attach", "gates", "approve", "reject", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
+var Names = []string{"run", "status", "attach", "gates", "approve", "reject", "decide", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
 
 // Has reports whether name is a command Main runs.
 func Has(name string) bool {

@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,8 +23,8 @@ func attachCmd(c *cmd, args []string) int {
 // attachRun follows the run arg names: it prints its transitions so far,
 // then each new one as the journal grows, until the run completes (exit 0),
 // fails or is cancelled (exit 1), or waits at a gate. At a gate it prompts
-// on a terminal; without one (or inside an agent session) it prints how to
-// approve the gate and exits 0.
+// on a terminal with the gate's own options; without one (or inside an
+// agent session) it prints the command that answers the gate and exits 0.
 func attachRun(c *cmd, arg string) int {
 	l, err := readLedger(c.env.Home)
 	if err != nil {
@@ -70,8 +71,12 @@ func attachRun(c *cmd, arg string) int {
 		if gates := s.OpenGates(); s.Blocked() && !prompted[gates[0]] {
 			id := gates[0]
 			prompted[id] = true
+			g := s.Gates[id]
+			if g.Prompt != "" {
+				c.out("gate %s asks: %s", id, oneLine(g.Prompt))
+			}
 			if c.env.Term == nil || c.inAgentSession() {
-				c.out("gate %s open: jackstay approve %s", id, id)
+				c.out("gate %s open: %s", id, decideHint(id, g.Options))
 				return ExitOK
 			}
 			if code, done := c.prompt(v, id); done {
@@ -87,7 +92,10 @@ func attachRun(c *cmd, arg string) int {
 // with code; otherwise it goes on following the run.
 func (c *cmd) prompt(v *runView, id string) (code int, done bool) {
 	g := v.State.Gates[id]
-	gj := gateJSON{Run: v.ID, Gate: id, Kind: g.Kind, Digest: g.Subject.Digest}
+	gj := gateJSON{Run: v.ID, Gate: id, Kind: g.Kind, Digest: g.Subject.Digest, Options: g.Options}
+	if !isApproval(g.Options) {
+		return c.promptOptions(gj)
+	}
 	for {
 		ans, err := c.env.Term.ReadLine(fmt.Sprintf("gate %s: [a]pprove [r]eject [v]iew [d]etach > ", id))
 		if err != nil {
@@ -117,10 +125,34 @@ func (c *cmd) prompt(v *runView, id string) (code int, done bool) {
 				c.out("cannot show gate %s: %v", id, err)
 			}
 		case "d", "detach":
-			c.out("detached; gate %s stays open: jackstay approve %s", id, id)
+			c.out("detached; gate %s stays open: %s", id, decideHint(id, g.Options))
 			return ExitOK, true
 		default:
 			c.out("answer a, r, v or d")
+		}
+	}
+}
+
+// promptOptions asks for one of the options of a gate that is not an
+// approval, such as the succeeded, failed or rerun of an ambiguity gate.
+func (c *cmd) promptOptions(g gateJSON) (code int, done bool) {
+	for {
+		ans, err := c.env.Term.ReadLine(fmt.Sprintf("gate %s: %s or [d]etach > ", g.Gate, strings.Join(g.Options, ", ")))
+		if err != nil {
+			return c.fail("reading the answer: %v", err), true
+		}
+		ans = strings.ToLower(strings.TrimSpace(ans))
+		switch {
+		case slices.Contains(g.Options, ans):
+			if code := sendDecision(c, g, ans, ""); code != ExitOK {
+				return code, true
+			}
+			return ExitOK, false
+		case ans == "d" || ans == "detach":
+			c.out("detached; gate %s stays open: %s", g.Gate, decideHint(g.Gate, g.Options))
+			return ExitOK, true
+		default:
+			c.out("answer %s or d", strings.Join(g.Options, ", "))
 		}
 	}
 }

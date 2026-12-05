@@ -33,26 +33,33 @@ Output and tool calls land in files, so a child keeps working while the daemon i
 
 ```
 daemon.lock                        flock held by the daemon; holds pid, epoch, version
+daemon.log                         the detached daemon's stdout and stderr, appended
 stopped                            written by `jackstay down`; disables self-healing
 daemon.err                         why the last daemon start failed; pauses self-healing until the next command
 inbox/{tmp,new}/cmd_<ulid>.json    commands: run.create, gate.decide (also answers a question), run.cancel, run.retry, daemon.stop
-replies/cmd_<ulid>.json            the daemon's reply (a convenience; the journal is the record)
+inbox/bad/                         commands set aside: <name>.reason, and beside it the file itself unless its body may hold env values
+replies/cmd_<ulid>.json            the daemon's reply (a convenience; the journal is the record); deleted after a day
+replies/.tmp/                      replies being published
 ledger.log                         global chain: daemon epochs; run created / anchored / repaired / sealed
-blobs/sha256/ab/<hex>              content-addressed: workflow, prompts, transcripts, artifacts, what an approver saw
+ledger.log.torn-<ns>               a torn tail cut off the ledger, kept (also runs/<run>/events.log.torn-<ns>)
+blobs/sha256/ab/<hex>              content-addressed, read-only: workflow, env, command output, patches, gate manifests
+blobs/tmp/                         blobs being written
 runs/<run>/events.log              the run's journal
-runs/<run>/env.json                the run's captured environment (0600; removed when the run is sealed)
+runs/<run>/env.json                the run's captured environment (0600; removed once the run is sealed)
 runs/<run>/attempts/<stage>.<visit>.<n>/
                                    launch.json shim.lock child.lock started.json child.json stdout.log stderr.log cancel exit.json
-                                   prompt.md context.json out/<seq>.json in/<seq>.json
+                                   M2: prompt.md context.json out/<seq>.json out/.tmp/ in/<seq>.json in/.tmp/
 worktrees/<run>/                   the run's git worktree, on branch jackstay/<slug>-<id>
 ```
+
+Files are written tmp → fsync → rename, so a crash can also leave short-lived `.<name>.tmp-*` files beside them. Harness git's private `GIT_DIR` (appendix K) lives in the OS temp directory, not here.
 
 ### Journal
 
 - JSON Lines; each line is `<sha256-hex> <json>\n`, so every record checks itself. Each record names the hash of the one before it. Bytes are hashed as stored and never re-encoded.
-- Append is one `write` plus fsync (`os.File.Sync` issues `F_FULLFSYNC` on macOS). A write error fails closed.
+- Append is one `write` plus fsync (`os.File.Sync` issues `F_FULLFSYNC` on macOS). A write error fails closed: the journal refuses further writes, and the daemon stops without writing `daemon.stopped` and exits 1, leaving shims and children running. The next daemon recovers from what is on disk.
 - On open, only a final line with no newline counts as a torn write: it is copied aside, cut off, and the repair is itself logged. Any other damage quarantines that run and names the record; nothing is modified.
-- **Anchors.** The ledger records each run's head hash after every gate decision, at daemon start and when the run is sealed, and every harness commit carries the journal head in a trailer. A shortened or replaced log is therefore caught, fully so once an anchor has left the machine (a pushed branch today, signed checkpoints in M3).
+- **Anchors.** The ledger records each run's head hash after every gate decision, at daemon start and when the run is sealed, and every harness commit carries, in its `Jackstay-Journal` trailer, the hash of the journal record that asked for it. A shortened or replaced log is therefore caught, fully so once an anchor has left the machine (a pushed branch today, signed checkpoints in M3).
 - Other processes read journals without locks, which is how `status`, `attach` and `verify` work with no daemon.
 
 ### Engine
@@ -75,11 +82,14 @@ worktrees/<run>/                   the run's git worktree, on branch jackstay/<s
 | Crash between a side effect and its record | Reconciled by idempotency key; a human is asked if ambiguous. |
 | Crash while handling a command | The inbox file is redelivered and is a no-op the second time. |
 | Torn journal tail | Cut to the last intact record; damaged bytes kept aside; repair logged. |
+| Disk full, or any other journal write error | The daemon fails closed: it exits 1 without writing `daemon.stopped`; shims and children keep running; the command being handled stays in the inbox. A failed daemon writes no `daemon.err`, so shims keep trying to start one (5 s to 5 min backoff); a start on a still-full disk fails and writes `daemon.err` if it can. |
 | Second daemon | Refused by the lock. |
 
 ### Workflow model
 
 Ordered stages of three types: `agent` (a session), `command` (run by the harness) and `gate` (a human decision). Stages can loop back to an earlier one, with a cap.
+
+M1 reads `.jackstay/workflow.json`, the same schema written as JSON, with `command` and `gate` stages only; agent stages, YAML and the built-in default come in M2. The crash demo (`examples/crash-demo/`) has a complete M1 workflow.
 
 ```yaml
 # .jackstay/workflow.yaml — this is also the built-in default
@@ -174,7 +184,7 @@ A stage ends with an explicit `jackstay_complete`. A session that stops without 
 ### Workspace
 
 - One git worktree and branch (`jackstay/<slug>-<id>`) per run, created from the base commit. jackstay never touches your checkout, index or current branch.
-- The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage, attempt and journal head). Commits the agent makes itself are tolerated as long as the branch still descends from the stage's starting commit.
+- The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage and effect, and the hash of the journal record that asked for the commit). Commits the agent makes itself are tolerated as long as the branch still descends from the stage's starting commit.
 - A gate shows `base..head` and stores the patch; an approval names the head SHA and patch digest it saw and is refused if the branch has moved.
 - Checks are run by the harness, so a pass is the harness's observation, not the agent's claim.
 - Worktrees live under the data dir by default; `workspace.root: sibling` puts them beside the repo for projects that use relative paths such as `replace ../other`.
@@ -201,7 +211,15 @@ Without a terminal it prints `gate approve-spec open: jackstay approve <gate>` i
 
 ### Trust model, stated plainly
 
-Locally, jackstay is tamper-evident, not tamper-proof. In M1–M2 an approval is recorded with the OS user who owns the command file and how it arrived. An agent runs as the same OS user, so what stops it forging an approval is its sandbox: with the agent's OS sandbox on (the default wherever the agent CLI has one) it cannot write outside its worktree, and so cannot drop a command into the inbox. Two things weaken that, and the journal records both: an agent whose shell is allow-listed rather than sandboxed, and the verify stage, where the harness runs repo code, including code the agent just wrote, with your rights, as any local CI does. Sandboxed checks and signed approvals (M3) close both. The CLI also refuses to record a decision when it is invoked from inside an agent session. Until signed checkpoints (M3), the chain detects edits but not a wholesale rewrite by someone who can also rewrite the anchors. Approvals from a separate machine, which the agent's machine cannot fake, are what the server and managed product add.
+Locally, jackstay is tamper-evident, not tamper-proof. In M1–M2 an approval is recorded with the OS user who owns the command file and how it arrived. An agent runs as the same OS user, so what stops it forging an approval is its sandbox: with the agent's OS sandbox on (the default wherever the agent CLI has one) it cannot write outside its worktree, and so cannot drop a command into the inbox. Two things weaken that, and the journal records both: an agent whose shell is allow-listed rather than sandboxed, and the verify stage, where the harness runs repo code, including code the agent just wrote, with your rights, as any local CI does. Sandboxed checks and signed approvals (M3) close both. The CLI also refuses to record a decision when it is invoked from inside an agent session, but that check is advisory, not a security boundary: it rests on `JACKSTAY_AGENT=1`, which every attempt's child gets and which a child can unset. Until signed checkpoints (M3), the chain detects edits but not a wholesale rewrite by someone who can also rewrite the anchors. Approvals from a separate machine, which the agent's machine cannot fake, are what the server and managed product add.
+
+The repository's git directory needs the same protection, because the harness runs git there with your rights:
+
+- The agent's sandbox MUST deny writes to the repository's `.git`: the common directory (its `config`, `objects/`, `refs/`, `logs/`) and the `worktrees/` administrative directories. Harness git trusts the repository's config, so that your own filters (git-lfs) and settings still apply.
+- An agent whose shell is not sandboxed can therefore plant a filter driver or other config there that runs code on the harness's next `git add`, or plant files that stall harness git (a FIFO, say). This is the same weakening as above, and the journal records the weaker mode.
+- Harness git on a run's worktree runs only after the attempt's whole process tree has exited (its `child.lock` is free): a process still running could swap a path for a symbolic link between git's check and its use.
+
+In M1 only command stages you wrote run in a worktree, so these matter from M2, when agents do.
 
 
 # Appendix — implementation reference
@@ -238,35 +256,36 @@ func (f *File) Seal() error
 ```
 Errors: `ErrCorrupt` (`*CorruptError{Seq, Offset, Reason}`), `ErrConflict`, `ErrSealed`, `ErrFailed`, `ErrTooLarge`, `ErrLocked`, `ErrRollback`.
 
-- **Write:** marshal once; reject an embedded LF or a record over 1 MiB; one `Write` of the batch on an `O_APPEND` fd; `Sync`; then apply. A size mismatch before writing is `ErrConflict`. A write error fails closed (`ErrFailed`) without truncating. Batches are prefix-durable; `Decide` re-derives the rest.
-- **Open (daemon only):** verify every line: hash, `seq`, `prev`, non-decreasing epoch and ts. Let *rest* be the bytes after the last good record. If *rest* has no LF it is torn: copy it to `events.log.torn-<ns>`, truncate, fsync, and log ledger `run.repaired{bytes, sha256}`. Any other non-empty *rest* is `ErrCorrupt` naming seq `last+1`, with nothing modified. A corrupt run is quarantined; a corrupt ledger refuses startup.
-- **Readers** take no locks and never write: `fstat` once, read to that size, keep the longest prefix of valid frames, treat an LF-less remainder as pending. Readers skip unknown event types; the daemon fails closed on them. A record can be visible a few ms before its fsync, so only the journaled outcome acknowledges a command.
-- **Ledger and runs:** create is ledger-first (`run.created`, then a run genesis whose `prev` is that record's hash). Seal is run-first (terminal record, then ledger `run.sealed{last_seq, head, file_sha256, size}`, chmod 0444). Recovery completes either half. `run.anchored{run, seq, hash}` follows every gate decision and daemon start. The daemon replays the ledger and unsealed runs only.
+- **Write:** marshal once; reject an embedded LF or a record over 1 MiB; one `Write` of the batch on an `O_APPEND` fd; `Sync`; then apply. A size mismatch before writing is `ErrConflict`. A write error fails closed (`ErrFailed`) without truncating. Batches are prefix-durable; `Decide` re-derives the rest. The daemon checks after every inbox poll for a failed ledger or run journal (an append, an anchor, a seal's fsync or its ledger record) and then fails closed itself (recovery matrix, disk full).
+- **Open (daemon only):** verify every line: hash, `seq`, `prev`, non-decreasing epoch and ts. Let *rest* be the bytes after the last good record. If *rest* has no LF and is no longer than one frame it is torn: copy it to `events.log.torn-<ns>`, fsync the copy, truncate, fsync, and log ledger `run.repaired{run, bytes, sha256, saved_as}` (for the ledger itself, `daemon.started.repaired`). Any other non-empty *rest* is `ErrCorrupt` naming seq `last+1`, with nothing modified. A sealed (0444) journal is never repaired: a torn tail there is corruption. A corrupt run is quarantined; a corrupt ledger refuses startup.
+- **Readers** take no locks and never write: `fstat` once, read to that size, keep the longest prefix of valid frames, treat an LF-less remainder as pending. A record can be visible a few ms before its fsync, so only the journaled outcome acknowledges a command.
+- **Unknown event types.** Ledger readers skip types they do not know. A run's records are folded with `Evolve`, which fails on an unknown type, so the daemon poisons the run, the CLI's `status` and `show` stop folding there and report it, and `verify` fails. How a reader can skip a newer run event safely is open (M2).
+- **Ledger and runs:** create is ledger-first (`run.created`, then a run genesis whose `prev` is that record's hash). Seal is run-first (terminal record, then fsync and chmod 0444, then ledger `run.sealed{run, last_seq, head, file_sha256, size}`). Recovery completes either half. `run.anchored{run, seq, hash}` follows every gate decision and daemon start. The daemon replays the ledger and unsealed runs only.
 - **Blobs** go in place before the event that cites them: workflow file, prompts, policy, attempt spec, stdout/stderr and spool files (digested at exit), artifacts, what a gate approver saw. Events hold facts, scalars and `{sha256, size, type}` references, never env values. Deleting a blob that leaked a secret leaves the chain intact.
 - Never re-marshal a record: Go 1.27's JSON encoder differs from earlier toolchains. A future Postgres store keeps the bytes as `bytea`.
 - `Options.NoSync` skips fsync for ordinary tests, since a full flush costs milliseconds per append; crash and soak tests keep it on.
 
-**What `jackstay verify` checks** (M1; this is the contract `docs/journal-format.md` publishes). It exits non-zero and names the first bad record.
+**What `jackstay verify` checks** (M1; `docs/journal-format.md` section 10 publishes it in full). Per run it prints `ok`, or `FAIL` naming the file and the first bad record, plus `note` lines; it exits 1 if anything failed, else 0.
 
-1. Every frame's hash, and the chain, for the ledger and the run.
+1. Every frame's hash, and the chain, for the ledger and the run. An unfinished last line is a note (a write in progress).
 2. The run's genesis points at the ledger's `run.created`; every ledger anchor and the seal (`last_seq`, `head`, `file_sha256`, size) match the run's journal.
-3. Replaying the records through `Evolve` finds no illegal transition.
-4. Every blob the journal cites is present and matches its digest. A missing blob is reported as missing, not as tampering, because deleting a leaked secret is allowed.
-5. Every `gate.decided.seen` equals that gate's subject digest, and the subject manifest matches its blob.
-6. With the repo at hand: every commit the journal records exists with the recorded tree, and its `Jackstay-Journal` trailer names the hash of the `effect.requested` record that asked for it.
+3. Replaying the records through `Evolve` finds no illegal transition. An unknown event type fails here.
+4. Every blob the journal cites, in the fields the event schema defines as references (and those inside a gate manifest), matches its digest. A missing blob is a note, not a failure, and verify still exits 0, because deleting a leaked secret is allowed. A look-alike reference in free-form data is not checked.
+5. Every gate subject's digest is its manifest blob's SHA-256, and every `gate.decided.seen` equals that gate's subject digest.
+6. With the repo at hand: every commit an effect recorded exists, and its trailers name the run (`Jackstay-Run`), the effect (`Jackstay-Effect`) and the hash of one of that effect's `effect.requested` records (`Jackstay-Journal`). The journal records commit SHAs, not trees, so the tree is not checked, nor the committer or `Jackstay-Stage`. Without the repo this is a note ("commits not checked").
 
 ## B. Events and state
 
 IDs inside a run are structural, so `Decide` stays pure: attempt `verify.2.a1`, effect `verify.2.commit`, gate `approve-spec.1`.
 
-Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping` `daemon.stopped` `run.created{run, workflow_digest, repo, base}` `run.anchored` `run.repaired` `run.sealed` `command.rejected{reason}`.
+Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping` `daemon.stopped{epoch}` `run.created{run, genesis, workflow_digest, repo, base, created_by}` `run.anchored{run, seq, hash}` `run.repaired{run, bytes, sha256, saved_as}` `run.sealed{run, last_seq, head, file_sha256, size}` `command.rejected{command, reason, code, run}`. The payloads below are those of `engine/event.go`; agent-only ones (session, progress, tool, parked, completed, budget) are written from M2.
 
 | Group | Run-journal events |
 |---|---|
-| run | `run.created{workflow, repo, base_commit, branch}` `run.recovered{epoch, ledger_seq, ledger_hash}` `run.failed{reason}` `run.retried{stage}` `run.cancel_requested` `run.cancelled` `run.completed` `command.rejected{reason}` |
-| stage | `stage.entered{kind, from{stage, visit, reason}, input_commit}` `stage.succeeded{output_commit}` `stage.failed{class}` |
+| run | `run.created{workflow, workflow_digest, workflow_blob, repo, base_commit, branch, worktree, intent, env_digest}` `run.recovered{epoch, ledger_seq, ledger_hash}` `run.failed{reason}` `run.retried{stage}` `run.cancel_requested{reason}` `run.cancelled` `run.completed{head}` `command.rejected{command, reason, code}` |
+| stage | `stage.entered{kind, from{stage, visit, reason}, input_commit}` `stage.succeeded{output_commit}` `stage.failed{class, reason}` |
 | attempt | `attempt.requested{spec, runner, model, harness, prompt, policy, resume_of, idempotent}` `attempt.started{shim_pid}` `attempt.session_bound{native_session, model, version}` `attempt.progress{offset, usage}` `attempt.tool_requested{out_seq, tool, args}` `attempt.tool_answered{out_seq, answer}` `attempt.parked{gate}` `attempt.completed{offset, result, structured}` `attempt.cancel_requested{reason}` `attempt.exited{code, signal, offset, stdout}` `attempt.lost{reason}` |
-| gate | `gate.opened{when, subject{kind, digest}, options, expires}` `gate.decided{choice, seen, comment}` `gate.expired` `gate.superseded` |
+| gate | `gate.opened{gate, kind, subject{kind, digest, manifest}, options, prompt, expires}` `gate.decided{gate, choice, seen, comment}` `gate.expired{gate}` `gate.superseded{gate}` |
 | effect | `effect.requested{kind, params, try}` `effect.succeeded{result, reconciled}` `effect.failed{error, retryable}` `effect.ambiguous{evidence}` `effect.resolved{as, gate}` |
 | other | `artifact.recorded{name, blob}` `note.added{text}` `budget.exceeded{scope, dim, limit, used}` `budget.extended{limit, gate}` |
 
@@ -282,7 +301,7 @@ Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping`
 
 `blocked` is derived: an open gate and no live attempt.
 
-- A gate's `subject.digest` is the SHA-256 of a small manifest blob listing exactly what the gate shows: head SHA and patch digest for a diff, blob digests for artifacts and check results. A decision must echo it as `seen`.
+- A gate's `subject.digest` is the SHA-256 of a small manifest blob listing exactly what the gate shows: head SHA and patch digest for a diff, blob digests for artifacts and check results (format: `engine/effects` package doc, and `journal-format.md`). A decision must echo it as `seen`, as bare lowercase hex. A lost run-once attempt opens a gate of kind `ambiguous` whose subject is the attempt itself.
 - A question from `jackstay_ask_human` is a gate of kind `question` whose decision carries the answer text; `jackstay answer` sends `gate.decide`.
 - Gates do not expire unless the workflow sets `expires`; an expired gate fails the run, which rests and can be retried.
 - `command.rejected` goes to the run's journal when the command names an open run, otherwise to the ledger.
@@ -329,7 +348,7 @@ func NextWake(s RunState) (time.Time, bool)
 - **Lock probes** use `LOCK_SH|LOCK_NB` and owners retry `LOCK_EX`, so a probe can never make an owner fail to start.
 - **Backpressure:** the directories are the queues. Mailbox and supervisor block on a full actor inbox, progress is coalesced (15 s or a budget threshold), a semaphore caps concurrent attempts, git calls serialise per repo.
 
-**Commands.** The command ID is the inbox file's ULID; `run.create` yields run `run_<ULID>`. It also carries the environment the CLI captured; the daemon writes that to `runs/<run>/env.json` (0600), stores the non-secret part as a blob and journals its digest in `run.created`. State keeps `Seen map[cause]seq`. If `cmd:<id>` is already seen, rewrite the reply from the recorded outcome and unlink. Otherwise append exactly one outcome carrying the cause (`run.created`, `gate.decided`, `run.cancel_requested`, `run.retried`, `daemon.stopping` or `command.rejected`), fsync, write the reply, unlink. Rejections are journaled too, so a redelivered command can never flip its answer. `gate.decided` requires `seen == subject.digest`. The actor is the owner uid of the command file (`fstat` on the opened fd, `O_NOFOLLOW`), `auth: "file-owner"`; names inside the JSON are untrusted. A file that still has two links is mid-publish: it is left for the next poll, never rejected. Commands carry `not_after` so a stale cancel cannot fire days later.
+**Commands.** The command ID is the inbox file's ULID; `run.create` yields run `run_<ULID>`. It also carries the environment the CLI captured; the daemon writes that to `runs/<run>/env.json` (0600), stores the non-secret part as a blob and journals its digest in `run.created`. State keeps `Seen map[cause]seq`. If `cmd:<id>` is already seen, rewrite the reply from the recorded outcome and unlink. Otherwise append exactly one outcome carrying the cause (`run.created`, `gate.decided`, `run.cancel_requested`, `run.retried`, `daemon.stopping` or `command.rejected`), fsync, write the reply, unlink. Rejections are journaled too, so a redelivered command can never flip its answer. `gate.decided` requires `seen == subject.digest`. The actor is the owner uid of the command file (`fstat` on the opened fd, `O_NOFOLLOW`), `auth: "file-owner"`; names inside the JSON are untrusted. A file that still has two links is mid-publish: it is left for the next poll, and set aside only if it still has two links after ten minutes (appendix I). Commands carry `not_after` so a stale cancel cannot fire days later; a run command past it is rejected as expired. (M1's `daemon.stop` ignores it; `jackstay down` writes the `stopped` marker first and removes an unread stop file.)
 
 **Seam to the supervisor.**
 ```go
@@ -364,10 +383,10 @@ The executor always calls `Reconcile`, and `Do` only when it reports not done.
 
 | Effect | Idempotency key | Reconcile | Ambiguity → human |
 |---|---|---|---|
-| Create worktree | run ID: fixed path, branch, pinned base SHA | `git worktree list --porcelain` plus branch ref; finish a partial add | No |
+| Create worktree | run ID: fixed path, branch, pinned base SHA | the repository's worktree registrations, read directly (not with `git worktree list`), plus the branch ref; finish a partial add | No |
 | Start shim (agent) | attempt dir; shim locks, then claims | no claim: not done; lock held: running; lock free with `exit.json`: exited; else lost | No: resume the native session |
 | Run command | same; exports `JACKSTAY_IDEMPOTENCY_KEY` | same | No: re-run |
-| Git commit | trailer `Jackstay-Effect` (plus run, stage, journal head) | search `input..HEAD` for the trailer; a clean tree gives `{sha: HEAD, empty}` | No |
+| Git commit | trailer `Jackstay-Effect` (plus `Jackstay-Run`, `-Stage`, and `-Journal`: the hash of the effect's latest `effect.requested`) | search the stage's input commit up to the run branch's tip for a commit by jackstay whose run, stage and effect trailers match and whose journal trailer is any of the effect's request hashes; a clean tree gives `{sha: <branch tip>, empty}` | No |
 | Run-once command (`idempotent: false`) | attempt dir | `exit.json` or nothing | **Yes**: mark succeeded, mark failed, or re-run |
 | Write artifact | content digest | re-put the blob | No |
 
@@ -391,8 +410,8 @@ A killed daemon can leave a `git` child finishing: treat `index.lock` contention
 - All JSON files are written tmp → fsync → rename → fsync dir.
 - Shim: `SysProcAttr{Setsid:true}`, stdin `/dev/null`. Child: `Setpgid:true`.
 - Cancel and `max_wall_ms` ladder: `interrupt` to the child, then SIGTERM to `-pgid`, then SIGKILL to `-pgid`.
-- Child env is the run's captured environment (`env.json`): the allow-list `PATH HOME USER SHELL LANG LC_* TMPDIR TZ`, the names each runner declares, and the names in workflow `env.pass`, as they were in the shell that ran `jackstay run`. Secrets are captured only for names listed in workflow `env.secret`; they live only in `env.json` (0600, removed at seal), never in the journal or a blob. Agents normally need none, because they use their own stored login. The shim adds `JACKSTAY_AGENT=1`, which is how the CLI knows to refuse decisions.
-- The shim checks every few seconds that `daemon.lock` is held; if not, and there is neither a `stopped` marker nor a `daemon.err`, it starts `jackstay daemon`, backing off from 5 s to 5 min. A daemon whose startup fails writes `daemon.err`; the next CLI command clears it.
+- Child env is the run's captured environment (`env.json`): the allow-list `PATH HOME USER SHELL LANG LC_* TMPDIR TZ`, the names each runner declares, and the names in workflow `env.pass`, as they were in the shell that ran `jackstay run`. Secrets are captured only for names listed in workflow `env.secret`; they live only in `env.json` (0600, removed at seal), never in the journal or a blob. Agents normally need none, because they use their own stored login. The shim sets `JACKSTAY_AGENT=1` last, so no launch file can drop it; the CLI refuses decisions (exit 3) when it is set. It is an advisory marker, not a boundary: a child can unset it (trust model).
+- The shim checks every few seconds that `daemon.lock` is held; if not, and there is neither a `stopped` marker nor a `daemon.err`, it starts `jackstay daemon`, backing off from 5 s to 5 min. A daemon whose startup fails writes `daemon.err`; the next CLI command clears it. A daemon that fails closed on a journal write error writes no `daemon.err`, so shims keep trying to start one.
 - When the child exits, the shim sweeps what is left of the child's process group before it writes `exit.json`.
 
 Daemon verdict for an attempt the journal says is running:
@@ -487,17 +506,23 @@ resume:  codex exec -C <worktree> -s workspace-write resume --json --ignore-user
 
 ## I. Mailboxes (`internal/mailbox`)
 
-Write protocol everywhere: write to `tmp/`, fsync, publish with `link()` (which fails rather than overwrites if the name exists), unlink the `tmp/` name, fsync the directory. A reader leaves a file that still has two links for its next poll, and the daemon sweeps `tmp/` entries older than a minute, which also completes a publish whose writer died halfway. Names sort in order (ULIDs, zero-padded sequence numbers).
+Write protocol everywhere: write to `tmp/`, fsync, publish with `link()` (which fails rather than overwrites if the name exists), unlink the `tmp/` name, fsync the directory. A mailbox without a `tmp/new` split (`replies/`, an attempt's `out/` and `in/`) stages in a `.tmp/` directory inside it. Names sort in order (ULIDs, zero-padded sequence numbers).
+
+- A reader leaves a file that still has two links (published, not yet unlinked from `tmp/`) for its next poll.
+- Every minute the daemon sweeps `inbox/tmp/` and `replies/.tmp/` entries older than a minute. A staged file is created mode 0200 and becomes 0600 only once its data is fsynced: a 0600 file whose message is not yet published is linked in, completing the publish of a writer that died halfway; a 0200 file is torn, and is discarded, never completed; one whose message is already published is removed.
+- An inbox file that still has two links after ten minutes is set aside as "stuck mid-publish".
 
 **Command, CLI → daemon** — `inbox/new/cmd_<ulid>.json`
 ```json
 {"v":1,"id":"cmd_01…","type":"gate.decide","at":"2026-12-05T14:02:11Z","not_after":"2026-12-06T14:02:11Z",
- "via":"cli","args":{"gate":"approve-spec.1","choice":"approve","comment":"","seen":"sha256:9f2c…"}}
+ "via":"cli","run":"run_01…","args":{"gate":"approve-spec.1","choice":"approve","seen":"9f2c…"}}
 ```
 Reply — `replies/cmd_<ulid>.json`: `{"v":1,"id":"cmd_01…","ok":true,"result":{…}}` or `{"ok":false,"error":{"code":"…","message":"…"}}`.
 
 - The daemon polls `inbox/new` (~250 ms). The CLI writes the command first, then makes sure a daemon is running, starting one if `daemon.lock` is free; that clears a `stopped` or `daemon.err` marker. If no daemon can start, the command stays queued and the CLI says so.
-- The reply file is a hint; the journal holds each command's single outcome.
+- The reply file is a hint; the journal holds each command's single outcome. The daemon deletes replies older than a day.
+- `seen` is the gate's subject digest as `gate.opened` journaled it: bare lowercase hex, no `sha256:` prefix. `jackstay approve` copies it from the journal.
+- **Setting aside (`inbox/bad/`).** A file the daemon cannot take as a command (a symlink or directory, oversize, bad name or JSON, unknown version or type, an ID that is not its name, an overlong `via`, stuck mid-publish, or unreadable ten times) is answered `bad_command` when its name is a command ID, and leaves `inbox/bad/<name>.reason`. A command of a type other than `run.create`, or a file that is not regular, is moved beside the reason. Any other body (a `run.create`, or one that cannot be told apart from one) may hold environment values, secrets included, so it is not kept: the reason is written and fsynced first, then the file is unlinked. Nothing deletes `inbox/bad/`; clearing it is yours. (The `mailbox` package alone never deletes a message; the deletion is the daemon's rule.)
 
 **Tool call, agent → daemon** — `attempts/<att>/out/<seq>.json`
 ```json
@@ -531,39 +556,47 @@ scalar := "double" | 'single' | plain          comment := "#" after whitespace
 
 ## K. Git rules (`internal/gitws`)
 
-- `jackstay run` outside a git repository, or in one with no commits, is refused with a clear message.
-- Create: `git worktree add --no-track -b jackstay/<slug>-<id4> <root>/<run> <base_sha>`; idempotent after a crash via `git worktree list --porcelain`. A dirty checkout gets a notice and the run starts from `HEAD`. Then run `workspace.setup` commands.
-- Harness git runs with `GIT_TERMINAL_PROMPT=0 -c core.hooksPath=/dev/null -c commit.gpgsign=false`.
-- Stage boundary, only after the child has exited: `git add -A`; commit if anything is staged; journal `{head_sha, tree_sha}`. Fail the stage with `workspace_diverged` unless `HEAD` is the run branch and descends from the stage's start.
-- Gate material: `base_sha..head_sha`, `--numstat -M`, and a patch (`--binary --full-index`) saved as a blob with its SHA-256 journaled.
-- Base moved: report `rev-list --count` and a `git merge-tree --write-tree` conflict probe (git 2.38+) at the ship gate. No automatic rebase.
-- `retry --fresh` snapshots the failed tree to `refs/jackstay/<run>/failed/<att>`, then resets to the stage start.
-- `jackstay clean`: `worktree remove`, `prune`, delete the refs; the branch is deleted only if merged or forced.
+- git 2.40 or later: the first with `GIT_ATTR_SOURCE`, which gate material needs; older git ignores the variable silently, so it is refused. (`git merge-tree --write-tree` needs 2.38.) A repository whose refs are in reftable is refused: only the files backend is supported.
+- `jackstay run` outside a git repository, or in one with no commits, is refused with a clear message. The run starts from `HEAD`.
+- Create: `git worktree add --no-track -b jackstay/<slug>-<id4> <root>/<run> <base_sha>`; idempotent after a crash by reading the repository's worktree registrations under `<common>/worktrees` directly, without blocking and without following links (not with `git worktree list`). M2: a dirty-checkout notice, then `workspace.setup` commands.
+- Harness git runs with `GIT_TERMINAL_PROMPT=0 -c core.hooksPath=/dev/null -c commit.gpgsign=false -c gc.auto=0 -c core.fsmonitor=false`, and keeps the user's global and repository config (git-lfs and other filters still apply; see the trust model).
+- **Private `GIT_DIR`.** The worktree's administrative directory (`<common>/worktrees/<id>`) is writable by the agent, so nothing read from it chooses a path. For each operation on a run's worktree the harness makes a private `GIT_DIR` in its own temp directory (commondir naming the repository, `HEAD` on the run branch, a private index, `core.splitIndex=false`) and sets `GIT_WORK_TREE` to the worktree path it already has. It first checks that the agent's `.git` file, the admin dir's `commondir` and its `HEAD` still point where git registered them and name the run branch; otherwise the workspace has diverged. It changes only `refs/heads/<run branch>` (by `update-ref <new> <old>`), `refs/jackstay/<run>/…` and objects, and writes back only the agent's index, by rename.
+- **Precondition:** harness git on a run's worktree (commit, reset, snapshot, remove) runs only after the agent's whole process tree has exited (its `child.lock` is free). A process still running could swap a path for a symbolic link between git's check and its use.
+- Stage boundary, only after the child has exited: `git add -A` into the private index; if the tree differs from the branch tip, `commit-tree` with the user as author and `jackstay` as committer, then `update-ref`; journal `{sha}`, or `{sha: <tip>, empty}` for a clean tree. The commit effect fails with `workspace_diverged`, which fails the run, unless the run branch is the agent's `HEAD` and descends from the stage's start.
+- Gate material: `base_sha..head_sha`, `--numstat -M`, and a patch (`--binary --full-index`), with attributes read from an empty tree (`GIT_ATTR_SOURCE`) so the run's own `.gitattributes` cannot change them, saved as a blob with its SHA-256 journaled.
+- Base moved: report `rev-list --count` and a `git merge-tree --write-tree` conflict probe at the ship gate. No automatic rebase. M1 passes no base ref, so `behind` and `conflicts` are zero.
+- `index.lock` held (a git child of a killed daemon finishing): retryable, at most three tries; the lock is never deleted.
+- M2 (in gitws, not yet wired to the CLI): `retry --fresh` snapshots the failed tree to `refs/jackstay/<run>/failed/<att>`, then resets to the stage start; `jackstay clean` runs `worktree remove`, `prune`, deletes the refs, and deletes the branch only if merged or forced.
 
 ## L. Failpoints and crash tests
 
-`failpoint.Hit(name)`, driven by `JACKSTAY_FAILPOINT=name[@n][:kill|torn|enospc]`. The test binary re-execs itself as daemon, shim, tool server or fake agent.
+`failpoint.Hit(name)`, driven by `JACKSTAY_FAILPOINT=name[@n][:kill|torn|enospc]` (a comma-separated list; `n` counts hits from 1; `kill` is the default). `JACKSTAY_FAILPOINT_LOG=<file>` logs every hit. The crash suite, `internal/crashtest`, re-execs its test binary as `jackstay daemon`, `jackstay shim` and the CLI (M2 adds the tool server and the fake agent), drives a run (command stage `build`, gate `approve` showing `[diff, build]`, command stage `ship`), and checks that it converges: completed and sealed, each command run once (plus one per lost attempt where a row allows it), one harness commit per commit effect, one outcome per command, an empty inbox, and `jackstay verify` exiting 0. `TestCrash` has one subtest per registered failpoint and fails if a registered point has no subtest or was never hit. `TestSoak` kills the daemon at random moments with several runs in flight: 8 iterations in the normal suite, `JACKSTAY_SOAK=N` for more (`make soak` runs 100), `JACKSTAY_SOAK_SEED` to replay; `-short` skips the suite.
 
 | Crash point (failpoint) | Recovery | Test |
 |---|---|---|
-| `journal.append.before_write` | event never existed; `Decide` re-derives it; the inbox file remains | `TestCrash/append_before_write` |
-| `journal.append.torn` | tail rule; ledger `run.repaired` | `TestOpenTornTail` |
-| `journal.append.before_sync`, `.after_sync` | record replays; nothing had acted on it | `TestCrash/append_after_sync` |
-| `inbox.after_append`, `inbox.after_reply` | redelivered; cause seen; reply rewritten, unlinked | `TestCrash/inbox_redelivery` |
-| `run.create.after_ledger` | genesis written from the ledger record | `TestCrash/create_after_ledger` |
-| `effect.before_do` | reconcile says not done, then do | `TestCrash/effect_before_do` |
-| `effect.after_do` | reconcile says done, `succeeded{reconciled}`, one commit | `TestCommitReconcile` |
-| `attempt.spawn.after_fork` | claim found; journal started, tail from 0 | `TestCrash/spawn_after_fork` |
-| daemon killed mid-step | shim writes `exit.json`; reattach; command ran once | `TestCrash/kill_during_step` |
-| stream line or `out/<n>` read, not journaled | re-read from the journaled cursor | `TestIngestIdempotent` |
-| `spool.after_answer` | `in/<n>.json` rewritten on reattach | `TestSpoolReplyRewritten` |
-| `run.seal.before_ledger` | recovery seals | `TestCrash/seal_before_ledger` |
-| agent or command dies | exit record, then retry or resume | `TestAttemptExitNonZero` |
-| shim killed, or reboot | lock free, no exit: the daemon signals nothing, waits while `child.lock` is held, then `attempt.lost` | `TestLostRerunsIdempotent`, `TestLostOpensGate`, `TestOrphanFinishesBeforeResume` |
-| disk full | fail closed, daemon exits, shims continue | `TestAppendENOSPC` |
-| mid-file damage | run quarantined, seq named | `TestOpenCorruptMidFile` |
-| tail cut behind an anchor | `ErrRollback` | `TestRollbackDetected` |
-| second daemon; probe during start | `ErrLocked`; owner retries | `TestRestartWhileShimAlive` |
-| publish interrupted between link and unlink | file skipped while it has two links; the sweeper completes it | `TestMailboxHalfPublished` |
-| daemon started from a different shell | a child's environment equals the run's captured one | `TestEnvFromRunNotDaemon` |
-| usage limit reported by the agent | timer journaled; resume after it, across a daemon restart | `TestLimitWaitsThenResumes` |
+| `journal.append.before_write` | event never existed; `Decide` re-derives it; the inbox file remains | `TestCrash/points/journal.append.before_write` |
+| `journal.append.torn` | tail rule; ledger `run.repaired` | `TestCrash/points/journal.append.torn`; `internal/journal` `TestOpenDirRepairsATornRun`, `TestOpenRepairsATornTailAtEveryOffset` |
+| `journal.append.before_sync`, `.after_sync` | record replays; nothing had acted on it | `TestCrash/points/journal.append.before_sync`, `…after_sync` |
+| `inbox.after_append`, `inbox.after_reply` | redelivered; cause seen; reply rewritten, unlinked | `TestCrash/points/inbox.after_append`, `…inbox.after_reply`; `daemon` `TestCrashInboxRedelivery` |
+| `mailbox.publish.before_link` | the daemon's reply is staged, not published; the redelivered command writes it again; the sweeper discards or completes the staged file | `TestCrash/points/mailbox.publish.before_link`; `TestCrashHalfPublishedCommand` (the CLI killed publishing a command) |
+| `mailbox.publish.after_link` | the reply is linked in, its directory not fsynced; redelivered | `TestCrash/points/mailbox.publish.after_link`; `TestCrashHalfPublishedCommand` |
+| `run.create.after_ledger` | genesis written from the ledger record | `TestCrash/points/run.create.after_ledger` |
+| `effect.before_do` | reconcile says not done, then do | `TestCrash/points/effect.before_do`; `engine/effects` `TestEffectFailpoints` |
+| `effect.after_do` | reconcile says done, `succeeded{reconciled}`, one commit | `TestCrash/points/effect.after_do`; `TestEffectFailpoints`, `TestWiringCrashAfterCommit`; `internal/gitws` `TestCommitReconcilesByTrailer` |
+| `attempt.spawn.after_fork` (in the shim, after the child starts, before `child.json`) | the shim died: claim present, lock free, no `exit.json`; the daemon waits until `child.lock` is free, records `attempt.lost`, and re-runs the command after the backoff (a command stage runs twice) | `TestCrash/points/attempt.spawn.after_fork` |
+| daemon killed after the shim claimed the attempt, before `attempt.started` was journaled | the claim is found with the shim alive: `attempt.started` is journaled on reattach; nothing re-runs | `TestCrashENOSPC` (hit 8 is `attempt.started`, never written) |
+| daemon killed mid-step | shim writes `exit.json`; reattach; command ran once | `daemon` `TestCrashKillDuringStep`, `TestShimRestartsKilledDaemon`; `TestSoak`; the crash demo |
+| stream line or `out/<n>` read, not journaled | re-read from the journaled cursor | M2 |
+| `spool.after_answer` | `in/<n>.json` rewritten on reattach | M2 |
+| `run.seal.before_ledger` | recovery seals | `TestCrash/points/run.seal.before_ledger` |
+| agent or command dies | exit record, then retry or resume | `internal/supervisor` `TestNonZeroExit`, `TestSignalledChild`; `engine` `TestGoldenNonZeroExitWithoutOnFailFailsRun` |
+| shim killed, or reboot | lock free, no exit: the daemon signals nothing, waits while `child.lock` is held, then `attempt.lost`; re-run, or a gate for a run-once command | `TestCrash/points/attempt.spawn.after_fork`; `internal/supervisor` `TestShimKilledReattachWaitsForChild`; `engine` `TestGoldenLostIdempotentRetriedWithBackoff`, `TestGoldenLostRunOnceOpensAmbiguityGate` |
+| disk full, or any journal write error (run journal, ledger, anchor, seal) | fail closed: the daemon exits 1 without `daemon.stopped`, shims continue, the command stays in the inbox | `TestCrashENOSPC`, `TestCrashLedgerWriteFailure`; `daemon` `TestJournalWriteFailureFailsClosed`; `internal/journal` `TestENOSPCFailsTheFileClosed`, `TestDirFailed`; `engine` `TestFailedAnchorOrSealPoisonsTheRun` |
+| mid-file damage | run quarantined, seq named | `internal/journal` `TestOpenDirQuarantinesACorruptRun`, `TestOpenRefusesTailsThatAreNotTorn`; `daemon` `TestStartupFailureWritesDaemonErr` |
+| tail cut behind an anchor | `ErrRollback` | `internal/journal` `TestRollbackDetected`, `TestRollbackOfAReplacedRecord` |
+| second daemon; probe during start | `ErrLocked`; owner retries | `daemon` `TestSecondDaemonIsLocked`, `TestSubcommandAlreadyRunning`; `internal/journal` `TestSecondOpenDirIsLocked`, `TestProbeLockNeverMakesTheOwnerFail` |
+| publish interrupted between link and unlink | file skipped while it has two links; the sweeper completes it; set aside after ten minutes | `internal/mailbox` `TestMailboxHalfPublished`, `TestMailboxDiedBeforeLink`, `TestMailboxFlatDiedAfterLink`; `daemon` `TestStuckTwoLinkFileQuarantined`; `TestCrashHalfPublishedCommand` |
+| daemon started from a different shell | a child's environment equals the run's captured one | `daemon` `TestEnvFromRunNotDaemon` |
+| usage limit reported by the agent | timer journaled; resume after it, across a daemon restart | M2 |
+
+Tests named without a package are in `internal/crashtest`.

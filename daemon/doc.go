@@ -16,12 +16,18 @@
 // touched: children keep running and the next daemon reattaches to them.
 //
 // A journal write that fails (journal.ErrFailed: a write or fsync error,
-// such as a full disk) fails the daemon closed. Once an open run is poisoned
-// by one, or handling a command meets one, Run closes the engine and the
-// data directory without daemon.stopped and returns the error, so `jackstay
-// daemon` exits 1. Shims and children keep running; the command being
-// handled stays in the inbox; the next daemon recovers from the journals as
-// they are on disk.
+// such as a full disk) fails the daemon closed. That covers a run journal,
+// the ledger, the ledger anchor after a gate decision, and a seal (the run
+// file's fsync or its ledger run.sealed). Once an open run is poisoned by
+// one, handling a command meets one, or the data directory reports one
+// (journal.Dir.Failed, checked after every poll), Run closes the engine and
+// the data directory without daemon.stopped and returns the error, so
+// `jackstay daemon` exits 1. Shims and children keep running; the command
+// being handled stays in the inbox; the next daemon recovers from the
+// journals as they are on disk. An approval whose anchor failed is already
+// journaled but unanswered: the next daemon answers it from the journal. A
+// daemon that fails closed writes no daemon.err, so shims go on trying to
+// start one with backoff.
 //
 // A daemon going idle looks at the inbox once more before it closes, and
 // again after it has released the lock. A command sent in between found the

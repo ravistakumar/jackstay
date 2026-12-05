@@ -164,7 +164,11 @@ type cmdResult struct {
 // The error is for failures to journal at all, a closed engine, ctx, a
 // poisoned run (ErrPoisoned) or a run that exists and is not open
 // (ErrRunNotOpen): nothing is journaled then, and the command may be
-// retried.
+// retried. One exception: a gate.decided is journaled before the ledger
+// anchor that follows it, so if the anchor fails with journal.ErrFailed,
+// Submit returns that error with the decision already journaled (and the
+// run poisoned). A retry, normally by the next daemon, finds the decision
+// and answers from it.
 func (e *Engine) Submit(ctx context.Context, c Command) (Reply, error) {
 	if e.isClosed() {
 		return Reply{}, ErrClosed

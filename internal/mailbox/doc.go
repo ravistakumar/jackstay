@@ -32,7 +32,9 @@
 // been dealt with. The owner uid is the authenticated sender; whatever names
 // the JSON inside gives are untrusted. Read opens the file O_NOFOLLOW and
 // decides everything from fstat on the open file. A message that cannot be
-// handled is quarantined into bad/ with a note saying why, never deleted.
+// handled is quarantined into bad/ with a note saying why; this package never
+// deletes one. The daemon has its own rule for bodies that may hold secrets
+// (see package daemon): it writes the note and deletes the body instead.
 //
 // # Commands and replies
 //

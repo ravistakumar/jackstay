@@ -12,9 +12,14 @@
 // whose JACKSTAY_FAILPOINT names the point, drives a run (a command stage,
 // a gate showing the diff and the stage's result, a second command stage)
 // while that daemon dies, restarts it without the failpoint, and checks that
-// the run converges: completed and sealed, each command ran once, one
-// harness commit per commit effect, one outcome per command, an empty
-// inbox, and `jackstay verify` exits 0. TestCrashCoverage fails when a
-// registered failpoint was never hit by any subtest. TestSoak kills the
-// daemon at random moments, with several runs in flight, and checks the same.
+// the run converges: completed and sealed, each command ran once plus once
+// per lost attempt (only the attempt.spawn.after_fork subtest, which kills
+// the build stage's shim, allows one), one harness commit per commit effect,
+// one outcome per command, an empty inbox, and `jackstay verify` exits 0.
+// TestCrash also fails when a registered failpoint has no subtest, or was
+// never hit by any of them. TestCrashENOSPC, TestCrashLedgerWriteFailure and
+// TestCrashHalfPublishedCommand cover a full disk and a command whose
+// publish was cut short. TestSoak kills the daemon at random moments, with
+// several runs in flight, and checks the same; JACKSTAY_SOAK sets how many
+// iterations (`make soak` runs 100). -short skips every test here.
 package crashtest

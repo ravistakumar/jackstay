@@ -29,12 +29,58 @@ js="$work/bin/jackstay"
 JACKSTAY_HOME="$work/home"
 export JACKSTAY_HOME
 repo="$work/repo"
+shim_pid=
+
+# stop_steps stops what `jackstay down` leaves running: the shims (from
+# started.json, and $shim_pid) and their steps' process groups (from
+# child.json). Without it, an abort while build runs would leave the shim
+# and its `sleep 5` behind, the shim trying to restart a daemon from a
+# binary that is about to be removed.
+stop_steps() {
+	pids=$shim_pid
+	groups=
+	for f in "$JACKSTAY_HOME"/runs/*/attempts/*/started.json; do
+		[ -f "$f" ] || continue
+		p=$(sed -n 's/.*"shim_pid":\([0-9][0-9]*\).*/\1/p' "$f")
+		[ -n "$p" ] && pids="$pids $p"
+	done
+	for f in "$JACKSTAY_HOME"/runs/*/attempts/*/child.json; do
+		[ -f "$f" ] || continue
+		p=$(sed -n 's/.*"pgid":\([0-9][0-9]*\).*/\1/p' "$f")
+		[ -n "$p" ] && groups="$groups $p"
+	done
+	for p in $groups; do
+		kill -TERM -- "-$p" 2>/dev/null || true
+	done
+	for p in $pids; do
+		kill -TERM "$p" 2>/dev/null || true
+	done
+	# Give them up to 3 seconds to go.
+	tries=15
+	while [ "$tries" -gt 0 ]; do
+		alive=
+		for p in $pids; do
+			kill -0 "$p" 2>/dev/null && alive=1
+		done
+		for p in $groups; do
+			kill -0 -- "-$p" 2>/dev/null && alive=1
+		done
+		[ -n "$alive" ] || return 0
+		tries=$((tries - 1))
+		sleep 0.2
+	done
+}
 
 cleanup() {
 	status=$?
 	trap - EXIT INT TERM
 	if [ -x "$js" ] && [ -d "$JACKSTAY_HOME" ]; then
 		"$js" down >/dev/null 2>&1 || true
+	fi
+	# On success every step has finished; after an abort one may still run.
+	# (Only then: a pid in a finished attempt's file may be someone else's.)
+	if [ "$status" -ne 0 ] && [ -d "$JACKSTAY_HOME" ]; then
+		stop_steps || true
 	fi
 	# Blobs and sealed journals are read-only; make them removable.
 	chmod -R u+w "$work" 2>/dev/null || true

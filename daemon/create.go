@@ -1,0 +1,171 @@
+package daemon
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/gitws"
+	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// CreateArgs are the arguments of a run.create command as the CLI sends
+// them. The daemon turns them into the engine's RunCreated.
+type CreateArgs struct {
+	// Repo is an absolute path inside the user's repository, which must have
+	// at least one commit. The run starts from its HEAD.
+	Repo string `json:"repo"`
+	// Intent is what the run is for, as given to `jackstay run`.
+	Intent string `json:"intent"`
+	// Workflow is the exact bytes of the workflow file (base64 in JSON, so
+	// they survive unchanged; the workflow digest is taken of them).
+	Workflow []byte `json:"workflow"`
+	// Env is the environment the CLI captured for the run's children.
+	Env CreateEnv `json:"env"`
+}
+
+// CreateEnv is the environment captured for a run.
+type CreateEnv struct {
+	// Vars is the children's whole base environment, secrets included. It
+	// is written to runs/<run>/env.json (0600) and nowhere else.
+	Vars map[string]string `json:"vars"`
+	// Secret names the variables in Vars whose values are kept out of the
+	// journal and every blob.
+	Secret []string `json:"secret,omitempty"`
+}
+
+// EnvFile is the name of a run's captured environment under runs/<run>/.
+const EnvFile = "env.json"
+
+// errInvalid marks a run.create that can never be made as sent: it is
+// rejected, not retried.
+var errInvalid = errors.New("daemon: invalid run.create")
+
+func invalidf(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errInvalid, fmt.Sprintf(format, args...))
+}
+
+// prepareCreate does the daemon's part of a run.create with ID cmdID and the
+// CLI's arguments raw: it checks the repository and takes its HEAD as the
+// base, parses the workflow, stores the workflow file and the non-secret
+// environment as blobs, writes runs/<run>/env.json, and returns the
+// RunCreated JSON for the engine. An error matching errInvalid means the
+// command must be rejected; any other error is worth a retry. Everything it
+// does can be done again with the same result, as on redelivery.
+func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMessage) (json.RawMessage, error) {
+	run, err := engine.RunIDFor(cmdID)
+	if err != nil {
+		return nil, invalidf("%v", err)
+	}
+	var a CreateArgs
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil {
+		return nil, invalidf("arguments: %v", err)
+	}
+	if dec.More() {
+		return nil, invalidf("arguments: trailing data")
+	}
+
+	switch {
+	case a.Repo == "":
+		return nil, invalidf("no repo given")
+	case !filepath.IsAbs(a.Repo):
+		return nil, invalidf("repo %q is not an absolute path", a.Repo)
+	}
+	if fi, err := os.Stat(a.Repo); err != nil || !fi.IsDir() {
+		return nil, invalidf("repo %s is not a directory", a.Repo)
+	}
+	root, err := gitws.RepoRoot(a.Repo)
+	if errors.Is(err, gitws.ErrNotRepo) {
+		return nil, invalidf("%v", err)
+	} else if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: %w", err)
+	}
+	base, err := gitws.HeadCommit(root)
+	if errors.Is(err, gitws.ErrNotRepo) || errors.Is(err, gitws.ErrNoCommits) {
+		return nil, invalidf("%v", err)
+	} else if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: %w", err)
+	}
+
+	wf, err := workflow.Parse("workflow", a.Workflow)
+	if err != nil {
+		return nil, invalidf("the workflow: %v", err)
+	}
+	vars := a.Env.Vars
+	if vars == nil {
+		vars = map[string]string{}
+	}
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(vars[k], "\x00") {
+			return nil, invalidf("bad environment variable %q", k)
+		}
+	}
+
+	wfRef, err := blobs.PutBytes(a.Workflow, "application/json")
+	if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: storing the workflow: %w", err)
+	}
+	public := maps.Clone(vars)
+	for _, k := range a.Env.Secret {
+		delete(public, k)
+	}
+	pub, err := json.Marshal(public) // keys sorted: the same bytes every time
+	if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: %w", err)
+	}
+	envRef, err := blobs.PutBytes(pub, "application/json")
+	if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: storing the environment: %w", err)
+	}
+	if err := writeEnv(home, run, vars); err != nil {
+		return nil, err
+	}
+
+	ulid := cmdID[strings.IndexByte(cmdID, '_')+1:]
+	rc := engine.RunCreated{
+		Workflow:       wf,
+		WorkflowDigest: workflow.Digest(a.Workflow),
+		WorkflowBlob:   wfRef,
+		Repo:           root,
+		BaseCommit:     base,
+		Branch:         "jackstay/" + gitws.Slug(a.Intent) + "-" + strings.ToLower(ulid[len(ulid)-4:]),
+		Worktree:       filepath.Join(home, "worktrees", run),
+		Intent:         a.Intent,
+		EnvDigest:      "sha256:" + envRef.SHA256,
+	}
+	out, err := json.Marshal(rc)
+	if err != nil {
+		return nil, fmt.Errorf("daemon: run.create: %w", err)
+	}
+	return out, nil
+}
+
+// writeEnv writes runs/<run>/env.json (0600) atomically and durably.
+func writeEnv(home, run string, vars map[string]string) error {
+	runs := filepath.Join(home, "runs")
+	dir := filepath.Join(runs, run)
+	if _, err := os.Stat(dir); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("daemon: run.create: %w", err)
+		}
+		if err := journal.SyncDir(runs); err != nil {
+			return fmt.Errorf("daemon: run.create: %w", err)
+		}
+	}
+	if err := shim.WriteJSONAtomic(dir, EnvFile, vars); err != nil {
+		return fmt.Errorf("daemon: run.create: %w", err)
+	}
+	return nil
+}

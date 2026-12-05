@@ -1,0 +1,185 @@
+package daemon
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// prepareCreate turns the CLI's args into the RunCreated the engine takes,
+// writes env.json and stores the workflow and the non-secret environment.
+func TestPrepareCreate(t *testing.T) {
+	home := newHome(t, true)
+	repo, base := initRepo(t)
+	blobs := blob.New(home)
+	cmdID := id.New("cmd")
+	args := CreateArgs{
+		Repo: filepath.Join(repo, "."), Intent: "Fix the parser", Workflow: []byte(wfBuildGate),
+		Env: CreateEnv{Vars: map[string]string{"PATH": "/bin", "A": "1", "KEY": "secret!"}, Secret: []string{"KEY", "ABSENT"}},
+	}
+	raw, _ := json.Marshal(args)
+	out, err := prepareCreate(home, blobs, cmdID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rc engine.RunCreated
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := engine.RunIDFor(cmdID)
+	want := engine.RunCreated{
+		WorkflowDigest: workflow.Digest([]byte(wfBuildGate)),
+		Repo:           repo, BaseCommit: base,
+		Branch:   "jackstay/fix-the-parser-" + strings.ToLower(cmdID[len(cmdID)-4:]),
+		Worktree: filepath.Join(home, "worktrees", run),
+		Intent:   "Fix the parser",
+	}
+	if rc.WorkflowDigest != want.WorkflowDigest || rc.Repo != want.Repo || rc.BaseCommit != want.BaseCommit ||
+		rc.Branch != want.Branch || rc.Worktree != want.Worktree || rc.Intent != want.Intent {
+		t.Fatalf("RunCreated %+v\nwant %+v", rc, want)
+	}
+	if rc.Workflow == nil || len(rc.Workflow.Stages) != 2 {
+		t.Fatalf("workflow %+v", rc.Workflow)
+	}
+	// The workflow blob holds the file's exact bytes.
+	if got := readBlob(t, blobs, rc.WorkflowBlob.SHA256); got != wfBuildGate {
+		t.Fatalf("workflow blob %q", got)
+	}
+	// The env blob holds only the non-secret vars, and the digest names it.
+	if rc.EnvDigest != "sha256:"+sha(t, blobs, rc.EnvDigest) {
+		t.Fatalf("env digest %q", rc.EnvDigest)
+	}
+	envBlob := readBlob(t, blobs, strings.TrimPrefix(rc.EnvDigest, "sha256:"))
+	if envBlob != `{"A":"1","PATH":"/bin"}` {
+		t.Fatalf("env blob %q", envBlob)
+	}
+	envPath := filepath.Join(home, "runs", run, "env.json")
+	env1, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(env1) != "{\"A\":\"1\",\"KEY\":\"secret!\",\"PATH\":\"/bin\"}\n" {
+		t.Fatalf("env.json %q", env1)
+	}
+	if fi, _ := os.Stat(envPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("env.json mode %v", fi.Mode().Perm())
+	}
+
+	// Again, as on redelivery: the same bytes everywhere.
+	out2, err := prepareCreate(home, blobs, cmdID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env2, _ := os.ReadFile(envPath)
+	if !bytes.Equal(out, out2) || !bytes.Equal(env1, env2) {
+		t.Fatalf("a second preparation differs:\n%s\n%s", out, out2)
+	}
+}
+
+// sha checks that digest names a stored blob and returns its hex.
+func sha(t *testing.T, blobs *blob.Store, digest string) string {
+	t.Helper()
+	h := strings.TrimPrefix(digest, "sha256:")
+	if _, err := os.Stat(blobs.Path(h)); err != nil {
+		t.Fatalf("blob %s: %v", digest, err)
+	}
+	return h
+}
+
+func readBlob(t *testing.T, blobs *blob.Store, h string) string {
+	t.Helper()
+	b, err := os.ReadFile(blobs.Path(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Invalid run.create arguments are an invalid-command error that says why,
+// and leave no env.json behind.
+func TestPrepareCreateInvalid(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	empty := filepath.Join(t.TempDir(), "empty")
+	os.MkdirAll(empty, 0o755)
+	gitT(t, empty, "init", "-q", "--template=")
+	notRepo := t.TempDir()
+	ok := CreateArgs{Repo: repo, Intent: "x", Workflow: []byte(wfBuildGate), Env: CreateEnv{Vars: testVars(nil)}}
+	cases := map[string]struct {
+		raw  func() []byte
+		want string
+	}{
+		"not a repo":    {func() []byte { a := ok; a.Repo = notRepo; return mustJSON(a) }, "not a git repository"},
+		"no commits":    {func() []byte { a := ok; a.Repo = empty; return mustJSON(a) }, "no commits"},
+		"bad workflow":  {func() []byte { a := ok; a.Workflow = []byte(`{"version": 1, "stages": []}`); return mustJSON(a) }, "workflow"},
+		"no repo":       {func() []byte { a := ok; a.Repo = ""; return mustJSON(a) }, "repo"},
+		"relative repo": {func() []byte { a := ok; a.Repo = "repo"; return mustJSON(a) }, "absolute"},
+		"bad env name":  {func() []byte { a := ok; a.Env.Vars = map[string]string{"A=B": "x"}; return mustJSON(a) }, "environment"},
+		"unknown field": {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
+		"not JSON":      {func() []byte { return []byte(`[`) }, "arguments"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cmdID := id.New("cmd")
+			_, err := prepareCreate(home, blob.New(home), cmdID, c.raw())
+			if !errors.Is(err, errInvalid) {
+				t.Fatalf("err = %v, want errInvalid", err)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, c.want)
+			}
+			run, _ := engine.RunIDFor(cmdID)
+			if _, err := os.Stat(filepath.Join(home, "runs", run)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the run dir exists: %v", err)
+			}
+		})
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// A run.create the daemon refuses is rejected in the ledger, with a reply
+// that says why, and a redelivery gets the same rejection.
+func TestCreateRejectedThroughTheLedger(t *testing.T) {
+	home := newHome(t, true)
+	startInProc(t, home, nil)
+	c := sendCreate(t, home, t.TempDir(), "x", wfBuildGate, testVars(nil), nil)
+	r := waitReply(t, home, c.ID, 10*time.Second)
+	if r.OK || r.Error == nil || r.Error.Code != "bad_command" || !strings.Contains(r.Error.Message, "not a git repository") {
+		t.Fatalf("reply %+v %+v", r, r.Error)
+	}
+	rej := ledgerRecords(t, home, engine.EventCommandRejected)
+	if len(rej) != 1 || rej[0].Cause != "cmd:"+c.ID {
+		t.Fatalf("ledger rejections %v", rej)
+	}
+	run, _ := engine.RunIDFor(c.ID)
+	if _, err := os.Stat(filepath.Join(home, "runs", run, "env.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("env.json of a rejected run: %v", err)
+	}
+	os.Remove(filepath.Join(home, "replies", c.ID+".json"))
+	resend(t, home, c)
+	again := waitReply(t, home, c.ID, 10*time.Second)
+	if again.OK || again.Error.Code != "bad_command" {
+		t.Fatalf("redelivered reply %+v", again.Error)
+	}
+	if n := len(ledgerRecords(t, home, engine.EventCommandRejected)); n != 1 {
+		t.Fatalf("%d rejections after redelivery, want 1", n)
+	}
+}

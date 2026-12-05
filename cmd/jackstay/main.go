@@ -9,8 +9,12 @@ import (
 	"io"
 	"os"
 
+	"github.com/jackstay-run/jackstay/daemon"
 	"github.com/jackstay-run/jackstay/internal/shim"
 )
+
+// version is the jackstay version, recorded by the daemon in the ledger.
+var version = "dev"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -28,6 +32,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return shim.Run(args[1])
+	case "daemon":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "usage: jackstay daemon")
+			return 2
+		}
+		return daemon.Main(version, stderr)
 	}
 	fmt.Fprintf(stderr, "jackstay: unknown command %q\n\n%s\n", args[0], usage)
 	return 2
@@ -37,4 +47,6 @@ const usage = `usage: jackstay <command> [arguments]
 
 jackstay is under construction. Commands so far:
 
+  daemon               run the daemon for $JACKSTAY_HOME (default ~/.jackstay);
+                       commands start it when they need it
   shim <attempt-dir>   supervise one child process (started by the daemon)`

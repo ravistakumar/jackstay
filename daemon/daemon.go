@@ -1,0 +1,235 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/engine/effects"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/gitws"
+	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/internal/supervisor"
+)
+
+// Defaults for Options.
+const (
+	DefaultPoll      = 250 * time.Millisecond
+	DefaultIdleAfter = 60 * time.Second
+)
+
+// Options configure Run.
+type Options struct {
+	// Home is the data directory. Required; made absolute.
+	Home string
+	// Exe is the jackstay binary shims are started from; it defaults to
+	// os.Executable.
+	Exe string
+	// Version is recorded in daemon.started and daemon.lock.
+	Version string
+	// Poll is how often the inbox is read; DefaultPoll if zero.
+	Poll time.Duration
+	// IdleAfter is how long the daemon stays with nothing to do before it
+	// exits; DefaultIdleAfter if zero.
+	IdleAfter time.Duration
+	// NoSync skips the journals' fsyncs. Tests only.
+	NoSync bool
+	// Now is the journals' and the engine's clock; time.Now if nil.
+	Now func() time.Time
+	// Logf logs; log.Printf if nil.
+	Logf func(string, ...any)
+}
+
+// Run is the daemon: it opens the data directory (taking the lock), starts
+// the engine over the run journals with the shim supervisor and the git
+// effect executor, and handles the inbox until ctx ends, a daemon.stop is
+// accepted, or it has been idle for IdleAfter. It then stops cleanly: the
+// engine is closed, the ledger gets daemon.stopped and the lock is released;
+// shims and their children are left running.
+//
+// If another daemon holds the lock, Run returns an error matching
+// journal.ErrLocked. Any other failure to start is written to
+// home/daemon.err and returned; a start that works removes daemon.err.
+func Run(ctx context.Context, opt Options) error {
+	if opt.Home == "" {
+		return errors.New("daemon: no data directory")
+	}
+	home, err := filepath.Abs(opt.Home)
+	if err != nil {
+		return fmt.Errorf("daemon: %w", err)
+	}
+	if opt.Exe == "" {
+		if opt.Exe, err = os.Executable(); err != nil {
+			return startFailed(home, err)
+		}
+	}
+	if opt.Poll <= 0 {
+		opt.Poll = DefaultPoll
+	}
+	if opt.IdleAfter <= 0 {
+		opt.IdleAfter = DefaultIdleAfter
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Logf == nil {
+		opt.Logf = log.Printf
+	}
+
+	dir, err := journal.OpenDir(home, journal.DirOptions{Version: opt.Version, NoSync: opt.NoSync, Now: opt.Now})
+	if errors.Is(err, journal.ErrLocked) {
+		return fmt.Errorf("daemon: %w", err)
+	}
+	if err != nil {
+		return startFailed(home, err)
+	}
+	eng, err := start(home, dir, opt)
+	if err != nil {
+		dir.Close(false)
+		return startFailed(home, err)
+	}
+	if err := os.Remove(filepath.Join(home, ErrFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		opt.Logf("daemon: removing %s: %v", ErrFile, err)
+	}
+	opt.Logf("daemon: started (epoch %d, pid %d)", dir.Epoch(), os.Getpid())
+
+	why := loop(ctx, home, eng, dir, opt)
+	opt.Logf("daemon: stopping: %s", why)
+	eng.Close()
+	if err := dir.Close(true); err != nil {
+		return fmt.Errorf("daemon: stopping: %w", err)
+	}
+	return nil
+}
+
+// start checks git, makes the inbox and replies directories and opens the
+// engine.
+func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
+	if err := gitws.CheckVersion(context.Background()); err != nil {
+		return nil, err
+	}
+	for _, d := range []string{"inbox/tmp", "inbox/new", "replies"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	blobs := blob.New(home)
+	return engine.Open(context.Background(), engine.Options{
+		Store:      engine.NewDirStore(dir, home),
+		Supervisor: supervisor.New(supervisor.Options{Home: home, Exe: opt.Exe, Blobs: blobs, Logf: opt.Logf}),
+		Effects:    effects.New(effects.Options{Blobs: blobs, Logf: opt.Logf}),
+		Now:        opt.Now,
+		Logf:       opt.Logf,
+	})
+}
+
+// loop handles the inbox until the daemon is to stop, and says why.
+func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) string {
+	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Logf)
+	tick := time.NewTicker(opt.Poll)
+	defer tick.Stop()
+	var idleSince time.Time
+	for {
+		pending, stop := in.poll()
+		if stop {
+			break
+		}
+		in.removeSealedEnv()
+		in.maybeSweep()
+		if now := time.Now(); eng.Idle() && !pending {
+			if idleSince.IsZero() {
+				idleSince = now
+			}
+			if now.Sub(idleSince) >= opt.IdleAfter {
+				return fmt.Sprintf("idle for %s", opt.IdleAfter)
+			}
+		} else {
+			idleSince = time.Time{}
+		}
+		select {
+		case <-ctx.Done():
+			return "asked to stop"
+		case <-eng.Stopping():
+			return engine.CmdDaemonStop
+		case <-tick.C:
+		}
+	}
+	select {
+	case <-eng.Stopping():
+		return engine.CmdDaemonStop
+	default:
+		return "asked to stop"
+	}
+}
+
+// startFailed writes err to home/daemon.err, atomically, and returns it.
+func startFailed(home string, err error) error {
+	err = fmt.Errorf("daemon: starting: %w", err)
+	tmp, werr := os.CreateTemp(home, "."+ErrFile+".tmp-*")
+	if werr == nil {
+		_, werr = tmp.WriteString(err.Error() + "\n")
+		if werr == nil {
+			werr = tmp.Sync()
+		}
+		if cerr := tmp.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr == nil {
+			werr = os.Rename(tmp.Name(), filepath.Join(home, ErrFile))
+		}
+		if werr != nil {
+			os.Remove(tmp.Name())
+		} else {
+			journal.SyncDir(home)
+		}
+	}
+	if werr != nil {
+		return errors.Join(err, fmt.Errorf("daemon: writing %s: %w", ErrFile, werr))
+	}
+	return err
+}
+
+// Main is `jackstay daemon`: it runs the daemon for the data directory named
+// by JACKSTAY_HOME (default ~/.jackstay), with this executable for shims,
+// until SIGINT or SIGTERM, a daemon.stop or idleness, logging to stderr. It
+// returns the exit code: 0 after a clean stop or when a daemon is already
+// running, 1 on an error.
+func Main(version string, stderr io.Writer) int {
+	logger := log.New(stderr, "", log.LstdFlags|log.Lmicroseconds)
+	home := os.Getenv("JACKSTAY_HOME")
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			logger.Printf("jackstay daemon: no data directory: %v", err)
+			return 1
+		}
+		home = filepath.Join(h, ".jackstay")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		logger.Printf("jackstay daemon: %v", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf})
+	switch {
+	case errors.Is(err, journal.ErrLocked):
+		_, info, _ := journal.ProbeLock(home)
+		logger.Printf("jackstay daemon: already running (pid %d)", info.PID)
+		return 0
+	case err != nil:
+		logger.Printf("jackstay daemon: %v", err)
+		return 1
+	}
+	return 0
+}

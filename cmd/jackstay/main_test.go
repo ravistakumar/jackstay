@@ -59,3 +59,33 @@ func TestShimRunsTheShim(t *testing.T) {
 		t.Fatalf("shim wrote to the terminal: %q %q", out.String(), errOut.String())
 	}
 }
+
+func TestDaemonTakesNoArguments(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"daemon", "x"}, &out, &errOut); code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "usage: jackstay daemon") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+// A daemon that cannot start exits 1 and leaves daemon.err, which shows
+// the subcommand reaches the daemon with JACKSTAY_HOME.
+func TestDaemonStartFailureExitsOne(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "ledger.log"), []byte("garbage\nmore\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JACKSTAY_HOME", home)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"daemon"}, &out, &errOut); code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr %q", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, "daemon.err")); err != nil {
+		t.Fatalf("daemon.err: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "ledger") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}

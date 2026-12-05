@@ -150,7 +150,7 @@ var afterIdle func()
 // loop handles the inbox until the daemon is to stop, and says why; idle
 // reports that it stopped for idleness.
 func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) (why string, idle bool) {
-	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Logf)
+	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Now, opt.Logf)
 	tick := time.NewTicker(opt.Poll)
 	defer tick.Stop()
 	var idleSince time.Time
@@ -165,13 +165,19 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 			if idleSince.IsZero() {
 				idleSince = now
 			}
-			// One last look before going: a command may have come since
-			// the poll; if so, the next poll takes it.
-			if now.Sub(idleSince) >= opt.IdleAfter && !inboxNonEmpty(in.q) {
-				if afterIdle != nil {
-					afterIdle()
+			if now.Sub(idleSince) >= opt.IdleAfter {
+				// One last look before going: a command may have come
+				// since the poll. If so, the next poll takes it and the
+				// idle clock starts again: handling it can leave the
+				// engine idle for a moment before its work is journaled.
+				if finalLook(in.q) {
+					idleSince = time.Time{}
+				} else {
+					if afterIdle != nil {
+						afterIdle()
+					}
+					return fmt.Sprintf("idle for %s", opt.IdleAfter), true
 				}
-				return fmt.Sprintf("idle for %s", opt.IdleAfter), true
 			}
 		} else {
 			idleSince = time.Time{}
@@ -190,6 +196,18 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 	default:
 		return "asked to stop", false
 	}
+}
+
+// beforeFinalLook, if set, runs just before the last look at the inbox
+// before going idle. Tests use it.
+var beforeFinalLook func()
+
+// finalLook is the last look at the inbox before going idle.
+func finalLook(q mailbox.Queue) bool {
+	if beforeFinalLook != nil {
+		beforeFinalLook()
+	}
+	return inboxNonEmpty(q)
 }
 
 // inboxNonEmpty reports whether inbox/new lists anything.

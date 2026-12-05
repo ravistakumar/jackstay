@@ -19,8 +19,8 @@ import (
 	"github.com/jackstay-run/jackstay/internal/mailbox"
 )
 
-// Tuning of the inbox's housekeeping. Variables, so tests can shorten them;
-// Run reads them once at start.
+// Tuning of the inbox's housekeeping. Variables, so tests can change them;
+// each Run copies them when it starts.
 var (
 	// sweepEvery is how often the sweeper runs.
 	sweepEvery = time.Minute
@@ -79,9 +79,11 @@ type inbox struct {
 	eng   *engine.Engine
 	dir   *journal.Dir
 	blobs *blob.Store
+	now   func() time.Time
 	logf  func(string, ...any)
 
 	sweepEvery, stuckAfter time.Duration
+	maxReadFailures        int
 
 	backoff   map[string]*retry    // file name -> when to try it again
 	readFails map[string]int       // file name -> failed reads in a row
@@ -94,10 +96,10 @@ type inbox struct {
 	listNext  retry
 }
 
-func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, blobs *blob.Store, logf func(string, ...any)) *inbox {
+func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, blobs *blob.Store, now func() time.Time, logf func(string, ...any)) *inbox {
 	return &inbox{
-		ctx: ctx, home: home, q: mailbox.Inbox(home), eng: eng, dir: dir, blobs: blobs, logf: logf,
-		sweepEvery: sweepEvery, stuckAfter: stuckAfter,
+		ctx: ctx, home: home, q: mailbox.Inbox(home), eng: eng, dir: dir, blobs: blobs, now: now, logf: logf,
+		sweepEvery: sweepEvery, stuckAfter: stuckAfter, maxReadFailures: maxReadFailures,
 		backoff: map[string]*retry{}, readFails: map[string]int{}, twoLinks: map[string]time.Time{},
 	}
 }
@@ -111,7 +113,7 @@ func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal
 // over a passing failure, until maxReadFailures tries in a row have failed.
 func (in *inbox) poll() (pending, stop bool) {
 	if in.listFails > 0 && time.Now().Before(in.listNext.next) {
-		return in.listFails < maxReadFailures, false
+		return in.listFails < in.maxReadFailures, false
 	}
 	names, err := in.q.List()
 	if err != nil {
@@ -119,7 +121,7 @@ func (in *inbox) poll() (pending, stop bool) {
 		in.listNext.delay = nextDelay(in.listNext.delay)
 		in.listNext.next = time.Now().Add(in.listNext.delay)
 		in.logf("daemon: listing the inbox (failure %d, next try in %s): %v", in.listFails, in.listNext.delay, err)
-		return in.listFails < maxReadFailures, false
+		return in.listFails < in.maxReadFailures, false
 	}
 	in.listFails, in.listNext = 0, retry{}
 	for n := range in.backoff {
@@ -177,7 +179,7 @@ func (in *inbox) handle(name string) (kept, stop bool) {
 		in.readFails[name]++
 		n := in.readFails[name]
 		in.logf("daemon: reading inbox file %s (failure %d): %v", name, n, err)
-		if n >= maxReadFailures {
+		if n >= in.maxReadFailures {
 			delete(in.readFails, name)
 			return in.reject(name, fmt.Sprintf("unreadable after %d tries: %v", n, err), true), false
 		}
@@ -234,10 +236,13 @@ func cmdIDOf(name string) (string, bool) {
 	return base, true
 }
 
-// reject quarantines an inbox file that is not a command, answering
-// bad_command first if its name is a command ID. With scrub, the
-// quarantined body is then deleted and only its .reason kept: it may hold
-// environment values. kept reports whether the file is still in inbox/new.
+// reject sets aside an inbox file that is not a command, answering
+// bad_command first if its name is a command ID. Without scrub the file is
+// moved to inbox/bad beside its .reason. With scrub its body, which may hold
+// environment values, is not kept: the .reason is written and flushed in
+// inbox/bad, then the file is unlinked from inbox/new and the directory
+// flushed. A crash between the two leaves the file in inbox/new, to be
+// rejected again. kept reports whether the file is still in inbox/new.
 func (in *inbox) reject(name, reason string, scrub bool) bool {
 	in.logf("daemon: inbox file %s is not a command: %s", name, reason)
 	if cmdID, ok := cmdIDOf(name); ok {
@@ -246,44 +251,67 @@ func (in *inbox) reject(name, reason string, scrub bool) bool {
 			in.logf("daemon: replying to %s: %v", cmdID, err)
 		}
 	}
-	before, err := os.Lstat(filepath.Join(in.q.Dir, "new", name))
+	src := filepath.Join(in.q.Dir, "new", name)
+	fi, err := os.Lstat(src)
 	if err != nil {
 		return !errors.Is(err, fs.ErrNotExist)
 	}
-	if err := in.q.Quarantine(name, reason); err != nil {
+	if !scrub || !fi.Mode().IsRegular() {
+		if err := in.q.Quarantine(name, reason); err != nil {
+			in.logf("daemon: quarantining inbox file %s: %v", name, err)
+			return true
+		}
+		return false
+	}
+	if err := in.writeReason(name, reason+"\nbody deleted: it may hold environment values"); err != nil {
 		in.logf("daemon: quarantining inbox file %s: %v", name, err)
 		return true
 	}
-	if scrub && before.Mode().IsRegular() {
-		in.scrub(name, before)
+	if err := os.Remove(src); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		in.logf("daemon: deleting inbox file %s: %v", name, err)
+		return true
+	}
+	if err := journal.SyncDir(filepath.Dir(src)); err != nil {
+		in.logf("daemon: %v", err)
 	}
 	return false
 }
 
-// scrub deletes the body of the file quarantined as bad/<name>, or
-// bad/<name>.<n> when that name was taken, which is the same file as before.
-func (in *inbox) scrub(name string, before fs.FileInfo) {
+// writeReason writes bad/<name>.reason, or bad/<name>.<n>.reason when that
+// name is taken, as Queue.Quarantine names its files, and flushes it and
+// bad/.
+func (in *inbox) writeReason(name, reason string) error {
 	bad := filepath.Join(in.q.Dir, "bad")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		return err
+	}
 	for i := 0; i < 1000; i++ {
 		p := filepath.Join(bad, name)
 		if i > 0 {
 			p += fmt.Sprintf(".%d", i)
 		}
-		fi, err := os.Lstat(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			if _, rerr := os.Lstat(p + ".reason"); errors.Is(rerr, fs.ErrNotExist) {
-				break // past the last name Quarantine could have used
-			}
+		_, err1 := os.Lstat(p)
+		_, err2 := os.Lstat(p + ".reason")
+		if !errors.Is(err1, fs.ErrNotExist) || !errors.Is(err2, fs.ErrNotExist) {
 			continue
 		}
-		if err == nil && os.SameFile(before, fi) {
-			if err := os.Remove(p); err != nil {
-				in.logf("daemon: deleting the quarantined body of %s: %v", name, err)
-			}
-			return
+		f, err := os.OpenFile(p+".reason", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
 		}
+		_, err = f.WriteString(reason + "\nquarantined at " + time.Now().UTC().Format(time.RFC3339) + "\n")
+		if err == nil {
+			err = f.Sync()
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		return journal.SyncDir(bad)
 	}
-	in.logf("daemon: cannot find the quarantined body of %s to delete it", name)
+	return fmt.Errorf("daemon: no free name for %s in %s", name, bad)
 }
 
 // submit hands a command to the engine and answers it.
@@ -294,7 +322,13 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 	}
 	var invalid error
 	var envPath string
-	if c.Type == engine.CmdRunCreate {
+	expired := !c.NotAfter.IsZero() && in.now().After(c.NotAfter)
+	if c.Type == engine.CmdRunCreate && expired {
+		// Not prepared: nothing is stored or written for it. The engine
+		// checks NotAfter before it looks at the arguments, and rejects
+		// it as expired in the ledger.
+		ec.Args = json.RawMessage(`{}`)
+	} else if c.Type == engine.CmdRunCreate {
 		args, err := prepareCreate(in.home, in.blobs, c.ID, c.Args, !in.handledBefore(c.ID))
 		if afterPrepare != nil {
 			afterPrepare()

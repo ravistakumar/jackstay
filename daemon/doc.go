@@ -52,11 +52,17 @@
 // reads; a failing listing of inbox/new backs off too, and after 10 failures
 // in a row no longer keeps the daemon from going idle.
 //
-// A quarantined file keeps its reason, in inbox/bad/<name>.reason, whose
-// name carries the command ID. Its body is deleted, unless it decoded as a
-// command of a type other than run.create (or is not a regular file): a
-// run.create, or a body that cannot be told apart from one, may hold
-// environment values, secrets included.
+// A file set aside always leaves inbox/bad/<name>.reason, whose name
+// carries the command ID. A file that decoded as a command of a type other
+// than run.create, or that is not a regular file, is moved beside it. Any
+// other body (a run.create, or one that cannot be told apart from one) may
+// hold environment values, secrets included, and is not kept: the reason is
+// written and flushed first, then the file is unlinked from inbox/new. A
+// crash in between leaves it in inbox/new to be rejected again; it is never
+// moved, so no copy of it lands in inbox/bad.
+//
+// An expired run.create (past its not_after) is rejected as expired without
+// being prepared: no env.json and no blob is written for it.
 //
 // A redelivered run.create whose run exists, or which the ledger already
 // answered, does not write env.json again.

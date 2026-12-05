@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,9 @@ func TestWorkflowSecretsAreSecret(t *testing.T) {
 // retried with backoff, not every poll, and quarantined after a few tries,
 // so it neither floods the log nor keeps the daemon from going idle.
 func TestUnreadableFileBacksOffThenQuarantined(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a mode-0 file")
+	}
 	setInt(t, &maxReadFailures, 3)
 	home := newHome(t, true)
 	c, _ := mailbox.NewCommand(engine.CmdDaemonStop, "", nil, time.Hour)
@@ -97,11 +101,20 @@ func TestUnreadableFileBacksOffThenQuarantined(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "permission denied") {
 		t.Fatalf("reason %q, %v", b, err)
 	}
+	// Its body may be a run.create: it is not kept anywhere.
+	for _, p := range []string{filepath.Join(home, "inbox", "bad", c.ID+".json"), p} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the unreadable body is still at %s: %v", p, err)
+		}
+	}
 }
 
 // A List that keeps failing is retried with backoff and does not keep the
 // daemon from going idle.
 func TestListErrorsBackOff(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list a mode-0 directory")
+	}
 	setInt(t, &maxReadFailures, 3)
 	home := newHome(t, true)
 	newDir := filepath.Join(home, "inbox", "new")
@@ -204,7 +217,7 @@ func TestRedeliveredCreateWritesNoEnv(t *testing.T) {
 			if r := waitReply(t, home, c.ID, 10*time.Second); r.OK != tc.wantOK {
 				t.Fatalf("redelivered reply %+v %+v", r, r.Error)
 			}
-			if len(envAfterPrepare) != 1 || envAfterPrepare[0] {
+			if slices.Contains(envAfterPrepare, true) {
 				t.Fatalf("env.json present after preparing a redelivery: %v", envAfterPrepare)
 			}
 		})
@@ -216,4 +229,64 @@ func setInt(t *testing.T, p *int, v int) {
 	old := *p
 	*p = v
 	t.Cleanup(func() { *p = old })
+}
+
+// A command that arrives just as the daemon takes its last look before
+// going idle restarts the idle clock: the daemon does not exit right after
+// answering it.
+func TestFinalLookRestartsIdleClock(t *testing.T) {
+	home := newHome(t, true)
+	const idle = 600 * time.Millisecond
+	var sentAt time.Time
+	beforeFinalLook = func() {
+		if sentAt.IsZero() {
+			send(t, home, engine.CmdRunCancel, "run_01jabcdefghjkmnpqrstvwxyz0", engine.CancelArgs{})
+			sentAt = time.Now()
+		}
+	}
+	t.Cleanup(func() { beforeFinalLook = nil })
+	d := startInProc(t, home, func(o *Options) { o.IdleAfter = idle })
+	if err := d.wait(t, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	beforeFinalLook = nil
+	if sentAt.IsZero() {
+		t.Fatal("the hook never ran")
+	}
+	// The command is handled on the next tick; a fresh idle period follows.
+	if el := time.Since(sentAt); el < idle-100*time.Millisecond {
+		t.Fatalf("the daemon exited %s after the command arrived, want about %s", el, idle)
+	}
+}
+
+// An expired run.create is rejected as expired without being prepared: no
+// env.json, no blob.
+func TestExpiredCreateNotPrepared(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	prepared := 0
+	afterPrepare = func() { prepared++ }
+	t.Cleanup(func() { afterPrepare = nil })
+	startInProc(t, home, nil)
+	args := CreateArgs{Repo: repo, Intent: "x", Workflow: []byte(wfCommand("true")), Env: CreateEnv{Vars: testVars(nil)}}
+	c, err := mailbox.NewCommand(engine.CmdRunCreate, "", args, -time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resend(t, home, c)
+	r := waitReply(t, home, c.ID, 10*time.Second)
+	if r.OK || r.Error == nil || r.Error.Code != "command_expired" {
+		t.Fatalf("reply %+v %+v", r, r.Error)
+	}
+	if prepared != 0 {
+		t.Fatalf("an expired run.create was prepared %d times", prepared)
+	}
+	run, _ := engine.RunIDFor(c.ID)
+	if _, err := os.Stat(filepath.Join(home, "runs", run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("run dir: %v", err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(home, "blobs", "sha256"))
+	if len(ents) != 0 {
+		t.Fatalf("blobs were stored: %v", ents)
+	}
 }

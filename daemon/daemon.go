@@ -213,12 +213,17 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 }
 
 // journalFailed returns the error of a journal write that failed (design:
-// a write error fails closed): one met while handling a command, or the
-// one that poisoned an open run. A run poisoned for another reason (a
-// record its state cannot fold) is left alone, as before.
+// a write error fails closed): one met while handling a command, the
+// sticky failure of the ledger or of an open run's journal (which covers
+// writes whose errors the engine only logs), or the one that poisoned an
+// open run. A run poisoned for another reason (a record its state cannot
+// fold) is left alone, as before.
 func journalFailed(in *inbox, eng *engine.Engine, dir *journal.Dir) error {
 	if in.failed != nil {
 		return in.failed
+	}
+	if err := dir.Failed(); err != nil {
+		return err
 	}
 	for _, run := range dir.Runs() {
 		if err := eng.Poisoned(run); errors.Is(err, journal.ErrFailed) {

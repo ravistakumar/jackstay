@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -178,6 +179,14 @@ func (a *actor) after() {
 	a.publish()
 	if a.poison == nil && a.s.Status.Terminal() {
 		if err := a.e.opt.Store.Seal(a.run); err != nil {
+			if errors.Is(err, journal.ErrFailed) {
+				// A journal can no longer be written: poison the run, and
+				// keep its actor, so that Poisoned tells the daemon to fail
+				// closed. The next Open seals it.
+				a.setPoison(fmt.Errorf("engine: run %s: sealing: %w", a.run, err))
+				a.publish()
+				return
+			}
 			// The run stays open in the store; the next Open seals it.
 			a.e.logf("engine: run %s: sealing: %v", a.run, err)
 		}
@@ -277,7 +286,14 @@ func (a *actor) append(ds []journal.Draft) ([]journal.Record, error) {
 	}
 	if anchor {
 		if err := a.e.opt.Store.Anchor(a.run); err != nil {
-			a.e.logf("engine: run %s: anchoring after a gate decision: %v", a.run, err)
+			err = fmt.Errorf("engine: run %s: anchoring after a gate decision: %w", a.run, err)
+			if errors.Is(err, journal.ErrFailed) {
+				// The ledger can no longer be written: stop the run here,
+				// so that the daemon fails closed (see Poisoned).
+				a.setPoison(err)
+				return recs, err
+			}
+			a.e.logf("%v", err)
 		}
 	}
 	return recs, nil

@@ -362,6 +362,24 @@ func (d *Dir) Runs() []string {
 	return slices.Sorted(maps.Keys(d.runs))
 }
 
+// Failed returns the error of the ledger, or of an open run's journal,
+// that a write or fsync failed (it matches ErrFailed), or nil. A daemon
+// checks it to fail closed on failures met inside calls whose errors it
+// does not see, such as an anchor or a seal.
+func (d *Dir) Failed() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.ledger.Failed(); err != nil {
+		return err
+	}
+	for _, run := range slices.Sorted(maps.Keys(d.runs)) {
+		if err := d.runs[run].Failed(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReadRun reads the journal of any run the ledger created, open, sealed or
 // quarantined, as ReadFile does: it checks every link of the chain from the
 // run's root and calls fn for each good record. An unfinished last line is

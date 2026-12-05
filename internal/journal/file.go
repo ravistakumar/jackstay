@@ -321,6 +321,14 @@ func (f *File) Seal() error {
 	return nil
 }
 
+// Failed returns the error that failed the File (it matches ErrFailed), or
+// nil. Once set it never clears: every later Append and Seal returns it.
+func (f *File) Failed() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed
+}
+
 // Sealed reports whether the journal is sealed: it was opened read-only or
 // Seal has made it so.
 func (f *File) Sealed() bool {

@@ -129,7 +129,7 @@ type Draft struct {
 	Actor                Actor
 	Cause, Stage, Effect string
 	Visit, Attempt       int
-	Data                 any // marshalled once; nil becomes {}
+	Data                 any // marshalled once; nil, or anything that marshals to null, becomes {}
 }
 
 // Head is the end of a chain: what the next record must follow. The head of an
@@ -169,7 +169,12 @@ func Build(chain Head, run string, epoch uint64, d Draft, newID func() string) (
 		if err != nil {
 			return Record{}, fmt.Errorf("journal: marshalling data: %w", err)
 		}
-		data = b
+		// A nil map, slice, pointer or json.RawMessage inside the interface is
+		// not d.Data == nil but marshals to null all the same. Data is always
+		// an object, so null is stored as {} like the untyped nil.
+		if !bytes.Equal(b, []byte("null")) {
+			data = b
+		}
 	}
 
 	ts := d.TS

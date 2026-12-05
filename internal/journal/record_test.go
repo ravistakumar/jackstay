@@ -316,6 +316,13 @@ func TestBuildMarshalsDataOnce(t *testing.T) {
 		want string
 	}{
 		{"nil becomes an empty object", nil, `{}`},
+		{"nil map", map[string]int(nil), `{}`},
+		{"nil pointer", (*payload)(nil), `{}`},
+		{"nil raw message", json.RawMessage(nil), `{}`},
+		{"raw null", json.RawMessage("null"), `{}`},
+		{"nil slice", []string(nil), `{}`},
+		{"empty map stays empty", map[string]int{}, `{}`},
+		{"nil inside a struct stays", struct{ P *int }{}, `{"P":null}`},
 		{"struct", payload{Name: "a"}, `{"name":"a"}`},
 		{"map keys sorted", map[string]int{"z": 1, "a": 2}, `{"a":2,"z":1}`},
 		{"raw message is compacted", json.RawMessage("{\n  \"a\" : [1,\n 2]\n}"), `{"a":[1,2]}`},

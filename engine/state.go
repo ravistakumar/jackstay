@@ -125,8 +125,10 @@ type Effect struct {
 	Retryable  bool
 	Evidence   string
 	ResolvedAs string
-	// OutcomeSeq is the seq of the latest outcome record.
+	// OutcomeSeq and OutcomeAt are the seq and ts of the latest outcome
+	// record.
 	OutcomeSeq uint64
+	OutcomeAt  time.Time
 }
 
 // Gate is the state of one gate.

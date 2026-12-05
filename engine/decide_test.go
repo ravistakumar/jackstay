@@ -645,11 +645,13 @@ func TestGoldenWorktreeFailure(t *testing.T) {
 	m := newSim(t, wfMain)
 	m.settle()
 	m.failEffect(WorktreeEffectID, true)
+	m.now = m.now.Add(2 * time.Second) // the backoff (see TestEffectRetryBackoff)
 	m.settle()
 	if e := m.s.Effects[WorktreeEffectID]; e.Status != EffectStatusRequested || e.Spec.Try != 2 {
 		t.Fatalf("a retryable failure was not requested again: %+v", e)
 	}
 	m.failEffect(WorktreeEffectID, true)
+	m.now = m.now.Add(10 * time.Second)
 	m.settle()
 	m.failEffect(WorktreeEffectID, true)
 	m.settle()

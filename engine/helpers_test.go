@@ -84,7 +84,7 @@ func (c *chain) build(d journal.Draft) journal.Record {
 func (c *chain) apply(d journal.Draft) error {
 	c.t.Helper()
 	r := c.build(d)
-	before := c.s.Clone()
+	before := deepCopy(c.s)
 	s, err := Evolve(c.s, r)
 	if !reflect.DeepEqual(before, c.s) {
 		c.t.Fatalf("Evolve(%s) changed its input state", d.Type)
@@ -97,6 +97,61 @@ func (c *chain) apply(d journal.Draft) error {
 	c.head = r.Head()
 	c.recs = append(c.recs, r)
 	return nil
+}
+
+// deepCopy returns a copy of s that shares nothing with it: nested maps,
+// slices and pointers are copied too (by reflection). Unlike Clone, which
+// shares nested values Evolve promises never to write, comparing a state
+// against a deepCopy taken earlier catches writes into those shared values.
+func deepCopy(s RunState) RunState {
+	return deepCopyValue(reflect.ValueOf(s)).Interface().(RunState)
+}
+
+func deepCopyValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		n := reflect.New(v.Elem().Type())
+		n.Elem().Set(deepCopyValue(v.Elem()))
+		return n
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		n := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			n.SetMapIndex(deepCopyValue(it.Key()), deepCopyValue(it.Value()))
+		}
+		return n
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		n := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			n.Index(i).Set(deepCopyValue(v.Index(i)))
+		}
+		return n
+	case reflect.Struct:
+		n := reflect.New(v.Type()).Elem()
+		n.Set(v)
+		for i := range v.NumField() {
+			if n.Field(i).CanSet() {
+				n.Field(i).Set(deepCopyValue(v.Field(i)))
+			}
+		}
+		return n
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		n := reflect.New(v.Type()).Elem()
+		n.Set(deepCopyValue(v.Elem()))
+		return n
+	}
+	return v
 }
 
 // must applies d and fails the test if Evolve refuses it.

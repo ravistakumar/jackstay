@@ -696,7 +696,7 @@ func applyEffectSucceeded(s *RunState, r journal.Record, d EffectSucceeded) erro
 	if err != nil {
 		return err
 	}
-	e.Status, e.Result, e.OutcomeSeq = EffectStatusSucceeded, d.Result, r.Seq
+	e.Status, e.Result, e.OutcomeSeq, e.OutcomeAt = EffectStatusSucceeded, d.Result, r.Seq, r.TS
 	s.Effects[e.ID] = e
 	return nil
 }
@@ -706,7 +706,7 @@ func applyEffectFailed(s *RunState, r journal.Record, d EffectFailed) error {
 	if err != nil {
 		return err
 	}
-	e.Status, e.Error, e.Retryable, e.OutcomeSeq = EffectStatusFailed, d.Error, d.Retryable, r.Seq
+	e.Status, e.Error, e.Retryable, e.OutcomeSeq, e.OutcomeAt = EffectStatusFailed, d.Error, d.Retryable, r.Seq, r.TS
 	s.Effects[e.ID] = e
 	return nil
 }
@@ -716,7 +716,7 @@ func applyEffectAmbiguous(s *RunState, r journal.Record, d EffectAmbiguous) erro
 	if err != nil {
 		return err
 	}
-	e.Status, e.Evidence, e.OutcomeSeq = EffectStatusAmbiguous, d.Evidence, r.Seq
+	e.Status, e.Evidence, e.OutcomeSeq, e.OutcomeAt = EffectStatusAmbiguous, d.Evidence, r.Seq, r.TS
 	s.Effects[e.ID] = e
 	return nil
 }
@@ -729,7 +729,7 @@ func applyEffectResolved(s *RunState, r journal.Record, d EffectResolved) error 
 	if d.As != "succeeded" && d.As != "failed" {
 		return illegal(r, "resolved as %q, want succeeded or failed", d.As)
 	}
-	e.Status, e.ResolvedAs, e.OutcomeSeq = EffectStatusResolved, d.As, r.Seq
+	e.Status, e.ResolvedAs, e.OutcomeSeq, e.OutcomeAt = EffectStatusResolved, d.As, r.Seq, r.TS
 	s.Effects[e.ID] = e
 	return nil
 }

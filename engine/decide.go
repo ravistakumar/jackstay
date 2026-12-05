@@ -47,7 +47,7 @@ func Decide(s RunState, now time.Time) []journal.Draft {
 	case StatusCancelling:
 		ds = decideCancelling(s)
 	case StatusPreparing:
-		ds = decidePreparing(s)
+		ds = decidePreparing(s, now)
 	case StatusRunning:
 		ds = decideRunning(s, now)
 	default: // none, failed, completed, cancelled
@@ -93,11 +93,11 @@ func decideCancelling(s RunState) []journal.Draft {
 	return nil
 }
 
-func decidePreparing(s RunState) []journal.Draft {
+func decidePreparing(s RunState, now time.Time) []journal.Draft {
 	spec := EffectSpec{Kind: EffectWorktree, Params: EffectParams{
 		Path: s.Worktree, Branch: s.Created.Branch, Base: s.BaseCommit,
 	}}
-	ds, _, done := effectStep(s, WorktreeEffectID, spec, "", 0)
+	ds, _, done := effectStep(s, now, WorktreeEffectID, spec, "", 0)
 	if !done {
 		return ds
 	}
@@ -162,10 +162,12 @@ func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
 //   - exited 0: commit the worktree, then succeed with the commit;
 //   - exited otherwise: fail, class "timeout" if it was stopped for that,
 //     else "exit";
-//   - lost and idempotent: run it again after a backoff, up to
+//   - lost and idempotent: fail with class "timeout" if it was being
+//     stopped for that, else run it again after a backoff, up to
 //     MaxLostRetries times, then fail the run;
-//   - lost and run-once: open an ambiguity gate and do what the person
-//     says: treat it as succeeded, as failed, or run it again.
+//   - lost and run-once (even after a timeout cancel, since its commands
+//     may have done their work): open an ambiguity gate and do what the
+//     person says: treat it as succeeded, as failed, or run it again.
 func decideCommand(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 	a, ok := s.LatestAttempt(st.ID, s.Visit)
 	if !ok {
@@ -182,7 +184,7 @@ func decideCommand(s RunState, st workflow.Stage, now time.Time) []journal.Draft
 		}
 	case AttemptStatusExited:
 		if a.Code == 0 && a.Signal == "" {
-			return commitStep(s, st)
+			return commitStep(s, st, now)
 		}
 		if a.CancelReason == ReasonTimeout {
 			return stageFailed(s, st, ClassTimeout, "timed out after "+a.Spec.Timeout.String())
@@ -192,26 +194,27 @@ func decideCommand(s RunState, st workflow.Stage, now time.Time) []journal.Draft
 		}
 		return stageFailed(s, st, ClassExit, fmt.Sprintf("exit status %d", a.Code))
 	case AttemptStatusLost:
+		if !a.Idempotent {
+			// Lost, even after a timeout cancel: its commands may have done
+			// their work, so a person decides.
+			return decideLostRunOnce(s, st, a, now)
+		}
 		if a.CancelReason == ReasonTimeout {
 			return stageFailed(s, st, ClassTimeout, "timed out after "+a.Spec.Timeout.String())
 		}
-		if a.Idempotent {
-			lost := s.LostCount(st.ID, s.Visit)
-			if lost > MaxLostRetries {
-				return runFailed(fmt.Sprintf("%s was lost %d times", VisitID(st.ID, s.Visit), lost))
-			}
-			if at, _ := lostRetryAt(s, a); !now.Before(at) {
-				return requestAttempt(s, st, a.N+1, a.ID)
-			}
-			return nil
+		lost := s.LostCount(st.ID, s.Visit)
+		if lost > MaxLostRetries {
+			return runFailed(fmt.Sprintf("%s was lost %d times", VisitID(st.ID, s.Visit), lost))
 		}
-		return decideLostRunOnce(s, st, a)
+		if at, _ := lostRetryAt(s, a); !now.Before(at) {
+			return requestAttempt(s, st, a.N+1, a.ID)
+		}
 	}
 	return nil // requested or cancelling: wait for the executor
 }
 
 // decideLostRunOnce handles a lost attempt that must not run again blindly.
-func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
+func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt, now time.Time) []journal.Draft {
 	g, ok := s.Gates[a.ID]
 	if !ok {
 		sum := sha256.Sum256([]byte("attempt\x00" + s.Run + "\x00" + a.ID + "\x00lost"))
@@ -232,7 +235,7 @@ func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt) []journal.Draft
 	}
 	switch g.Choice {
 	case ChoiceSucceeded:
-		return commitStep(s, st)
+		return commitStep(s, st, now)
 	case ChoiceFailed:
 		return stageFailed(s, st, ClassExit, "marked failed after it was lost")
 	case ChoiceRerun:
@@ -252,7 +255,7 @@ func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 		spec := EffectSpec{Kind: EffectGateMaterial, Params: EffectParams{
 			Show: slices.Clone(st.Show), Base: s.BaseCommit, Head: s.Head, Results: latestResults(s, st.Show),
 		}}
-		ds, res, done := effectStep(s, MaterialEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
+		ds, res, done := effectStep(s, now, MaterialEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
 		if !done {
 			return ds
 		}
@@ -310,12 +313,12 @@ func latestResults(s RunState, show []string) map[string]StageResult {
 }
 
 // commitStep commits the visit's work and then succeeds the stage.
-func commitStep(s RunState, st workflow.Stage) []journal.Draft {
+func commitStep(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 	spec := EffectSpec{Kind: EffectCommit, Params: EffectParams{
 		Message:     fmt.Sprintf("jackstay: %s (visit %d)", st.ID, s.Visit),
 		InputCommit: s.Head,
 	}}
-	ds, res, done := effectStep(s, CommitEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
+	ds, res, done := effectStep(s, now, CommitEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
 	if !done {
 		return ds
 	}
@@ -328,10 +331,11 @@ func commitStep(s RunState, st workflow.Stage) []journal.Draft {
 
 // effectStep drives an effect the visit needs before it can go on. It
 // requests the effect if it has not been, requests it again after a
-// retryable failure (up to MaxEffectTries) or after a run.retried that
-// followed the failure, and fails the run on any other failure. done reports
-// that the effect has succeeded, with its result.
-func effectStep(s RunState, id string, spec EffectSpec, stage string, visit int) (ds []journal.Draft, res EffectResult, done bool) {
+// retryable failure (up to MaxEffectTries, each after the backoff
+// effectRetryAt gives) or at once after a run.retried that followed the
+// failure, and fails the run on any other failure. done reports that the
+// effect has succeeded, with its result.
+func effectStep(s RunState, now time.Time, id string, spec EffectSpec, stage string, visit int) (ds []journal.Draft, res EffectResult, done bool) {
 	e, ok := s.Effects[id]
 	if !ok {
 		spec.Try = 1
@@ -347,12 +351,16 @@ func effectStep(s RunState, id string, spec EffectSpec, stage string, visit int)
 		return runFailed(fmt.Sprintf("effect %s was resolved as failed", id)), res, false
 	case EffectStatusFailed, EffectStatusAmbiguous:
 		retried := e.OutcomeSeq < s.RetriedSeq
-		if retried || (e.Status == EffectStatusFailed && e.Retryable && e.Spec.Try < MaxEffectTries) {
-			again := e.Spec
-			again.Params.Show = slices.Clone(again.Params.Show)
-			again.Params.Results = maps.Clone(again.Params.Results)
-			again.Try++
-			return []journal.Draft{effectDraft(id, e.Stage, e.Visit, again)}, res, false
+		at, again := effectRetryAt(e)
+		if again && !retried && now.Before(at) {
+			return nil, res, false // backing off
+		}
+		if retried || again {
+			next := e.Spec
+			next.Params.Show = slices.Clone(next.Params.Show)
+			next.Params.Results = maps.Clone(next.Params.Results)
+			next.Try++
+			return []journal.Draft{effectDraft(id, e.Stage, e.Visit, next)}, res, false
 		}
 		if e.Status == EffectStatusAmbiguous {
 			return runFailed(fmt.Sprintf("effect %s is ambiguous: %s", id, e.Evidence)), res, false
@@ -405,6 +413,21 @@ func lostRetryAt(s RunState, a Attempt) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return a.EndedAt.Add(lostBackoff[lost-1]), true
+}
+
+// effectBackoff is the wait before requesting an effect again after a
+// retryable failure of its first and second try, counted from the
+// effect.failed record.
+var effectBackoff = [MaxEffectTries - 1]time.Duration{2 * time.Second, 10 * time.Second}
+
+// effectRetryAt returns when an effect that failed retryably may be
+// requested again. false means a retryable re-request is not due at all: the
+// effect did not fail retryably, or its tries are used up.
+func effectRetryAt(e Effect) (time.Time, bool) {
+	if e.Status != EffectStatusFailed || !e.Retryable || e.Spec.Try < 1 || e.Spec.Try >= MaxEffectTries {
+		return time.Time{}, false
+	}
+	return e.OutcomeAt.Add(effectBackoff[e.Spec.Try-1]), true
 }
 
 // Draft constructors. Decide stamps TS and Actor on the way out.

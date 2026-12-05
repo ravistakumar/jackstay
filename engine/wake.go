@@ -8,19 +8,49 @@ import (
 
 // NextWake returns the earliest time at which Decide would act on its own,
 // with nothing else happening: the timeout of the running attempt, the
-// expiry of the open gate, or the end of a lost attempt's backoff. It
-// returns false if there is none. Each is a journaled timestamp plus a
-// duration, so after a restart the same wake comes back, and one already
-// past fires at once.
+// expiry of the open gate, the end of a lost attempt's backoff, or the end
+// of a failed effect's retry backoff. It returns false if there is none.
+// Each is a journaled timestamp plus a duration, so after a restart the same
+// wake comes back, and one already past fires at once.
 func NextWake(s RunState) (time.Time, bool) {
-	if s.Status != StatusRunning || s.Phase != PhaseActive || s.RetryStage != "" {
-		return time.Time{}, false
-	}
-	cur, ok := s.CurrentStage()
-	if !ok {
-		return time.Time{}, false
-	}
 	var wakes []time.Time
+	switch {
+	case s.Status == StatusPreparing:
+		if e, ok := s.Effects[WorktreeEffectID]; ok && e.OutcomeSeq >= s.RetriedSeq {
+			if at, ok := effectRetryAt(e); ok {
+				wakes = append(wakes, at)
+			}
+		}
+	case s.Status == StatusRunning && s.Phase == PhaseActive && s.RetryStage == "":
+		cur, ok := s.CurrentStage()
+		if !ok {
+			break
+		}
+		wakes = append(wakes, stageWakes(s, cur)...)
+	}
+	if len(wakes) == 0 {
+		return time.Time{}, false
+	}
+	earliest := wakes[0]
+	for _, w := range wakes[1:] {
+		if w.Before(earliest) {
+			earliest = w
+		}
+	}
+	return earliest, true
+}
+
+// stageWakes returns the deadlines of the active visit of stage cur.
+func stageWakes(s RunState, cur workflow.Stage) []time.Time {
+	var wakes []time.Time
+	for _, e := range s.Effects {
+		if e.Stage != cur.ID || e.Visit != s.Visit || e.OutcomeSeq < s.RetriedSeq {
+			continue
+		}
+		if at, ok := effectRetryAt(e); ok {
+			wakes = append(wakes, at)
+		}
+	}
 	switch cur.Type {
 	case workflow.TypeCommand:
 		a, ok := s.LatestAttempt(cur.ID, s.Visit)
@@ -44,14 +74,5 @@ func NextWake(s RunState) (time.Time, bool) {
 			}
 		}
 	}
-	if len(wakes) == 0 {
-		return time.Time{}, false
-	}
-	earliest := wakes[0]
-	for _, w := range wakes[1:] {
-		if w.Before(earliest) {
-			earliest = w
-		}
-	}
-	return earliest, true
+	return wakes
 }

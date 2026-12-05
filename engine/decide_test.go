@@ -102,6 +102,8 @@ func (m *sim) effects() {
 			res = EffectResult{SHA: fmt.Sprintf("c%d", m.commits)}
 		case EffectGateMaterial:
 			res = EffectResult{Digest: "dig-" + in.ID, Manifest: &blob.Ref{SHA256: "dig-" + in.ID, Size: 1}}
+		case EffectGateCheck:
+			res = EffectResult{SHA: in.Effect.Params.Head}
 		default:
 			m.t.Fatalf("unknown effect kind %q", in.Effect.Kind)
 		}
@@ -258,6 +260,9 @@ func TestGoldenHappyPath(t *testing.T) {
 	}
 	m.decideGate("approve.1", ChoiceApprove, "")
 	m.settle()
+	m.wantIntents("effect approve.1.check")
+	m.effects()
+	m.settle()
 	m.runAttempt("ship.1.a1", 0)
 	m.wantStatus(StatusCompleted)
 	if m.s.Head != "c2" {
@@ -269,7 +274,7 @@ func TestGoldenHappyPath(t *testing.T) {
 		"stage.entered", "attempt.requested", "attempt.started", "attempt.exited",
 		"effect.requested", "effect.succeeded", "stage.succeeded", // build commit
 		"stage.entered", "effect.requested", "effect.succeeded", "gate.opened",
-		"gate.decided", "stage.succeeded",
+		"gate.decided", "effect.requested", "effect.succeeded", "stage.succeeded", // approval check
 		"stage.entered", "attempt.requested", "attempt.started", "attempt.exited",
 		"effect.requested", "effect.succeeded", "stage.succeeded",
 		"run.completed",
@@ -363,6 +368,8 @@ func TestGoldenGateRejectLoopsBack(t *testing.T) {
 	m.effects()
 	m.settle()
 	m.decideGate("approve.3", ChoiceApprove, "")
+	m.settle()
+	m.effects()
 	m.settle()
 	m.runAttempt("ship.1.a1", 0)
 	m.wantStatus(StatusCompleted)
@@ -494,6 +501,8 @@ func TestGoldenLostRunOnceOpensAmbiguityGate(t *testing.T) {
 			m.effects()
 			m.settle()
 			m.decideGate("approve.1", ChoiceApprove, "")
+			m.settle()
+			m.effects()
 			m.settle()
 			m.start("ship.1.a1")
 			m.lose("ship.1.a1")
@@ -734,5 +743,37 @@ func TestGoldenNonZeroExitWithoutOnFailFailsRun(t *testing.T) {
 	mustDecode(t, m.recs[len(m.recs)-2], &sf)
 	if sf.Class != ClassExit || sf.Reason != "exit status 2" {
 		t.Fatalf("stage.failed = %+v", sf)
+	}
+}
+
+// An approval is bound to the head the gate showed: before the gate stage
+// succeeds, a gate_check effect checks that the run branch is still there.
+// If it moved (or the worktree holds more), the check fails as
+// workspace_diverged and the run fails: the next stage never starts.
+func TestGoldenApprovalChecksTheBranchTip(t *testing.T) {
+	m := newSim(t, wfMain)
+	m.prepare()
+	m.runAttempt("build.1.a1", 0)
+	m.effects()
+	m.settle()
+	m.decideGate("approve.1", ChoiceApprove, "")
+	m.settle()
+	m.wantIntents("effect approve.1.check")
+	e := Outbox(m.s)[0].Effect
+	if e.Kind != EffectGateCheck || e.Params.Branch != testBranch || e.Params.Head != "c1" {
+		t.Fatalf("check effect = %+v", e)
+	}
+	if _, ok := m.s.Attempts["ship.1.a1"]; ok || m.s.Phase != PhaseActive {
+		t.Fatal("the stage after the gate started before the check")
+	}
+	e2 := m.s.Effects["approve.1.check"]
+	m.must(m.at(onEffect(dr(EventEffectFailed, EffectFailed{Error: "workspace_diverged: the run branch moved"}), "approve.1.check", e2.Stage, e2.Visit)))
+	m.settle()
+	m.wantStatus(StatusFailed)
+	if !strings.Contains(m.s.Reason, "workspace_diverged") {
+		t.Fatalf("reason %q", m.s.Reason)
+	}
+	if _, ok := m.s.Attempts["ship.1.a1"]; ok {
+		t.Fatal("ship ran after a failed approval check")
 	}
 }

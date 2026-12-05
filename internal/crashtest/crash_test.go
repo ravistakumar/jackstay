@@ -38,11 +38,13 @@ type crashPoint struct {
 //	6 stage.entered build   7 attempt.requested   8 attempt.started
 //	9 attempt.exited   10 effect.requested build.1.commit
 //	11 effect.succeeded build.1.commit   12 stage.succeeded   ...
-//	17 gate.decided   18 ledger run.anchored   ...   28 ledger run.sealed
+//	17 gate.decided   18 ledger run.anchored   19 effect.requested approve.1.check
+//	...   30 ledger run.sealed
 //
 // The commands are the run.create (inbox and reply hit 1) and the approval
-// (hit 2); the effects are the worktree, build's commit, the gate material
-// and ship's commit (effect hit 2 is build's commit).
+// (hit 2); the effects are the worktree, build's commit, the gate material,
+// the approval's gate check and ship's commit (effect hit 2 is build's
+// commit).
 var crashPoints = map[string]crashPoint{
 	// The outcome of build's commit is never written; the next daemon
 	// re-requests the commit and reconciles it.
@@ -340,7 +342,8 @@ func TestCrashLedgerWriteFailure(t *testing.T) {
 	}
 	// Hits of journal.append.torn: 1 daemon.started, 2-8 run B up to its
 	// attempt.started (B then waits), then run A as in crashPoints shifted
-	// by 7: 25 is A's run.anchored, 35 its run.sealed.
+	// by 7: 25 is A's run.anchored, 37 its run.sealed (after the approval
+	// check's effect.requested and effect.succeeded).
 	for _, tc := range []struct {
 		name, spec string
 		// landed checks the failure hit the ledger write meant.
@@ -350,7 +353,7 @@ func TestCrashLedgerWriteFailure(t *testing.T) {
 			s := w.state(run)
 			return s.Gates["approve.1"].Status == engine.GateStatusDecided && w.countLedger(journal.TypeRunAnchored, run) == 0
 		}},
-		{"seal", "journal.append.torn@35:enospc", func(w *world, run string) bool {
+		{"seal", "journal.append.torn@37:enospc", func(w *world, run string) bool {
 			return w.state(run).Status == engine.StatusCompleted && !w.sealed(run)
 		}},
 	} {

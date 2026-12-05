@@ -42,8 +42,8 @@ var (
 // engine.Effect* constants.
 const errUnknownKind = "unknown effect kind"
 
-// New returns an engine.Effects that performs worktree, commit and
-// gate_material effects with package gitws, reconciling first, so that a
+// New returns an engine.Effects that performs worktree, commit,
+// gate_material and gate_check effects with package gitws, reconciling first, so that a
 // call repeated after a crash finds the work already done.
 func New(opt Options) engine.Effects {
 	if opt.Repo == nil {
@@ -69,7 +69,7 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 		}
 	}()
 	switch spec.Kind {
-	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial:
+	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial, engine.EffectGateCheck:
 	default:
 		return failed(errUnknownKind, false)
 	}
@@ -89,6 +89,8 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 			res, reconciled, err = commit(ctx, repo, run, s, id, spec)
 		case engine.EffectGateMaterial:
 			res, err = x.material(ctx, repo, spec)
+		case engine.EffectGateCheck:
+			res, err = gateCheck(ctx, repo, s, spec)
 		}
 		if err == nil {
 			fpAfterDo.Hit()
@@ -143,6 +145,19 @@ func worktree(ctx context.Context, repo string, spec engine.EffectSpec) (engine.
 		return engine.EffectResult{}, false, err
 	}
 	return engine.EffectResult{Path: p.Path, SHA: sha}, reconciled, nil
+}
+
+// gateCheck checks, after an approval, that the run branch is still at the
+// head the gate showed and the worktree holds nothing more (gitws.CheckGate).
+// A mismatch is ErrDiverged, which fails the run as workspace_diverged.
+func gateCheck(ctx context.Context, repo string, s engine.RunState, spec engine.EffectSpec) (engine.EffectResult, error) {
+	tip, err := gitws.CheckGate(ctx, gitws.GateCheck{
+		Repo: repo, Worktree: s.Worktree, Branch: spec.Params.Branch, Head: spec.Params.Head,
+	})
+	if err != nil {
+		return engine.EffectResult{}, err
+	}
+	return engine.EffectResult{SHA: tip}, nil
 }
 
 // commit makes the stage's harness commit, or finds it made under any of

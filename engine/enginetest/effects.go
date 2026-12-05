@@ -154,6 +154,8 @@ func (f *FakeEffects) Do(ctx context.Context, run string, s engine.RunState, id 
 		sum := sha256.Sum256(manifest)
 		digest := hex.EncodeToString(sum[:])
 		res = engine.EffectResult{Digest: digest, Manifest: &blob.Ref{SHA256: digest, Size: int64(len(manifest))}}
+	case engine.EffectGateCheck:
+		res = engine.EffectResult{SHA: spec.Params.Head}
 	default:
 		return journal.Draft{Type: engine.EventEffectFailed, Data: engine.EffectFailed{Error: "unknown effect kind " + spec.Kind}}
 	}

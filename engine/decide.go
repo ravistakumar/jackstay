@@ -246,8 +246,10 @@ func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt, now time.Time) 
 
 // decideGate decides an active gate stage visit: build the material it
 // shows, open the approval gate on its digest, expire it when its time is
-// up (then fail the run), and succeed on approve or fail ("rejected", with
-// the comment as the reason) on reject.
+// up (then fail the run), and on approve check that the branch is still at
+// the head the gate showed (a gate_check effect, which fails the run as
+// workspace_diverged if not) and succeed, or fail ("rejected", with the
+// comment as the reason) on reject.
 func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 	id := VisitID(st.ID, s.Visit)
 	g, ok := s.Gates[id]
@@ -274,6 +276,17 @@ func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 		}
 	case GateStatusDecided:
 		if g.Choice == ChoiceApprove {
+			// The approval names the head the gate showed: check that the
+			// run branch and worktree are still exactly that before anything
+			// builds on it (a commit made behind the harness's back would
+			// otherwise ride through). Decide stays pure: the executor looks.
+			spec := EffectSpec{Kind: EffectGateCheck, Params: EffectParams{
+				Branch: s.Created.Branch, Head: approvedHead(s, st),
+			}}
+			ds, _, done := effectStep(s, now, CheckEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
+			if !done {
+				return ds
+			}
 			return []journal.Draft{stageDraft(EventStageSucceeded, st.ID, s.Visit, StageSucceeded{OutputCommit: s.Head})}
 		}
 		return stageFailed(s, st, ClassRejected, g.Comment)
@@ -281,6 +294,15 @@ func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 		return runFailed("gate expired")
 	}
 	return nil
+}
+
+// approvedHead is the head the current visit of gate stage st showed: the
+// Head its material was built from.
+func approvedHead(s RunState, st workflow.Stage) string {
+	if e, ok := s.Effects[MaterialEffectID(st.ID, s.Visit)]; ok && e.Spec.Params.Head != "" {
+		return e.Spec.Params.Head
+	}
+	return s.Head
 }
 
 // latestResults returns, for each item of show that names a command stage,

@@ -191,7 +191,8 @@ readers take the ledger as it comes and ignore a record they cannot use.)
 These are the payloads of `engine/event.go`. Stage, visit, attempt and
 effect IDs are in the envelope. IDs are structural: the visit `verify.2`,
 the attempt `verify.2.a1`, the commit effect `verify.2.commit`, the gate
-material effect `approve.1.material`, the worktree effect `run.worktree`,
+material effect `approve.1.material`, the check that follows an approval
+`approve.1.check`, the worktree effect `run.worktree`,
 and a gate stage's gate `approve.1`.
 
 | Type | Data |

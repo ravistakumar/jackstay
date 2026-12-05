@@ -16,6 +16,11 @@
 //     sha, and empty when the tree was clean.
 //   - gate_material builds a manifest, stores it and reports its digest.
 //     Result: digest, manifest.
+//   - gate_check runs after an approval, before the gate stage succeeds: the
+//     run branch must still be at the head the gate showed and the worktree
+//     must hold nothing more (gitws.CheckGate), or it fails as
+//     workspace_diverged. It changes nothing, so it needs no reconcile.
+//     Result: sha, the branch tip.
 //
 // Failures: a workspace that is not where the harness left it fails with
 // "workspace_diverged: ..." and a locked worktree with an error naming

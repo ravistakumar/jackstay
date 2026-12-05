@@ -186,7 +186,7 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 		fail("replayed state: status %s visits %v", s.Status, s.Visits)
 	}
 	// Each effect performed exactly once.
-	wantEffects := []string{"run.worktree", "implement.1.commit", "implement.2.commit", "verify.2.commit", "approve.1.material", "ship.1.commit"}
+	wantEffects := []string{"run.worktree", "implement.1.commit", "implement.2.commit", "verify.2.commit", "approve.1.material", "approve.1.check", "ship.1.commit"}
 	if len(o.performs) != len(wantEffects) {
 		fail("performs = %v", o.performs)
 	}

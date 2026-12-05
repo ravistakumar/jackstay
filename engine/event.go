@@ -73,6 +73,12 @@ const (
 	// and the named results), stores it as a blob, and reports its digest.
 	// Params: Show, Base, Head, Results. Result: Digest, Manifest.
 	EffectGateMaterial = "gate_material"
+	// EffectGateCheck binds an approval to what the gate showed. It runs
+	// after the approval, before the gate stage succeeds, and fails as
+	// workspace_diverged unless the run branch is still at Head and the
+	// worktree holds nothing that is not in Head. Params: Branch, Head (the
+	// head the gate's material was built from). Result: SHA (the tip found).
+	EffectGateCheck = "gate_check"
 )
 
 // Gate kinds: the Kind of a [GateOpened].
@@ -138,6 +144,10 @@ func CommitEffectID(stage string, visit int) string { return VisitID(stage, visi
 func MaterialEffectID(stage string, visit int) string {
 	return VisitID(stage, visit) + ".material"
 }
+
+// CheckEffectID names the approval check effect of a gate stage visit:
+// "approve.1.check".
+func CheckEffectID(stage string, visit int) string { return VisitID(stage, visit) + ".check" }
 
 // RunCreated is the first record of a run's journal. It carries everything
 // the run needs to be rebuilt without reading anything else.
@@ -408,7 +418,7 @@ type EffectParams struct {
 	// Commit.
 	Message     string `json:"message,omitempty"`
 	InputCommit string `json:"input_commit,omitempty"`
-	// Gate material.
+	// Gate material, and gate check (Branch and Head).
 	Show    []string               `json:"show,omitempty"`
 	Head    string                 `json:"head,omitempty"`
 	Results map[string]StageResult `json:"results,omitempty"`
@@ -439,7 +449,8 @@ type EffectRequested = EffectSpec
 type EffectResult struct {
 	// Worktree.
 	Path string `json:"path,omitempty"`
-	// Worktree (its HEAD) and commit (the new head).
+	// Worktree (its HEAD), commit (the new head) and gate check (the
+	// branch tip).
 	SHA string `json:"sha,omitempty"`
 	// Commit: the tree was clean, so SHA is the input commit.
 	Empty bool `json:"empty,omitempty"`

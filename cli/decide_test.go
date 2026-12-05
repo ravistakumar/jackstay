@@ -185,3 +185,33 @@ func TestAttachPromptsAmbiguousGate(t *testing.T) {
 		}
 	}
 }
+
+// An approval is bound to the head the gate showed: a commit made on the
+// run branch behind the harness's back after the gate opened is not
+// carried on silently. The approval is recorded, then its check fails the
+// run as workspace_diverged, and the branch stays where the stranger left it.
+func TestApproveRefusedAfterBranchMoved(t *testing.T) {
+	f := newFixture(t, false)
+	g := waitGate(t, f.home, f.run)
+	s := state(t, f.home, f.run)
+	if err := os.WriteFile(filepath.Join(s.Worktree, "sneaky.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, s.Worktree, "add", "-A")
+	gitT(t, s.Worktree, "commit", "-q", "-m", "not approved")
+	moved := gitT(t, s.Worktree, "rev-parse", "HEAD")
+	if r := cliRun(t, f.env, "approve", g.ID); r.code != 0 {
+		t.Fatalf("approve: %+v", r)
+	}
+	waitStatus(t, f.home, f.run, engine.StatusFailed)
+	s = state(t, f.home, f.run)
+	if !strings.Contains(s.Reason, "workspace_diverged") || !strings.Contains(s.Reason, "moved") {
+		t.Fatalf("reason %q", s.Reason)
+	}
+	if s.Head == moved {
+		t.Fatal("the run took the unapproved commit as its head")
+	}
+	if tip := gitT(t, f.repo, "rev-parse", "refs/heads/"+s.Created.Branch); tip != moved {
+		t.Fatalf("branch at %s, want it left at %s", tip, moved)
+	}
+}

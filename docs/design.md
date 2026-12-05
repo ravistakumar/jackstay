@@ -185,7 +185,7 @@ A stage ends with an explicit `jackstay_complete`. A session that stops without 
 
 - One git worktree and branch (`jackstay/<slug>-<id>`) per run, created from the base commit. jackstay never touches your checkout, index or current branch.
 - The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage and effect, and the hash of the journal record that asked for the commit). Commits the agent makes itself are tolerated as long as the branch still descends from the stage's starting commit.
-- A gate shows `base..head` and stores the patch; an approval names the head SHA and patch digest it saw and is refused if the branch has moved.
+- A gate shows `base..head` and stores the patch; an approval names the head SHA and patch digest it saw (the decision echoes the manifest's digest) and is refused if the branch has moved: before the gate stage succeeds, a `gate_check` effect requires the run branch to be at the manifest's head and the worktree to hold nothing more, and otherwise fails the run as `workspace_diverged`. (The command handler cannot look at git without making `Decide` impure, so the check is an effect the approval triggers; nothing after the gate runs until it has passed.)
 - Checks are run by the harness, so a pass is the harness's observation, not the agent's claim.
 - Worktrees live under the data dir by default; `workspace.root: sibling` puts them beside the repo for projects that use relative paths such as `replace ../other`.
 
@@ -389,6 +389,7 @@ The executor always calls `Reconcile`, and `Do` only when it reports not done.
 | Git commit | trailer `Jackstay-Effect` (plus `Jackstay-Run`, `-Stage`, and `-Journal`: the hash of the effect's latest `effect.requested`) | search the stage's input commit up to the run branch's tip for a commit by jackstay whose run, stage and effect trailers match and whose journal trailer is any of the effect's request hashes; a clean tree gives `{sha: <branch tip>, empty}` | No |
 | Run-once command (`idempotent: false`) | attempt dir | `exit.json` or nothing | **Yes**: mark succeeded, mark failed, or re-run |
 | Write artifact | content digest | re-put the blob | No |
+| Gate check (after an approval) | gate visit | none needed: it changes nothing; branch tip must equal the manifest's head and `add -A` into a private index must give the head's tree, else `workspace_diverged` | No |
 
 A stage's `run` list is one attempt: the commands run in order, each announced by a marker line so output and failure can be attributed, stopping at the first failure.
 

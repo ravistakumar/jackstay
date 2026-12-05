@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/internal/shim"
+)
+
+// envE2E makes the test binary act as the jackstay binary when a test, the
+// CLI, a daemon or a shim re-executes it.
+const envE2E = "JACKSTAY_E2E_MAIN"
+
+const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(envE2E) == "1" {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	gitHome, err := os.MkdirTemp("", "jackstay-e2e-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cfg := filepath.Join(gitHome, "gitconfig")
+	if err := os.WriteFile(cfg, []byte(testGitConfig), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for k, v := range map[string]string{
+		"HOME": gitHome, "XDG_CONFIG_HOME": filepath.Join(gitHome, "xdg"),
+		"GIT_CONFIG_GLOBAL": cfg, "GIT_CONFIG_NOSYSTEM": "1",
+	} {
+		os.Setenv(k, v)
+	}
+	for _, k := range []string{
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+		"JACKSTAY_FAILPOINT", "JACKSTAY_HOME", "JACKSTAY_AGENT",
+	} {
+		os.Unsetenv(k)
+	}
+	code := m.Run()
+	os.RemoveAll(gitHome)
+	os.Exit(code)
+}
+
+// jackstay runs the binary (this test binary, re-executed) in dir with
+// home as its data directory.
+func jackstay(t *testing.T, home, dir string, extraEnv []string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), envE2E+"=1", "JACKSTAY_HOME="+home)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err = cmd.Run()
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), out.String(), errb.String()
+	} else if err != nil {
+		t.Fatalf("jackstay %v: %v", args, err)
+	}
+	return 0, out.String(), errb.String()
+}
+
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// reap stops every daemon, shim and child started for home.
+func reap(t *testing.T, home string) {
+	os.WriteFile(filepath.Join(home, "stopped"), nil, 0o600)
+	var pids []int
+	for range 3 {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			held, info, _ := journal.ProbeLock(home)
+			if !held {
+				break
+			}
+			if info.PID > 1 {
+				syscall.Kill(info.PID, syscall.SIGKILL)
+				pids = append(pids, info.PID)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		dirs, _ := filepath.Glob(filepath.Join(home, "runs", "*", "attempts", "*"))
+		for _, dir := range dirs {
+			var st shim.Started
+			if shim.ReadJSON(filepath.Join(dir, shim.StartedFile), &st) == nil && st.ShimPID > 1 {
+				if held, _ := shim.LockHeld(filepath.Join(dir, shim.ShimLockFile)); held {
+					syscall.Kill(st.ShimPID, syscall.SIGKILL)
+					pids = append(pids, st.ShimPID)
+				}
+			}
+			var ch shim.Child
+			if shim.ReadJSON(filepath.Join(dir, shim.ChildFile), &ch) == nil && ch.PGID > 1 {
+				if held, _ := shim.LockHeld(filepath.Join(dir, shim.ChildLockFile)); held {
+					syscall.Kill(-ch.PGID, syscall.SIGKILL)
+				}
+			}
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for _, pid := range pids {
+		for syscall.Kill(pid, 0) == nil {
+			if time.Now().After(deadline) {
+				t.Errorf("process %d is still alive after cleanup", pid)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// The M1 slice end to end through the binary: run a command stage and a
+// gate showing the diff, list the gate, approve it, see the run complete,
+// verify the journal, then flip a byte and see verify name the record.
+func TestEndToEnd(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	t.Cleanup(func() { reap(t, home) })
+	repo := filepath.Join(tmp, "repo")
+	os.MkdirAll(filepath.Join(repo, ".jackstay"), 0o755)
+	gitT(t, repo, "init", "-q", "-b", "main", "--template=")
+	os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, ".jackstay", "workflow.json"), []byte(`{"version": 1, "stages": [
+  {"id": "build", "type": "command", "run": ["echo hi > f.txt"], "timeout": "10m"},
+  {"id": "approve", "type": "gate", "show": ["diff", "build"]}
+]}`), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+
+	// stdout is not a terminal: run prints the run and returns.
+	code, out, errOut := jackstay(t, home, repo, nil, "run", "Add the f file")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+
+	var gate, digest string
+	deadline := time.Now().Add(30 * time.Second)
+	for gate == "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("no gate; status:\n%s", func() string { _, s, _ := jackstay(t, home, repo, nil, "status", run); return s }())
+		}
+		code, out, errOut = jackstay(t, home, repo, nil, "gates")
+		if code != 0 {
+			t.Fatalf("gates: %d %q %q", code, out, errOut)
+		}
+		if f := strings.Fields(out); len(f) >= 4 && f[1] == run {
+			gate, digest = f[0], f[3]
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if gate != "approve.1" || len(digest) != 64 {
+		t.Fatalf("gate %q digest %q", gate, digest)
+	}
+
+	// Inside an agent session the decision is refused and nothing is sent.
+	if code, _, errOut := jackstay(t, home, repo, []string{"JACKSTAY_AGENT=1"}, "approve", gate); code != 3 || !strings.Contains(errOut, "agent session") {
+		t.Fatalf("approve as an agent: %d %q", code, errOut)
+	}
+
+	if code, out, errOut := jackstay(t, home, repo, nil, "approve", gate); code != 0 || !strings.Contains(out, "approved "+gate) {
+		t.Fatalf("approve: %d %q %q", code, out, errOut)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		_, out, _ = jackstay(t, home, repo, nil, "status", run)
+		if strings.Contains(out, "status completed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not completed:\n%s", out)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code, out, errOut := jackstay(t, home, repo, nil, "verify"); code != 0 || !strings.Contains(out, run+" ok") {
+		t.Fatalf("verify: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("down: %d %q", code, out)
+	}
+
+	// Flip one byte inside record 4.
+	p := filepath.Join(home, "runs", run, "events.log")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	i := strings.Index(lines[3], `"type":"`) + len(`"type":"`)
+	lines[3] = lines[3][:i] + "Z" + lines[3][i+1:]
+	os.Chmod(p, 0o644)
+	os.WriteFile(p, []byte(strings.Join(lines, "")), 0o644)
+	code, out, errOut = jackstay(t, home, repo, nil, "verify", run)
+	if code != 1 || !strings.Contains(out, "seq 4") {
+		t.Fatalf("verify after a flipped byte: %d %q %q", code, out, errOut)
+	}
+}

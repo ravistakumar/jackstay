@@ -1,0 +1,156 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/journal"
+)
+
+// ledgerRun is what the ledger says about one run.
+type ledgerRun struct {
+	ID string
+	// Root is the hash of the ledger's run.created record: the prev of the
+	// run's genesis.
+	Root      string
+	CreatedAt time.Time
+	Sealed    bool
+	SealedAt  time.Time
+}
+
+// ledgerView is the ledger, read with no lock.
+type ledgerView struct {
+	Runs []*ledgerRun // in the order the ledger created them
+	byID map[string]*ledgerRun
+	// Records is how many good records the ledger has.
+	Records uint64
+}
+
+// readLedger reads home/ledger.log. A data directory with no ledger yet has
+// no runs.
+func readLedger(home string) (*ledgerView, error) {
+	v := &ledgerView{byID: map[string]*ledgerRun{}}
+	rep, err := journal.ReadFile(filepath.Join(home, "ledger.log"), journal.ZeroHash, func(r journal.Record) error {
+		var d struct {
+			Run string `json:"run"`
+		}
+		switch r.Type {
+		case journal.TypeRunCreated:
+			if json.Unmarshal(r.Data, &d) == nil && d.Run != "" && v.byID[d.Run] == nil {
+				lr := &ledgerRun{ID: d.Run, Root: r.Hash, CreatedAt: r.TS}
+				v.Runs = append(v.Runs, lr)
+				v.byID[d.Run] = lr
+			}
+		case journal.TypeRunSealed:
+			if json.Unmarshal(r.Data, &d) == nil && v.byID[d.Run] != nil {
+				v.byID[d.Run].Sealed, v.byID[d.Run].SealedAt = true, r.TS
+			}
+		}
+		return nil
+	})
+	v.Records = rep.Records
+	if errors.Is(err, fs.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return v, fmt.Errorf("cli: reading the ledger: %w", err)
+	}
+	return v, nil
+}
+
+// resolve finds the run arg names: its ID, or a prefix of exactly one ID.
+func (l *ledgerView) resolve(arg string) (*ledgerRun, error) {
+	if lr := l.byID[arg]; lr != nil {
+		return lr, nil
+	}
+	var found []*ledgerRun
+	if arg != "" {
+		for _, lr := range l.Runs {
+			if strings.HasPrefix(lr.ID, arg) {
+				found = append(found, lr)
+			}
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, fmt.Errorf("no run %q", arg)
+	case 1:
+		return found[0], nil
+	}
+	return nil, fmt.Errorf("%q names %d runs; give more of the ID", arg, len(found))
+}
+
+// runView is a run's journal, read with no lock, and its state.
+type runView struct {
+	*ledgerRun
+	Records []journal.Record
+	// State is the fold of Records by engine.Evolve. If Evolve refused a
+	// record, FoldErr says why and State is the fold of the records before
+	// it.
+	State   engine.RunState
+	FoldErr error
+}
+
+// open reads lr's journal under home. A run the ledger created whose
+// journal is not written yet has no records.
+func (lr *ledgerRun) open(home string) (*runView, error) {
+	v := &runView{ledgerRun: lr}
+	_, err := journal.ReadFile(runPath(home, lr.ID), lr.Root, func(r journal.Record) error {
+		v.Records = append(v.Records, r)
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return v, fmt.Errorf("cli: reading run %s: %w", lr.ID, err)
+	}
+	for _, r := range v.Records {
+		s, err := engine.Evolve(v.State, r)
+		if err != nil {
+			v.FoldErr = err
+			break
+		}
+		v.State = s
+	}
+	return v, nil
+}
+
+// loadRun reads the run arg names in home.
+func loadRun(home, arg string) (*runView, error) {
+	l, err := readLedger(home)
+	if err != nil {
+		return nil, err
+	}
+	lr, err := l.resolve(arg)
+	if err != nil {
+		return nil, err
+	}
+	return lr.open(home)
+}
+
+// runPath is the path of run's journal.
+func runPath(home, run string) string { return filepath.Join(home, "runs", run, "events.log") }
+
+// short returns the first 7 characters of a SHA, for people.
+func short(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+// statusWord is how a run's state is shown: its status, or "creating"
+// before its genesis is written.
+func statusWord(s engine.RunState) string {
+	if s.Status == engine.StatusNone {
+		return "creating"
+	}
+	return string(s.Status)
+}

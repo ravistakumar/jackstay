@@ -1,0 +1,82 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// show prints the run and each attempt with its exit code and the tail of
+// its output; --json is valid JSON with the same.
+func TestShow(t *testing.T) {
+	f := newFixture(t, true)
+	r := cliRun(t, f.env, "show", f.run)
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	for _, want := range []string{"run " + f.run, "status completed", "attempt build.1.a1 exited 0", "built"} {
+		if !strings.Contains(r.out, want) {
+			t.Fatalf("no %q in\n%s", want, r.out)
+		}
+	}
+	r = cliRun(t, f.env, "show", "--json", f.run)
+	var v showJSON
+	decodeJSON(t, r.out, &v)
+	if v.Run != f.run || v.Status != "completed" || len(v.Attempts) != 1 || v.Attempts[0].Code != 0 || !strings.Contains(v.Attempts[0].StdoutTail, "built") {
+		t.Fatalf("show --json %+v", v)
+	}
+
+	// A deleted stdout blob is shown as missing.
+	s := state(t, f.home, f.run)
+	ref := s.Attempts["build.1.a1"].Stdout
+	os.Remove(filepath.Join(f.home, "blobs", "sha256", ref.SHA256[:2], ref.SHA256))
+	r = cliRun(t, f.env, "show", f.run)
+	if r.code != 0 || !strings.Contains(r.out, "missing") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// diff prints the patch stored for a gate, and with no gate the change
+// base..head computed now.
+func TestDiff(t *testing.T) {
+	f := newFixture(t, true)
+	g := "approve.1"
+	r := cliRun(t, f.env, "diff", f.run, g)
+	if r.code != 0 || !strings.Contains(r.out, "+++ b/f.txt") || !strings.Contains(r.out, "+hi") {
+		t.Fatalf("%+v", r)
+	}
+	live := cliRun(t, f.env, "diff", f.run)
+	if live.code != 0 || live.out != r.out {
+		t.Fatalf("live diff %+v\nwant\n%s", live, r.out)
+	}
+	if r := cliRun(t, f.env, "diff", f.run, "nope.1"); r.code != 1 || !strings.Contains(r.errOut, "no gate") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// log prints one line per record; --raw prints the stored lines exactly.
+func TestLog(t *testing.T) {
+	f := newFixture(t, true)
+	r := cliRun(t, f.env, "log", f.run)
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	lines := strings.Split(strings.TrimSpace(r.out), "\n")
+	n := len(state(t, f.home, f.run).Seen) // at least the causes
+	if len(lines) < n || !strings.HasPrefix(lines[0], "1 ") || !strings.Contains(lines[0], "run.created") {
+		t.Fatalf("log:\n%s", r.out)
+	}
+	if last := lines[len(lines)-1]; !strings.Contains(last, "run.completed") {
+		t.Fatalf("last line %q", last)
+	}
+	raw := cliRun(t, f.env, "log", "--raw", f.run)
+	file, err := os.ReadFile(filepath.Join(f.home, "runs", f.run, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.code != 0 || !bytes.Equal([]byte(raw.out), file) {
+		t.Fatalf("--raw differs from the file (code %d)", raw.code)
+	}
+}

@@ -1,0 +1,309 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/engine/effects"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/gitws"
+	"github.com/jackstay-run/jackstay/internal/journal"
+)
+
+// tailLines is how many lines of an attempt's output show prints.
+const tailLines = 10
+
+// tailBytes is how much of the end of an output blob show reads.
+const tailBytes = 64 << 10
+
+// showJSON is `show --json`.
+type showJSON struct {
+	statusJSON
+	Attempts []attemptJSON `json:"attempts"`
+}
+
+// attemptJSON is one attempt in `show --json`.
+type attemptJSON struct {
+	ID         string     `json:"id"`
+	Stage      string     `json:"stage"`
+	Visit      int        `json:"visit"`
+	N          int        `json:"n"`
+	Status     string     `json:"status"`
+	Code       int        `json:"code"`
+	Signal     string     `json:"signal,omitempty"`
+	Lost       string     `json:"lost,omitempty"`
+	Commands   []string   `json:"commands"`
+	Started    *time.Time `json:"started,omitempty"`
+	Ended      *time.Time `json:"ended,omitempty"`
+	Stdout     *blob.Ref  `json:"stdout,omitempty"`
+	StdoutTail string     `json:"stdout_tail,omitempty"`
+	// StdoutProblem says why the tail is not shown: the blob is missing
+	// (deleted, perhaps because it leaked a secret) or does not match.
+	StdoutProblem string `json:"stdout_problem,omitempty"`
+}
+
+// showCmd is `jackstay show`.
+func showCmd(c *cmd, args []string) int {
+	fs := c.flags()
+	asJSON := fs.Bool("json", false, "")
+	pos, err := c.parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return c.usage("name one run")
+	}
+	v, err := loadRun(c.env.Home, pos[0])
+	if v == nil {
+		return c.fail("%v", err)
+	}
+	j := showJSON{statusJSON: summary(v, err), Attempts: []attemptJSON{}}
+	blobs := blob.New(c.env.Home)
+	for _, a := range attemptsInOrder(v.State) {
+		x := attemptJSON{ID: a.ID, Stage: a.Stage, Visit: a.Visit, N: a.N, Status: string(a.Status), Code: a.Code,
+			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout}
+		if !a.StartedAt.IsZero() {
+			t := a.StartedAt
+			x.Started = &t
+		}
+		if !a.EndedAt.IsZero() {
+			t := a.EndedAt
+			x.Ended = &t
+		}
+		if a.Stdout != nil {
+			x.StdoutTail, x.StdoutProblem = tail(blobs, *a.Stdout)
+		}
+		j.Attempts = append(j.Attempts, x)
+	}
+	if *asJSON {
+		return c.printJSON(j)
+	}
+	c.printRun(j.statusJSON)
+	c.out("created %s", j.Created.Format(time.RFC3339))
+	for _, x := range j.Attempts {
+		line := "attempt " + x.ID + " " + x.Status
+		switch {
+		case x.Status == string(engine.AttemptStatusExited) && x.Signal != "":
+			line += fmt.Sprintf(" %d (%s)", x.Code, x.Signal)
+		case x.Status == string(engine.AttemptStatusExited):
+			line += fmt.Sprintf(" %d", x.Code)
+		case x.Lost != "":
+			line += ": " + oneLine(x.Lost)
+		}
+		if x.Started != nil && x.Ended != nil {
+			line += "  " + duration(x.Ended.Sub(*x.Started))
+		}
+		c.out("%s", line)
+		for _, cmd := range x.Commands {
+			c.out("  $ %s", oneLine(cmd))
+		}
+		switch {
+		case x.StdoutProblem != "":
+			c.out("  output: %s", x.StdoutProblem)
+		case x.StdoutTail != "":
+			for _, l := range strings.Split(strings.TrimRight(x.StdoutTail, "\n"), "\n") {
+				c.out("  | %s", l)
+			}
+		}
+	}
+	if err != nil {
+		return ExitError
+	}
+	return ExitOK
+}
+
+// attemptsInOrder returns s's attempts in the order they were requested.
+func attemptsInOrder(s engine.RunState) []engine.Attempt {
+	var out []engine.Attempt
+	for _, id := range sortedKeys(s.Attempts) {
+		out = append(out, s.Attempts[id])
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].RequestedAt.Before(out[j-1].RequestedAt); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+// tail returns the last lines of the blob ref cites, or why it cannot.
+func tail(blobs *blob.Store, ref blob.Ref) (text, problem string) {
+	if err := blobs.Check(ref); err != nil {
+		if errors.Is(err, blob.ErrMissing) {
+			return "", fmt.Sprintf("missing (blob %s was deleted)", ref.SHA256)
+		}
+		return "", err.Error()
+	}
+	f, err := blobs.Open(ref.SHA256)
+	if err != nil {
+		return "", err.Error()
+	}
+	defer f.Close()
+	if ref.Size > tailBytes {
+		f.Seek(ref.Size-tailBytes, io.SeekStart)
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err.Error()
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > tailLines {
+		lines = lines[len(lines)-tailLines:]
+	}
+	return strings.Join(lines, ""), ""
+}
+
+// readBlob returns the bytes of the blob ref cites, checked against its
+// digest.
+func readBlob(blobs *blob.Store, ref blob.Ref) ([]byte, error) {
+	if err := blobs.Check(ref); err != nil {
+		return nil, err
+	}
+	f, err := blobs.Open(ref.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// gateMaterial returns the manifest of gate id in s and its patch (nil if
+// the gate shows no diff).
+func gateMaterial(home string, s engine.RunState, id string) (effects.Manifest, []byte, error) {
+	var m effects.Manifest
+	g, ok := s.Gates[id]
+	if !ok {
+		return m, nil, fmt.Errorf("no gate %q in run %s", id, s.Run)
+	}
+	if g.Subject.Manifest == nil {
+		return m, nil, fmt.Errorf("gate %s has no manifest", id)
+	}
+	blobs := blob.New(home)
+	raw, err := readBlob(blobs, *g.Subject.Manifest)
+	if err != nil {
+		return m, nil, fmt.Errorf("gate %s's manifest: %w", id, err)
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return m, nil, fmt.Errorf("gate %s's manifest: %w", id, err)
+	}
+	if m.Diff == nil {
+		return m, nil, nil
+	}
+	patch, err := readBlob(blobs, m.Diff.Patch)
+	if err != nil {
+		return m, nil, fmt.Errorf("gate %s's patch: %w", id, err)
+	}
+	return m, patch, nil
+}
+
+// diffCmd is `jackstay diff`.
+func diffCmd(c *cmd, args []string) int {
+	pos, err := c.parse(c.flags(), args)
+	if err != nil || len(pos) < 1 || len(pos) > 2 {
+		return c.usage("name a run, and optionally one of its gates")
+	}
+	v, err := loadRun(c.env.Home, pos[0])
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	s := v.State
+	if len(pos) == 2 {
+		_, patch, err := gateMaterial(c.env.Home, s, pos[1])
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		if patch == nil {
+			return c.fail("gate %s shows no diff", pos[1])
+		}
+		c.env.Stdout.Write(patch)
+		return ExitOK
+	}
+	if s.Status == engine.StatusNone {
+		return c.fail("run %s has not started", v.ID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	// The branch's tip is the change as it is now; before the worktree
+	// exists, the run's head is.
+	mat, err := gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, "refs/heads/"+s.Created.Branch, "")
+	if err != nil {
+		mat, err = gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, s.Head, "")
+	}
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	c.env.Stdout.Write(mat.Patch)
+	return ExitOK
+}
+
+// logCmd is `jackstay log`.
+func logCmd(c *cmd, args []string) int {
+	fs := c.flags()
+	raw := fs.Bool("raw", false, "")
+	pos, err := c.parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return c.usage("name one run")
+	}
+	v, err := loadRun(c.env.Home, pos[0])
+	if v == nil {
+		return c.fail("%v", err)
+	}
+	for _, r := range v.Records {
+		if *raw {
+			c.env.Stdout.Write(journal.Frame(r))
+			continue
+		}
+		c.out("%s", logLine(r))
+	}
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	return ExitOK
+}
+
+// logDataMax is how much of a record's data a log line shows.
+const logDataMax = 160
+
+// logLine is one record as `log` prints it: seq, time, type, where (stage
+// visit, attempt or effect, or "-"), the actor when it is not the system,
+// and the start of the data.
+func logLine(r journal.Record) string {
+	where := "-"
+	switch {
+	case r.Effect != "":
+		where = r.Effect
+	case r.Attempt > 0:
+		where = engine.AttemptID(r.Stage, r.Visit, r.Attempt)
+	case r.Stage != "":
+		where = engine.VisitID(r.Stage, r.Visit)
+	}
+	var data bytes.Buffer
+	if json.Compact(&data, r.Data) != nil {
+		data.Reset()
+		data.Write(r.Data)
+	}
+	d := data.String()
+	if len(d) > logDataMax {
+		n := logDataMax
+		for n > 0 && !utf8.RuneStart(d[n]) {
+			n--
+		}
+		d = d[:n] + "…"
+	}
+	line := fmt.Sprintf("%d %s %s %s", r.Seq, r.TS.UTC().Format("2006-01-02T15:04:05.000000Z"), r.Type, where)
+	if r.Actor.Kind != "system" && r.Actor.Kind != "" {
+		line += " by=" + r.Actor.Principal
+		if r.Actor.Via != "" {
+			line += " via=" + r.Actor.Via
+		}
+	}
+	return line + " " + d
+}

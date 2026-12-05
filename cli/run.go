@@ -1,0 +1,114 @@
+package cli
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/jackstay-run/jackstay/daemon"
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/gitws"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// DefaultWorkflow is where `run` looks for the workflow, under the
+// repository's root.
+const DefaultWorkflow = ".jackstay/workflow.json"
+
+// allowEnv is the environment every run captures: the variables a shell
+// command needs to behave as it does in the caller's shell. LC_* is
+// matched by prefix.
+var allowEnv = []string{"PATH", "HOME", "USER", "SHELL", "LANG", "TMPDIR", "TZ"}
+
+// captureEnv returns the environment a run of wf gets from environ
+// (KEY=VALUE pairs): the allow-list, LC_*, and the workflow's env.pass and
+// env.secret names that are set. Secret is the workflow's env.secret.
+func captureEnv(environ []string, wf *workflow.Workflow) daemon.CreateEnv {
+	want := map[string]bool{}
+	for _, k := range slices.Concat(allowEnv, wf.Env.Pass, wf.Env.Secret) {
+		want[k] = true
+	}
+	vars := map[string]string{}
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if want[k] || strings.HasPrefix(k, "LC_") {
+			vars[k] = v
+		}
+	}
+	return daemon.CreateEnv{Vars: vars, Secret: slices.Clone(wf.Env.Secret)}
+}
+
+// runCmd is `jackstay run`.
+func runCmd(c *cmd, args []string) int {
+	flags := c.flags()
+	wfPath := flags.String("workflow", "", "")
+	detach := flags.Bool("detach", false, "")
+	pos, err := c.parse(flags, args)
+	if err != nil {
+		return c.usage("%v", err)
+	}
+	intent := strings.TrimSpace(strings.Join(pos, " "))
+	if intent == "" {
+		return c.usage("say what the run is for")
+	}
+	root, err := gitws.RepoRoot(c.env.Dir)
+	if errors.Is(err, gitws.ErrNotRepo) {
+		return c.fail("%s is not inside a git repository", c.env.Dir)
+	} else if err != nil {
+		return c.fail("%v", err)
+	}
+	if _, err := gitws.HeadCommit(root); errors.Is(err, gitws.ErrNoCommits) {
+		return c.fail("the repository %s has no commits yet: a run starts from a commit", root)
+	} else if err != nil {
+		return c.fail("%v", err)
+	}
+	path := *wfPath
+	if path == "" {
+		path = filepath.Join(root, DefaultWorkflow)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(c.env.Dir, path)
+	}
+	src, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) && *wfPath == "" {
+		return c.fail("no workflow: %s does not exist (write one, or pass --workflow FILE)", path)
+	} else if err != nil {
+		return c.fail("reading the workflow: %v", err)
+	}
+	wf, err := workflow.Parse(path, src)
+	if err != nil {
+		return c.fail("the workflow: %v", err)
+	}
+	m, reply, code := c.send(engine.CmdRunCreate, "", daemon.CreateArgs{
+		Repo: root, Intent: intent, Workflow: src, Env: captureEnv(c.env.Environ(), wf),
+	})
+	run, _ := engine.RunIDFor(m.ID)
+	if reply == nil {
+		if code == ExitOK {
+			c.out("%s  queued", run)
+		}
+		return code
+	}
+	if !reply.OK {
+		return c.rejected(reply)
+	}
+	v, err := loadRun(c.env.Home, run)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	s := v.State
+	c.out("%s  branch %s  from %s", run, s.Created.Branch, short(s.BaseCommit))
+	if *detach || c.env.Term == nil {
+		return ExitOK
+	}
+	return attachRun(c, run)
+}
+
+// sortedKeys returns m's keys in order.
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

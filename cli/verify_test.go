@@ -1,0 +1,244 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/engine/effects"
+	"github.com/jackstay-run/jackstay/engine/enginetest"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/workflow"
+)
+
+// A clean run verifies, alone or with everything in the ledger.
+func TestVerifyClean(t *testing.T) {
+	f := newFixture(t, true)
+	for _, args := range [][]string{{"verify", f.run}, {"verify"}} {
+		r := cliRun(t, f.env, args...)
+		if r.code != 0 || !strings.Contains(r.out, f.run+" ok") || strings.Contains(r.out, "missing") {
+			t.Fatalf("%v: %+v", args, r)
+		}
+	}
+	r := cliRun(t, f.env, "verify", f.run)
+	if !strings.Contains(r.out, "1 commit") {
+		t.Fatalf("verify did not check the commit:\n%s", r.out)
+	}
+}
+
+// One flipped byte in events.log is named by its seq.
+func TestVerifyFlippedByte(t *testing.T) {
+	f := newFixture(t, true)
+	flipByte(t, f.home, f.run, 5)
+	r := cliRun(t, f.env, "verify", f.run)
+	if r.code != 1 || !strings.Contains(r.out, "seq 5") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// flipByte changes one byte inside the JSON of record seq of run's journal.
+func flipByte(t *testing.T, home, run string, seq int) {
+	t.Helper()
+	p := filepath.Join(home, "runs", run, "events.log")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	line := lines[seq-1]
+	i := strings.Index(line, `"type":"`) + len(`"type":"`)
+	lines[seq-1] = line[:i] + "X" + line[i+1:]
+	os.Chmod(p, 0o644)
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A deleted blob is reported as missing, not as tampering: verify still
+// passes. A blob whose bytes changed fails, naming the record that cites it.
+func TestVerifyBlobs(t *testing.T) {
+	f := newFixture(t, true)
+	s := state(t, f.home, f.run)
+	out := s.Attempts["build.1.a1"].Stdout
+	os.Remove(blob.New(f.home).Path(out.SHA256))
+	r := cliRun(t, f.env, "verify", f.run)
+	if r.code != 0 || !strings.Contains(r.out, "missing") || !strings.Contains(r.out, out.SHA256) || strings.Contains(r.out, "FAIL") {
+		t.Fatalf("%+v", r)
+	}
+
+	wf := blob.New(f.home).Path(s.Created.WorkflowBlob.SHA256)
+	os.Chmod(wf, 0o644)
+	if err := os.WriteFile(wf, []byte(`{"version": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = cliRun(t, f.env, "verify", f.run)
+	if r.code != 1 || !strings.Contains(r.out, "seq 1") || !strings.Contains(r.out, s.Created.WorkflowBlob.SHA256) {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// engineRun is a run made with the real engine over a real data directory,
+// with a pretend supervisor (commands exit 0 at once) and the real effects,
+// except for commits when commit is set.
+type engineRun struct {
+	home, repo, run string
+	dir             *journal.Dir
+	eng             *engine.Engine
+	sup             *enginetest.FakeSupervisor
+}
+
+type commitFunc func(run string, s engine.RunState, id string, spec engine.EffectSpec) string
+
+type someEffects struct {
+	real   engine.Effects
+	commit commitFunc
+}
+
+func (x someEffects) Do(ctx context.Context, run string, s engine.RunState, id string, spec engine.EffectSpec) journal.Draft {
+	if spec.Kind != engine.EffectCommit || x.commit == nil {
+		return x.real.Do(ctx, run, s, id, spec)
+	}
+	sha := x.commit(run, s, id, spec)
+	return journal.Draft{Type: engine.EventEffectSucceeded, Actor: journal.SystemActor,
+		Data: engine.EffectSucceeded{Result: engine.EffectResult{SHA: sha}}}
+}
+
+// newEngineRun creates a run of wfBuildGate and waits for its gate.
+func newEngineRun(t *testing.T, commit commitFunc) *engineRun {
+	t.Helper()
+	x := &engineRun{home: newHome(t), repo: initRepo(t, wfBuildGate)}
+	x.open(t, commit)
+	blobs := blob.New(x.home)
+	src := []byte(wfBuildGate)
+	wf, err := workflow.Parse("wf", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := blobs.PutBytes(src, "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmdID := id.New("cmd")
+	x.run, _ = engine.RunIDFor(cmdID)
+	args, _ := json.Marshal(engine.RunCreated{
+		Workflow: wf, WorkflowDigest: workflow.Digest(src), WorkflowBlob: ref,
+		Repo: x.repo, BaseCommit: gitT(t, x.repo, "rev-parse", "HEAD"), Branch: "jackstay/test-" + x.run[len(x.run)-4:],
+		Worktree: filepath.Join(x.home, "worktrees", x.run), Intent: "engine run",
+	})
+	reply, err := x.eng.Submit(context.Background(), engine.Command{ID: cmdID, Type: engine.CmdRunCreate, Args: args,
+		Actor: journal.Actor{Kind: "human", Principal: "uid:1"}})
+	if err != nil || !reply.OK {
+		t.Fatalf("create: %+v %v", reply, err)
+	}
+	eventually(t, 30*time.Second, "the gate", func() bool {
+		s, _ := x.eng.State(x.run)
+		return len(s.OpenGates()) == 1
+	})
+	return x
+}
+
+// open opens the data directory and an engine over it.
+func (x *engineRun) open(t *testing.T, commit commitFunc) {
+	t.Helper()
+	dir, err := journal.OpenDir(x.home, journal.DirOptions{Version: "test", NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.dir = dir
+	x.sup = enginetest.NewFakeSupervisor()
+	blobs := blob.New(x.home)
+	fx := someEffects{real: effects.New(effects.Options{Blobs: blobs, Logf: t.Logf}), commit: commit}
+	eng, err := engine.Open(context.Background(), engine.Options{
+		Store: engine.NewDirStore(dir, x.home), Supervisor: x.sup, Effects: fx, Logf: t.Logf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.eng = eng
+	t.Cleanup(x.close)
+}
+
+// close stops the engine and closes the data directory.
+func (x *engineRun) close() {
+	if x.eng != nil {
+		x.eng.Close()
+		x.sup.Close()
+		x.dir.Close(true)
+		x.eng = nil
+	}
+}
+
+// A gate decided with a seen that is not the gate's digest is an illegal
+// record: verify names it.
+func TestVerifyWrongSeen(t *testing.T) {
+	x := newEngineRun(t, nil)
+	x.close()
+	dir, err := journal.OpenDir(x.home, journal.DirOptions{Version: "test", NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := dir.Run(x.run)
+	if !ok {
+		t.Fatal("run not open")
+	}
+	recs, err := f.Append(f.Head().Seq, journal.Draft{
+		Type: engine.EventGateDecided, Actor: journal.Actor{Kind: "human", Principal: "uid:1"}, Cause: "cmd:" + id.New("cmd"),
+		Stage: "approve", Visit: 1, Data: engine.GateDecided{Gate: "approve.1", Choice: "approve", Seen: strings.Repeat("0", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir.Close(true)
+	env, _, _ := testEnv(t, x.home, x.repo)
+	r := cliRun(t, env, "verify", x.run)
+	if r.code != 1 || !strings.Contains(r.out, fmt.Sprintf("seq %d", recs[0].Seq)) || !strings.Contains(r.out, "gate.decided") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A harness commit whose Jackstay-Journal trailer does not name its
+// effect.requested record fails verify, which names the commit.
+func TestVerifyCommitTrailer(t *testing.T) {
+	var bad string
+	x := newEngineRun(t, func(run string, s engine.RunState, eid string, spec engine.EffectSpec) string {
+		in := spec.Params.InputCommit
+		msg := "work\n\nJackstay-Run: " + run + "\nJackstay-Stage: build\nJackstay-Effect: " + eid +
+			"\nJackstay-Journal: " + strings.Repeat("ab", 32) + "\n"
+		repo := s.Created.Repo
+		tree := gitT(t, repo, "rev-parse", in+"^{tree}")
+		bad = gitT(t, repo, "commit-tree", tree, "-p", in, "-m", msg)
+		return bad
+	})
+	s, _ := x.eng.State(x.run)
+	g := s.Gates["approve.1"]
+	reply, err := x.eng.Submit(context.Background(), engine.Command{ID: id.New("cmd"), Type: engine.CmdGateDecide, Run: x.run,
+		Args:  json.RawMessage(`{"gate":"approve.1","choice":"approve","seen":"` + g.Subject.Digest + `"}`),
+		Actor: journal.Actor{Kind: "human", Principal: "uid:1"}})
+	if err != nil || !reply.OK {
+		t.Fatalf("approve: %+v %v", reply, err)
+	}
+	eventually(t, 10*time.Second, "completion", func() bool {
+		s, _ := x.eng.State(x.run)
+		return s.Status == engine.StatusCompleted
+	})
+	x.close()
+	env, _, _ := testEnv(t, x.home, x.repo)
+	r := cliRun(t, env, "verify", x.run)
+	if r.code != 1 || !strings.Contains(r.out, bad) || !strings.Contains(r.out, "Jackstay-Journal") {
+		t.Fatalf("%+v", r)
+	}
+	// Without the repository at hand the commit is not checked.
+	os.RemoveAll(x.repo)
+	r = cliRun(t, env, "verify", x.run)
+	if r.code != 0 || !strings.Contains(r.out, "not checked") {
+		t.Fatalf("%+v", r)
+	}
+}

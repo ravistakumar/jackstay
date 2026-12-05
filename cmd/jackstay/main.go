@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/jackstay-run/jackstay/cli"
 	"github.com/jackstay-run/jackstay/daemon"
 	"github.com/jackstay-run/jackstay/internal/shim"
 )
@@ -39,14 +40,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return daemon.Main(version, stderr)
 	}
+	if cli.Has(args[0]) {
+		env, err := cli.FromOS(os.Stdin, stdout, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "jackstay: %v\n", err)
+			return cli.ExitError
+		}
+		return cli.Main(args, env)
+	}
 	fmt.Fprintf(stderr, "jackstay: unknown command %q\n\n%s\n", args[0], usage)
 	return 2
 }
 
-const usage = `usage: jackstay <command> [arguments]
+var usage = `usage: jackstay <command> [arguments]
 
-jackstay is under construction. Commands so far:
+Commands:
+
+` + cli.Usage() + `
+
+Run by jackstay itself:
 
   daemon               run the daemon for $JACKSTAY_HOME (default ~/.jackstay);
                        commands start it when they need it
-  shim <attempt-dir>   supervise one child process (started by the daemon)`
+  shim <attempt-dir>   supervise one child process (started by the daemon)
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 refused.`

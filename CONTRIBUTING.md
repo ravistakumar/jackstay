@@ -13,7 +13,16 @@ make check
 ```
 
 That checks formatting, vets for macOS and Linux, runs every test with the race
-detector and cross-builds.
+detector and cross-builds. It needs git 2.40 or later, and takes a couple of
+minutes, because the crash tests run real processes.
+
+```bash
+go test -short ./...   # skips the crash suite, the soak and the crash demo
+make soak              # the random-kill soak at 100 iterations (the normal suite runs 8)
+```
+
+A failing soak iteration prints the `JACKSTAY_SOAK=1 JACKSTAY_SOAK_SEED=<seed>`
+that replays it.
 
 ## What a change needs
 

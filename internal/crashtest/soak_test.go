@@ -10,10 +10,9 @@ import (
 )
 
 // soakDefault is how many soak iterations run when JACKSTAY_SOAK is unset.
-// The iterations run in parallel; at this count the whole soak takes well
-// under a minute on a laptop (see the Task 10 report), so it runs in the
-// normal suite. -short skips it.
-const soakDefault = 20
+// It is small so that the normal suite (make check, CI) stays quick; `make
+// soak` runs JACKSTAY_SOAK=100 with -race. -short skips the soak.
+const soakDefault = 8
 
 // TestSoak kills the daemon with SIGKILL at random moments while runs are
 // in flight, restarts it, and checks every run converges as in TestCrash.

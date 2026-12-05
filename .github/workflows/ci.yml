@@ -29,6 +29,15 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go }}
+      - name: Check git version (2.40 or later)
+        run: |
+          git --version
+          v="$(git --version | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+          set -- $v
+          if [ -z "$v" ] || [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "$2" -lt 40 ]; }; then
+            echo "jackstay needs git 2.40 or later (GIT_ATTR_SOURCE); this runner has: $(git --version)"
+            exit 1
+          fi
       - name: Check formatting
         run: |
           unformatted="$(gofmt -l .)"
@@ -42,8 +51,14 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod
           test ! -e go.sum || { echo "jackstay depends only on the standard library; go.sum should not exist."; exit 1; }
-      - name: Vet
-        run: go vet ./...
+      - name: Vet (macOS and Linux)
+        run: |
+          GOOS=darwin go vet ./...
+          GOOS=linux go vet ./...
+      # The full suite, as `make check` runs it: the crash suite
+      # (internal/crashtest), its soak at the default 8 iterations, and the
+      # crash demo (examples/crash-demo) run real processes. `-short` would
+      # skip them; the long soak is `make soak`, not run here.
       - name: Test
         run: go test -race -count=1 ./...
       - name: Build for other platforms

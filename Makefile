@@ -1,6 +1,6 @@
 # Set GOCACHE in the environment where Go's default cache directory is not writable.
 
-.PHONY: check fmt fmt-check vet test build cross
+.PHONY: check fmt fmt-check vet test soak build cross
 
 check: fmt-check vet test cross
 
@@ -16,6 +16,11 @@ vet:
 
 test:
 	go test -race -count=1 ./...
+
+# The random-kill soak at 100 iterations (the normal suite runs 8).
+# Replay a failing iteration with the JACKSTAY_SOAK_SEED it prints.
+soak:
+	JACKSTAY_SOAK=100 go test -race -count=1 -timeout 30m -run '^TestSoak$$' ./internal/crashtest/
 
 build:
 	go build -o bin/jackstay ./cmd/jackstay

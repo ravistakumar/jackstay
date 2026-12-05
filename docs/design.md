@@ -272,7 +272,7 @@ Errors: `ErrCorrupt` (`*CorruptError{Seq, Offset, Reason}`), `ErrConflict`, `Err
 3. Replaying the records through `Evolve` finds no illegal transition. An unknown event type fails here.
 4. Every blob the journal cites, in the fields the event schema defines as references (and those inside a gate manifest), matches its digest. A missing blob is a note, not a failure, and verify still exits 0, because deleting a leaked secret is allowed. A look-alike reference in free-form data is not checked.
 5. Every gate subject's digest is its manifest blob's SHA-256, and every `gate.decided.seen` equals that gate's subject digest.
-6. With the repo at hand: every commit an effect recorded exists, and its trailers name the run (`Jackstay-Run`), the effect (`Jackstay-Effect`) and the hash of one of that effect's `effect.requested` records (`Jackstay-Journal`). The journal records commit SHAs, not trees, so the tree is not checked, nor the committer or `Jackstay-Stage`. Without the repo this is a note ("commits not checked").
+6. With the repo at hand: every commit an effect recorded exists, its committer is jackstay, and its trailers name the run (`Jackstay-Run`), the effect's stage (`Jackstay-Stage`), the effect (`Jackstay-Effect`) and the hash of one of that effect's `effect.requested` records (`Jackstay-Journal`), as the commit reconcile requires. The journal records commit SHAs, not trees, so the tree is not checked. Without the repo this is a note ("commits not checked").
 
 ## B. Events and state
 

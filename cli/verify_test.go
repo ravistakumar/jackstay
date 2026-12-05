@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -324,7 +325,7 @@ func TestVerifyCommitTrailer(t *testing.T) {
 			"\nJackstay-Journal: " + strings.Repeat("ab", 32) + "\n"
 		repo := s.Created.Repo
 		tree := gitT(t, repo, "rev-parse", in+"^{tree}")
-		bad = gitT(t, repo, "commit-tree", tree, "-p", in, "-m", msg)
+		bad = commitTreeAs(t, repo, "jackstay", tree, in, msg)
 		return bad
 	})
 	s, _ := x.eng.State(x.run)
@@ -351,4 +352,69 @@ func TestVerifyCommitTrailer(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.out, "not checked") {
 		t.Fatalf("%+v", r)
 	}
+}
+
+// verify item 6 checks a harness commit as the commit reconcile does: the
+// committer is jackstay, and the Run, Stage, Effect and Journal trailers
+// name the run, the effect's stage, the effect and one of its requests.
+func TestVerifyCommitIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage, committer, want string
+	}{
+		{"right", "build", "jackstay", ""},
+		{"wrong stage", "ship", "jackstay", "Jackstay-Stage"},
+		{"wrong committer", "build", "Mallory", "committer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var made string
+			x := newEngineRun(t, func(run string, s engine.RunState, eid string, spec engine.EffectSpec) string {
+				in := spec.Params.InputCommit
+				hs := s.Effects[eid].RequestedHashes
+				msg := "work\n\nJackstay-Run: " + run + "\nJackstay-Stage: " + tc.stage + "\nJackstay-Effect: " + eid +
+					"\nJackstay-Journal: " + hs[len(hs)-1] + "\n"
+				repo := s.Created.Repo
+				tree := gitT(t, repo, "rev-parse", in+"^{tree}")
+				made = commitTreeAs(t, repo, tc.committer, tree, in, msg)
+				return made
+			})
+			s, _ := x.eng.State(x.run)
+			g := s.Gates["approve.1"]
+			reply, err := x.eng.Submit(context.Background(), engine.Command{ID: id.New("cmd"), Type: engine.CmdGateDecide, Run: x.run,
+				Args:  json.RawMessage(`{"gate":"approve.1","choice":"approve","seen":"` + g.Subject.Digest + `"}`),
+				Actor: journal.Actor{Kind: "human", Principal: "uid:1"}})
+			if err != nil || !reply.OK {
+				t.Fatalf("approve: %+v %v", reply, err)
+			}
+			eventually(t, 10*time.Second, "completion", func() bool {
+				s, _ := x.eng.State(x.run)
+				return s.Status == engine.StatusCompleted
+			})
+			x.close()
+			env, _, _ := testEnv(t, x.home, x.repo)
+			r := cliRun(t, env, "verify", x.run)
+			if tc.want == "" {
+				if r.code != 0 || !strings.Contains(r.out, x.run+" ok") {
+					t.Fatalf("%+v", r)
+				}
+				return
+			}
+			if r.code != 1 || !strings.Contains(r.out, made) || !strings.Contains(r.out, tc.want) {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}
+
+// commitTreeAs makes a commit of tree on parent with message msg, committed
+// as committer, and returns its SHA. It is safe to call off the test's
+// goroutine.
+func commitTreeAs(t *testing.T, repo, committer, tree, parent, msg string) string {
+	cmd := exec.Command("git", "commit-tree", tree, "-p", parent, "-m", msg)
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME="+committer, "GIT_COMMITTER_EMAIL=c@example.invalid")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Errorf("commit-tree: %v", err)
+	}
+	return strings.TrimSpace(string(out))
 }

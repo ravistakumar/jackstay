@@ -30,9 +30,9 @@ var afterReconcile func()
 // found on the run branch.
 var afterBranchCheck func()
 
-// committerName is who the committer is on harness commits. The author stays
-// the user.
-const committerName = "jackstay"
+// CommitterName is who the committer is on harness commits; the commit
+// reconcile and jackstay verify both require it. The author stays the user.
+const CommitterName = "jackstay"
 
 // CommitSpec describes one harness commit at a stage boundary.
 type CommitSpec struct {
@@ -140,7 +140,7 @@ func harnessIdentity(ctx context.Context, repo string) ([]string, error) {
 	}
 	return []string{
 		"GIT_AUTHOR_NAME=" + idents[0][0], "GIT_AUTHOR_EMAIL=" + idents[0][1],
-		"GIT_COMMITTER_NAME=" + committerName, "GIT_COMMITTER_EMAIL=" + idents[1][1],
+		"GIT_COMMITTER_NAME=" + CommitterName, "GIT_COMMITTER_EMAIL=" + idents[1][1],
 	}, nil
 }
 
@@ -302,7 +302,7 @@ func findEffectCommit(ctx context.Context, g call, c CommitSpec, tip string) (st
 	}
 	for _, line := range splitLines(out) {
 		sha, committer, _ := strings.Cut(line, "\x00")
-		if committer != committerName {
+		if committer != CommitterName {
 			continue
 		}
 		tr, err := trailers(ctx, g, sha)

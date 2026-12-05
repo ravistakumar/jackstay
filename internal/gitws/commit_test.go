@@ -511,7 +511,7 @@ func TestCommitFindsRacingChildCommitBeforeReportingEmpty(t *testing.T) {
 				writeFile(t, r.wt.Path, "f.txt", "x\n")
 			}
 			spec := r.spec("implement.1.commit")
-			message, committer := string(spec.message()), committerName
+			message, committer := string(spec.message()), CommitterName
 			if !tc.effect {
 				message, committer = "the agent's own commit", "Ada Lovelace"
 			}

@@ -337,11 +337,13 @@ failure. The checks, in order:
    `subject.digest`.
 6. **Commits.** If the `repo` named in `run.created` is a git repository on
    this machine, then for each commit effect that succeeded with a commit
-   (not `empty`): the commit exists (`git cat-file -t` says `commit`), and
-   its trailers have `Jackstay-Run` equal to the run, `Jackstay-Effect`
-   equal to the effect ID, and `Jackstay-Journal` equal to the hash of one
-   of that effect's `effect.requested` records. The commit's tree, its
-   committer and its `Jackstay-Stage` trailer are not checked. If the
+   (not `empty`): the commit exists (`git cat-file -t` says `commit`), its
+   committer name is `jackstay`, and its trailers have `Jackstay-Run`
+   equal to the run, `Jackstay-Stage` equal to the effect's stage,
+   `Jackstay-Effect` equal to the effect ID, and `Jackstay-Journal` equal
+   to the hash of one of that effect's `effect.requested` records: the
+   same tests the commit reconcile applies. The commit's tree is not
+   checked. If the
    repository is not at hand, this is a note (`commits not checked`), not
    a failure. git is run read-only, with `--no-replace-objects`, hooks and
    fsmonitor off, and the `GIT_DIR`-style variables removed from its

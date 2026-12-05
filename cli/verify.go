@@ -399,8 +399,11 @@ func (v *verifier) gates() string {
 }
 
 // commitsCheck checks, with the repository at hand, that every commit an
-// effect recorded exists and carries the trailers that bind it to the run:
-// Jackstay-Journal names one of the effect's effect.requested records.
+// effect recorded exists and binds to the run as the commit reconcile
+// (gitws.Commit) requires: its committer is gitws.CommitterName, and its
+// Jackstay-Run, Jackstay-Stage and Jackstay-Effect trailers name the run, the
+// effect's stage and the effect, and Jackstay-Journal names one of the
+// effect's effect.requested records.
 func (v *verifier) commitsCheck() string {
 	repo := v.state.Created.Repo
 	if repo == "" {
@@ -433,7 +436,13 @@ func (v *verifier) commitsCheck() string {
 		if err != nil {
 			return fmt.Sprintf("commit %s recorded by %s: %v", sha, at, err)
 		}
+		cn, err := gitRead(ctx, repo, "log", "-1", "--format=%cn", sha, "--")
+		if err != nil {
+			return fmt.Sprintf("commit %s recorded by %s: %v", sha, at, err)
+		}
 		switch {
+		case cn != gitws.CommitterName:
+			return fmt.Sprintf("commit %s recorded by %s: its committer is %q, not %q", sha, at, cn, gitws.CommitterName)
 		case !slices.Contains(e.RequestedHashes, tr[gitws.TrailerJournal]):
 			return fmt.Sprintf("commit %s recorded by %s: its %s trailer %q names none of %s's effect.requested records",
 				sha, at, gitws.TrailerJournal, tr[gitws.TrailerJournal], id)
@@ -441,6 +450,8 @@ func (v *verifier) commitsCheck() string {
 			return fmt.Sprintf("commit %s recorded by %s: its %s trailer is %q", sha, at, gitws.TrailerEffect, tr[gitws.TrailerEffect])
 		case tr[gitws.TrailerRun] != v.run:
 			return fmt.Sprintf("commit %s recorded by %s: its %s trailer is %q", sha, at, gitws.TrailerRun, tr[gitws.TrailerRun])
+		case tr[gitws.TrailerStage] != e.Stage:
+			return fmt.Sprintf("commit %s recorded by %s: its %s trailer is %q, not %q", sha, at, gitws.TrailerStage, tr[gitws.TrailerStage], e.Stage)
 		}
 		v.commits++
 	}

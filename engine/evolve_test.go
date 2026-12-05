@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,6 +437,36 @@ func TestEffectLifecycle(t *testing.T) {
 	c.illegal(onEffect(dr(EventEffectSucceeded, EffectSucceeded{}), WorktreeEffectID, "", 0))
 	c.illegal(onEffect(dr(EventEffectFailed, EffectFailed{}), WorktreeEffectID, "", 0))
 	c.illegal(onEffect(dr(EventEffectRequested, EffectSpec{Kind: EffectWorktree, Try: 3}), WorktreeEffectID, "", 0))
+}
+
+// Every effect.requested record's hash is kept, oldest first: a commit's
+// Jackstay-Journal trailer names one, and reconciling accepts any of them.
+func TestEffectRequestedHashes(t *testing.T) {
+	c := startedChain(t, wfMain)
+	id := CommitEffectID("build", 1)
+	other := CommitEffectID("build", 2)
+	c.must(onEffect(dr(EventEffectRequested, EffectSpec{Kind: EffectCommit, Try: 1}), id, "build", 1))
+	first := c.recs[len(c.recs)-1].Hash
+	if got := c.s.Effects[id].RequestedHashes; !slices.Equal(got, []string{first}) {
+		t.Fatalf("after try 1: RequestedHashes = %v, want [%s]", got, first)
+	}
+	held := c.s // a state taken before the next request must not change
+	c.must(onEffect(dr(EventEffectFailed, EffectFailed{Error: "busy", Retryable: true}), id, "build", 1))
+	c.must(onEffect(dr(EventEffectRequested, EffectSpec{Kind: EffectCommit, Try: 2}), id, "build", 1))
+	second := c.recs[len(c.recs)-1].Hash
+	c.must(onEffect(dr(EventEffectFailed, EffectFailed{Error: "busy", Retryable: true}), id, "build", 1))
+	c.must(onEffect(dr(EventEffectRequested, EffectSpec{Kind: EffectCommit, Try: 3}), id, "build", 1))
+	third := c.recs[len(c.recs)-1].Hash
+	c.must(onEffect(dr(EventEffectSucceeded, EffectSucceeded{Result: EffectResult{SHA: testBase}}), id, "build", 1))
+	if got, want := c.s.Effects[id].RequestedHashes, []string{first, second, third}; !slices.Equal(got, want) {
+		t.Fatalf("RequestedHashes = %v, want %v", got, want)
+	}
+	if got := held.Effects[id].RequestedHashes; !slices.Equal(got, []string{first}) {
+		t.Fatalf("an earlier state's RequestedHashes changed to %v", got)
+	}
+	if got := c.s.Effects[other].RequestedHashes; got != nil {
+		t.Fatalf("an effect never requested has hashes %v", got)
+	}
 }
 
 func TestEffectAmbiguousThenResolved(t *testing.T) {

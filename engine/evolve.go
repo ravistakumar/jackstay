@@ -687,7 +687,10 @@ func applyEffectRequested(s *RunState, r journal.Record, d EffectRequested) erro
 	case exists && (d.Try != prev.Spec.Try+1 || d.Kind != prev.Spec.Kind):
 		return illegal(r, "effect %s: try %d of %q follows try %d of %q", r.Effect, d.Try, d.Kind, prev.Spec.Try, prev.Spec.Kind)
 	}
-	s.Effects[r.Effect] = Effect{ID: r.Effect, Stage: r.Stage, Visit: r.Visit, Spec: d, Status: EffectStatusRequested}
+	// Clip so the append copies: an earlier state may share the old slice.
+	hashes := append(slices.Clip(prev.RequestedHashes), r.Hash)
+	s.Effects[r.Effect] = Effect{ID: r.Effect, Stage: r.Stage, Visit: r.Visit, Spec: d, Status: EffectStatusRequested,
+		RequestedHashes: hashes}
 	return nil
 }
 

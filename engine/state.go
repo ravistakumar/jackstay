@@ -129,6 +129,11 @@ type Effect struct {
 	// record.
 	OutcomeSeq uint64
 	OutcomeAt  time.Time
+	// RequestedHashes are the hashes of every effect.requested record of this
+	// effect, oldest first. A harness commit names the latest in its
+	// Jackstay-Journal trailer; reconciling accepts a commit made under any.
+	// Evolve never appends in place, so a cloned state may share it.
+	RequestedHashes []string
 }
 
 // Gate is the state of one gate.

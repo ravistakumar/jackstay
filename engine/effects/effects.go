@@ -1,0 +1,156 @@
+package effects
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/jackstay-run/jackstay/engine"
+	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/jackstay-run/jackstay/internal/gitws"
+	"github.com/jackstay-run/jackstay/internal/journal"
+)
+
+// Options configure the executor New returns.
+type Options struct {
+	// Repo returns the user's repository for a run. It defaults to
+	// s.Created.Repo.
+	Repo func(run string, s engine.RunState) string
+	// Blobs is where gate material (the manifest and the patch) is stored.
+	// Without it every gate_material effect fails.
+	Blobs *blob.Store
+	// Logf logs what an outcome record cannot carry. It defaults to
+	// log.Printf.
+	Logf func(string, ...any)
+}
+
+// errUnknownKind is the error of an effect whose kind is not one of the
+// engine.Effect* constants.
+const errUnknownKind = "unknown effect kind"
+
+// New returns an engine.Effects that performs worktree, commit and
+// gate_material effects with package gitws, reconciling first, so that a
+// call repeated after a crash finds the work already done.
+func New(opt Options) engine.Effects {
+	if opt.Repo == nil {
+		opt.Repo = func(_ string, s engine.RunState) string { return s.Created.Repo }
+	}
+	if opt.Logf == nil {
+		opt.Logf = log.Printf
+	}
+	return &executor{opt: opt}
+}
+
+type executor struct{ opt Options }
+
+// Do implements engine.Effects. It returns exactly one effect.succeeded or
+// effect.failed draft with the system actor; the engine fills in the
+// envelope (Effect, Stage, Visit) and the time. It never returns an empty
+// draft and never panics: a panic becomes a failure that is not retryable.
+func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id string, spec engine.EffectSpec) (d journal.Draft) {
+	defer func() {
+		if p := recover(); p != nil {
+			x.opt.Logf("effects: run %s: effect %s panicked: %v", run, id, p)
+			d = failed(fmt.Sprintf("effects: effect %s panicked: %v", id, p), false)
+		}
+	}()
+	switch spec.Kind {
+	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial:
+	default:
+		return failed(errUnknownKind, false)
+	}
+	// Resolved once and handed to every git call, which all need the user's
+	// repository.
+	repo := x.opt.Repo(run, s)
+
+	var res engine.EffectResult
+	var reconciled bool
+	err := gitws.CheckVersion(ctx)
+	if err == nil {
+		switch spec.Kind {
+		case engine.EffectWorktree:
+			res, reconciled, err = worktree(ctx, repo, spec)
+		case engine.EffectCommit:
+			res, reconciled, err = commit(ctx, repo, run, s, id, spec)
+		case engine.EffectGateMaterial:
+			res, err = x.material(ctx, repo, spec)
+		}
+	}
+	if err != nil {
+		msg, retryable := classify(ctx, err)
+		x.opt.Logf("effects: run %s: effect %s (try %d): %s", run, id, spec.Try, msg)
+		return failed(msg, retryable)
+	}
+	return journal.Draft{
+		Type:  engine.EventEffectSucceeded,
+		Actor: journal.SystemActor,
+		Data:  engine.EffectSucceeded{Result: res, Reconciled: reconciled},
+	}
+}
+
+func failed(msg string, retryable bool) journal.Draft {
+	return journal.Draft{
+		Type:  engine.EventEffectFailed,
+		Actor: journal.SystemActor,
+		Data:  engine.EffectFailed{Error: msg, Retryable: retryable},
+	}
+}
+
+// classify turns an error into an effect.failed error text and whether the
+// effect may be requested again. A diverged workspace and a locked worktree
+// need a person; git busy on index.lock, and a cancelled or expired
+// context, are worth another try; anything else is not.
+func classify(ctx context.Context, err error) (string, bool) {
+	msg := err.Error()
+	switch {
+	case errors.Is(err, gitws.ErrDiverged):
+		return "workspace_diverged: " + msg, false
+	case errors.Is(err, gitws.ErrWorktreeLocked):
+		if !strings.Contains(msg, "git worktree unlock") {
+			msg += "; run `git worktree unlock <path>` once no git process is adding it"
+		}
+		return msg, false
+	case errors.Is(err, gitws.ErrRetryable),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
+		return msg, true
+	}
+	return msg, false
+}
+
+// worktree creates the run's worktree, or finds it made.
+func worktree(ctx context.Context, repo string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
+	p := spec.Params
+	sha, reconciled, err := gitws.EnsureWorktree(ctx, repo, gitws.Worktree{Path: p.Path, Branch: p.Branch, Base: p.Base})
+	if err != nil {
+		return engine.EffectResult{}, false, err
+	}
+	return engine.EffectResult{Path: p.Path, SHA: sha}, reconciled, nil
+}
+
+// commit makes the stage's harness commit, or finds it made under any of
+// the effect's requests. repo is the user's repository, which registered
+// the worktree: gitws binds git to it rather than trusting the worktree's
+// own .git file.
+func commit(ctx context.Context, repo, run string, s engine.RunState, id string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
+	e, ok := s.Effects[id]
+	if !ok || len(e.RequestedHashes) == 0 {
+		return engine.EffectResult{}, false, fmt.Errorf("effects: commit %s has no effect.requested record in the run's state", id)
+	}
+	sha, empty, reconciled, err := gitws.Commit(ctx, gitws.CommitSpec{
+		Repo:        repo,
+		Worktree:    s.Worktree,
+		Message:     spec.Params.Message,
+		InputCommit: spec.Params.InputCommit,
+		EffectID:    id,
+		Run:         run,
+		Stage:       e.Stage,
+		Branch:      s.Created.Branch,
+		Journals:    e.RequestedHashes,
+	})
+	if err != nil {
+		return engine.EffectResult{}, false, err
+	}
+	return engine.EffectResult{SHA: sha, Empty: empty}, reconciled, nil
+}

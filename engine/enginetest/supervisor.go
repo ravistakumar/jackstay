@@ -28,6 +28,11 @@ type Script struct {
 	Lose bool
 	// Hang makes it run until it is cancelled.
 	Hang bool
+	// Before, if set, runs once per real start that reaches this command,
+	// with the attempt's spec, before the attempt is reported started: a
+	// test uses it to make the command's effects, such as writing a file in
+	// the worktree.
+	Before func(spec engine.AttemptSpec)
 }
 
 // FakeSupervisor is an engine.Supervisor whose attempts are goroutines
@@ -243,17 +248,22 @@ type behaviour struct {
 	progress int
 	lose     bool
 	hang     bool
+	spec     engine.AttemptSpec
+	before   []func(engine.AttemptSpec)
 }
 
 // plan works out a start's behaviour from its commands' scripts, as a shell
 // running them in order would: the delays and output add up, and the first
 // that does not exit 0 ends it. f.mu is held.
 func (f *FakeSupervisor) plan(spec engine.AttemptSpec) behaviour {
-	var b behaviour
+	b := behaviour{spec: spec}
 	for _, cmd := range spec.Commands {
 		s := f.scripts[cmd]
 		n := f.uses[cmd]
 		f.uses[cmd]++
+		if s.Before != nil {
+			b.before = append(b.before, s.Before)
+		}
 		b.delay += s.Delay
 		b.progress += s.Progress
 		code := 0
@@ -311,6 +321,9 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "cancelled before it started"})
 		return
 	default:
+	}
+	for _, fn := range b.before {
+		fn(b.spec)
 	}
 	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
 	var off int64

@@ -124,3 +124,32 @@ func TestMemStoreCrash(t *testing.T) {
 		}
 	}
 }
+
+// A script's Before hook runs once per real start, with the attempt's spec,
+// before the attempt is reported started; a repeated start does not run it.
+func TestFakeSupervisorBeforeHook(t *testing.T) {
+	f := NewFakeSupervisor()
+	defer f.Close()
+	var mu sync.Mutex
+	var seen []string
+	f.Script("x", Script{Before: func(spec engine.AttemptSpec) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, spec.Workdir)
+	}})
+	spec := engine.AttemptSpec{Commands: []string{"x"}, Workdir: "/wt"}
+	for range 2 {
+		var s sink
+		if err := f.StartAttempt(context.Background(), ref, spec, &s); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.kinds(); len(got) != 2 || got[1] != engine.ObsExited {
+			t.Fatalf("observations %v", got)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "/wt" {
+		t.Fatalf("Before ran with %v, want once with /wt", seen)
+	}
+}

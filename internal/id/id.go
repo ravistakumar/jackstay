@@ -14,6 +14,7 @@
 package id
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -56,7 +57,9 @@ func New(prefix string) string {
 // nearest time a ULID can hold.
 //
 // All prefixes share one sequence: of two IDs made for the same millisecond,
-// the one made second sorts second, whatever their prefixes.
+// the one made second sorts second, whatever their prefixes. Making an ID for
+// some other time leaves that alone: a NewAt for an older time does not make a
+// later New sort before an earlier one.
 func NewAt(prefix string, t time.Time) string {
 	mustBeValid(prefix)
 	ms := millis(t)
@@ -156,15 +159,30 @@ func encode(ms uint64, entropy [entropyBytes]byte) string {
 // goroutines and across prefixes.
 var std = &generator{rand: rand.Reader, now: time.Now}
 
+// lane is a run of IDs made for one millisecond: that millisecond and the
+// random part of the last ID made for it.
+type lane struct {
+	seen    bool
+	ms      uint64
+	entropy [entropyBytes]byte
+}
+
 // generator hands out the random part of each ID.
+//
+// New and NewAt each keep their own lane. NewAt is given times the clock is
+// not showing, usually older ones, and if it shared New's lane it would
+// overwrite the state that keeps New's IDs in order: a New in the same
+// millisecond as an earlier one would then draw fresh randomness and could sort
+// before it. IDs made for a millisecond that either lane already holds still
+// follow the highest of them, so within a millisecond the later ID sorts later
+// whichever of the two made it.
 type generator struct {
 	rand io.Reader
 	now  func() time.Time
 
-	mu          sync.Mutex
-	seen        bool
-	lastMS      uint64
-	lastEntropy [entropyBytes]byte
+	mu    sync.Mutex
+	clock lane // New: the last millisecond read from the clock
+	at    lane // NewAt: the last time it was given
 }
 
 // nextNow returns the current time in milliseconds and the random part for an
@@ -177,24 +195,31 @@ func (g *generator) nextNow() (ms uint64, entropy [entropyBytes]byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	ms = millis(g.now())
-	return ms, g.draw(ms)
+	return ms, g.draw(&g.clock, ms)
 }
 
-// next returns the random part for an ID made at ms.
+// next returns the random part for an ID made at ms by NewAt.
 func (g *generator) next(ms uint64) [entropyBytes]byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.draw(ms)
+	return g.draw(&g.at, ms)
 }
 
-// draw returns fresh randomness for an ID made at ms or, when the previous ID
-// was made at the same ms, that ID's randomness plus one, so the new ID sorts
-// after it. The caller holds g.mu.
-func (g *generator) draw(ms uint64) [entropyBytes]byte {
-	if g.seen && ms == g.lastMS {
-		e := g.lastEntropy
+// draw returns fresh randomness for an ID made at ms or, when an ID was
+// already made for that ms, the randomness of the latest of them plus one, so
+// the new ID sorts after it. It records the result in own. The caller holds
+// g.mu.
+func (g *generator) draw(own *lane, ms uint64) [entropyBytes]byte {
+	var last *[entropyBytes]byte
+	for _, l := range [...]*lane{&g.clock, &g.at} {
+		if l.seen && l.ms == ms && (last == nil || bytes.Compare(l.entropy[:], last[:]) > 0) {
+			last = &l.entropy
+		}
+	}
+	if last != nil {
+		e := *last
 		if increment(&e) {
-			g.lastEntropy = e
+			*own = lane{seen: true, ms: ms, entropy: e}
 			return e
 		}
 		// Adding one wrapped past 2^80. That needs a random draw within a
@@ -207,7 +232,7 @@ func (g *generator) draw(ms uint64) [entropyBytes]byte {
 	if _, err := io.ReadFull(g.rand, e[:]); err != nil {
 		panic("id: reading random bytes: " + err.Error())
 	}
-	g.seen, g.lastMS, g.lastEntropy = true, ms, e
+	*own = lane{seen: true, ms: ms, entropy: e}
 	return e
 }
 

@@ -2,6 +2,7 @@ package id
 
 import (
 	"bytes"
+	crand "crypto/rand"
 	"errors"
 	"math/big"
 	"math/rand/v2"
@@ -274,6 +275,97 @@ func TestNewMillisecondDrawsFreshRandomness(t *testing.T) {
 	}
 	if got := g.next(101); !bytes.Equal(got[:], second) {
 		t.Errorf("entropy for a new millisecond = %v, want a fresh draw %v", got, second)
+	}
+}
+
+// NewAt makes IDs for times the clock is not showing. It must not disturb the
+// run of IDs New is making: if it did, a New in the same millisecond as an
+// earlier New could draw fresh randomness and sort before it.
+func TestNewAtDoesNotDisturbNew(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_500)
+	first := []byte{0x80, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	elsewhere := []byte{0x70, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	lower := []byte{0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9} // what a stray fresh draw would give
+	g := &generator{
+		rand: &scripted{chunks: [][]byte{first, elsewhere, lower}},
+		now:  func() time.Time { return now },
+	}
+
+	ms, e1 := g.nextNow()
+	g.next(ms - 1000) // an older time, as when an ID is derived from a recorded timestamp
+	ms2, e2 := g.nextNow()
+	if ms2 != ms {
+		t.Fatalf("clock moved: %d then %d", ms, ms2)
+	}
+	if bytes.Compare(e1[:], e2[:]) >= 0 {
+		t.Errorf("New after NewAt(older) drew %x, which does not sort after the earlier New's %x", e2, e1)
+	}
+}
+
+// The reverse also holds: a New must not take NewAt's place when the clock is
+// behind the time NewAt was given.
+func TestNewDoesNotDisturbNewAtInThePast(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_500)
+	g := &generator{rand: crand.Reader, now: func() time.Time { return now }}
+	past := uint64(now.UnixMilli()) - 1000
+	var got [][entropyBytes]byte
+	for range 200 {
+		got = append(got, g.next(past))
+		g.nextNow()
+	}
+	for i := 1; i < len(got); i++ {
+		if bytes.Compare(got[i-1][:], got[i][:]) >= 0 {
+			t.Fatalf("NewAt IDs for one past millisecond do not increase at %d: %x then %x", i, got[i-1], got[i])
+		}
+	}
+}
+
+// Repeated NewAt calls for one older millisecond keep counting up, even though
+// New has moved on past it.
+func TestNewAtInThePastKeepsItsOwnOrder(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_500)
+	g := &generator{rand: crand.Reader, now: func() time.Time { return now }}
+	g.nextNow()
+	past := uint64(now.UnixMilli()) - 1000
+	var prev [entropyBytes]byte
+	for i := range 1000 {
+		e := g.next(past)
+		if i > 0 && bytes.Compare(prev[:], e[:]) >= 0 {
+			t.Fatalf("entropy %d (%x) does not sort after %x", i, e, prev)
+		}
+		prev = e
+	}
+}
+
+// New and NewAt share a sequence within a millisecond, whichever is called
+// first.
+func TestNewAndNewAtShareAMillisecond(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_500)
+	start := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xfe}
+	g := &generator{rand: &scripted{chunks: [][]byte{start}}, now: func() time.Time { return now }}
+	ms, e1 := g.nextNow()
+	e2 := g.next(ms)
+	_, e3 := g.nextNow()
+	e4 := g.next(ms)
+	for i, pair := range [][2][entropyBytes]byte{{e1, e2}, {e2, e3}, {e3, e4}} {
+		if bytes.Compare(pair[0][:], pair[1][:]) >= 0 {
+			t.Errorf("step %d: %x does not sort before %x", i, pair[0], pair[1])
+		}
+	}
+}
+
+// A NewAt for the far future must not stop New from counting up.
+func TestNewAtInTheFutureDoesNotPoisonNew(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_500)
+	g := &generator{rand: crand.Reader, now: func() time.Time { return now }}
+	g.next(maxMillis)
+	var prev [entropyBytes]byte
+	for i := range 1000 {
+		_, e := g.nextNow()
+		if i > 0 && bytes.Compare(prev[:], e[:]) >= 0 {
+			t.Fatalf("New entropy %d (%x) does not sort after %x", i, e, prev)
+		}
+		prev = e
 	}
 }
 

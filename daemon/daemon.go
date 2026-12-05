@@ -18,6 +18,7 @@ import (
 	"github.com/jackstay-run/jackstay/internal/blob"
 	"github.com/jackstay-run/jackstay/internal/gitws"
 	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/jackstay-run/jackstay/internal/mailbox"
 	"github.com/jackstay-run/jackstay/internal/supervisor"
 )
 
@@ -102,11 +103,21 @@ func Run(ctx context.Context, opt Options) error {
 	}
 	opt.Logf("daemon: started (epoch %d, pid %d)", dir.Epoch(), os.Getpid())
 
-	why := loop(ctx, home, eng, dir, opt)
+	why, idle := loop(ctx, home, eng, dir, opt)
 	opt.Logf("daemon: stopping: %s", why)
 	eng.Close()
 	if err := dir.Close(true); err != nil {
 		return fmt.Errorf("daemon: stopping: %w", err)
+	}
+	if idle {
+		// A command sent while this daemon was closing found the lock
+		// held, so its sender started no daemon: start one for it.
+		if inboxNonEmpty(mailbox.Inbox(home)) {
+			opt.Logf("daemon: a command arrived while stopping; starting a new daemon")
+			if err := Spawn(opt.Exe, home); err != nil {
+				opt.Logf("%v", err)
+			}
+		}
 	}
 	return nil
 }
@@ -132,8 +143,13 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 	})
 }
 
-// loop handles the inbox until the daemon is to stop, and says why.
-func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) string {
+// afterIdle, if set, runs once the daemon has decided to stop for
+// idleness, before it closes. Tests use it.
+var afterIdle func()
+
+// loop handles the inbox until the daemon is to stop, and says why; idle
+// reports that it stopped for idleness.
+func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) (why string, idle bool) {
 	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Logf)
 	tick := time.NewTicker(opt.Poll)
 	defer tick.Stop()
@@ -149,26 +165,37 @@ func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir
 			if idleSince.IsZero() {
 				idleSince = now
 			}
-			if now.Sub(idleSince) >= opt.IdleAfter {
-				return fmt.Sprintf("idle for %s", opt.IdleAfter)
+			// One last look before going: a command may have come since
+			// the poll; if so, the next poll takes it.
+			if now.Sub(idleSince) >= opt.IdleAfter && !inboxNonEmpty(in.q) {
+				if afterIdle != nil {
+					afterIdle()
+				}
+				return fmt.Sprintf("idle for %s", opt.IdleAfter), true
 			}
 		} else {
 			idleSince = time.Time{}
 		}
 		select {
 		case <-ctx.Done():
-			return "asked to stop"
+			return "asked to stop", false
 		case <-eng.Stopping():
-			return engine.CmdDaemonStop
+			return engine.CmdDaemonStop, false
 		case <-tick.C:
 		}
 	}
 	select {
 	case <-eng.Stopping():
-		return engine.CmdDaemonStop
+		return engine.CmdDaemonStop, false
 	default:
-		return "asked to stop"
+		return "asked to stop", false
 	}
+}
+
+// inboxNonEmpty reports whether inbox/new lists anything.
+func inboxNonEmpty(q mailbox.Queue) bool {
+	names, err := q.List()
+	return err == nil && len(names) > 0
 }
 
 // startFailed writes err to home/daemon.err, atomically, and returns it.

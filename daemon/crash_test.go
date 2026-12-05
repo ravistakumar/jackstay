@@ -104,11 +104,17 @@ func TestCrashKillDuringStep(t *testing.T) {
 	repo, _ := initRepo(t)
 	d := startSub(t, home)
 	waitLock(t, home, 10*time.Second)
-	c := sendCreate(t, home, repo, "count", wfCommand("sleep 2; echo done >> count.txt"), testVars(nil), nil)
+	gate := gatedStep(t)
+	c := sendCreate(t, home, repo, "count", gate.cmd, testVars(nil), nil)
 	run, _ := engine.RunIDFor(c.ID)
-	eventually(t, 20*time.Second, "the attempt to start", func() bool {
+	gate.waitWaiting(t)
+	eventually(t, 20*time.Second, "attempt.started", func() bool {
 		return hasType(runRecords(t, home, run), engine.EventAttemptStarted)
 	})
+	// The step is under way and cannot finish before the gate opens.
+	if _, err := os.Stat(filepath.Join(home, "worktrees", run, "count.txt")); !os.IsNotExist(err) {
+		t.Fatalf("count.txt before the kill: %v", err)
+	}
 	if err := d.proc.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +129,7 @@ func TestCrashKillDuringStep(t *testing.T) {
 	if err != nil || !started {
 		t.Fatalf("Ensure = %v, %v; log:\n%s", started, err, daemonLog(home))
 	}
+	gate.open(t)
 	eventually(t, 30*time.Second, "the run to complete", func() bool {
 		return runState(t, home, run).Status == engine.StatusCompleted
 	})
@@ -168,8 +175,10 @@ func TestShimRestartsKilledDaemon(t *testing.T) {
 	repo, _ := initRepo(t)
 	d := startSub(t, home)
 	waitLock(t, home, 10*time.Second)
-	c := sendCreate(t, home, repo, "count", wfCommand("sleep 8; echo done >> count.txt"), testVars(nil), nil)
+	gate := gatedStep(t)
+	c := sendCreate(t, home, repo, "count", gate.cmd, testVars(nil), nil)
 	run, _ := engine.RunIDFor(c.ID)
+	gate.waitWaiting(t)
 	eventually(t, 20*time.Second, "the attempt to start", func() bool {
 		return hasType(runRecords(t, home, run), engine.EventAttemptStarted)
 	})
@@ -181,8 +190,41 @@ func TestShimRestartsKilledDaemon(t *testing.T) {
 		held, info, _ := journal.ProbeLock(home)
 		return held && info.PID != d.proc.Pid
 	})
+	gate.open(t)
 	eventually(t, 30*time.Second, "the run to complete", func() bool {
 		return runState(t, home, run).Status == engine.StatusCompleted
 	})
 	checkRanOnce(t, home, run)
+}
+
+// stepGate is a command step that says it is running, then waits for a
+// marker file before it appends to count.txt, so a test controls when the
+// step can end.
+type stepGate struct {
+	cmd           string
+	waiting, goOn string
+}
+
+func gatedStep(t *testing.T) stepGate {
+	dir := t.TempDir()
+	g := stepGate{waiting: filepath.Join(dir, "waiting"), goOn: filepath.Join(dir, "go")}
+	g.cmd = wfCommand("touch '" + g.waiting + "'; while [ ! -e '" + g.goOn + "' ]; do sleep 0.05; done; echo done >> count.txt")
+	return g
+}
+
+// waitWaiting waits until the step is running and waiting for the gate.
+func (g stepGate) waitWaiting(t *testing.T) {
+	t.Helper()
+	eventually(t, 20*time.Second, "the step to be waiting", func() bool {
+		_, err := os.Stat(g.waiting)
+		return err == nil
+	})
+}
+
+// open lets the step finish.
+func (g stepGate) open(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(g.goOn, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

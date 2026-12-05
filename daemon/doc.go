@@ -15,6 +15,11 @@
 // timer and nothing in the inbox, for Options.IdleAfter. Shims are never
 // touched: children keep running and the next daemon reattaches to them.
 //
+// A daemon going idle looks at the inbox once more before it closes, and
+// again after it has released the lock. A command sent in between found the
+// lock held, so its sender started no daemon; the stopping daemon then
+// spawns a new one for it.
+//
 // Spawn starts a daemon detached, logging to home/daemon.log; Ensure starts
 // one unless the lock is held and waits until it holds the lock.
 //
@@ -41,7 +46,20 @@
 // inbox.after_append and inbox.after_reply are the two crash tests. A command
 // the engine cannot take now (its run is poisoned, quarantined, or otherwise
 // cannot be read) stays in the inbox and is answered retry_later; that file
-// is retried after 1s, doubling to 60s, and logged once per try.
+// is retried after 1s, doubling to 60s, and logged once per try. A file that
+// cannot be read for a reason the daemon does not know (one it may not
+// open, say) backs off the same way and is quarantined after 10 failed
+// reads; a failing listing of inbox/new backs off too, and after 10 failures
+// in a row no longer keeps the daemon from going idle.
+//
+// A quarantined file keeps its reason, in inbox/bad/<name>.reason, whose
+// name carries the command ID. Its body is deleted, unless it decoded as a
+// command of a type other than run.create (or is not a regular file): a
+// run.create, or a body that cannot be told apart from one, may hold
+// environment values, secrets included.
+//
+// A redelivered run.create whose run exists, or which the ledger already
+// answered, does not write env.json again.
 //
 // A redelivered daemon.stop, one already answered in the ledger by an
 // earlier daemon, gets its old reply and does not stop the daemon that reads

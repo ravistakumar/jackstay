@@ -29,7 +29,7 @@ func TestPrepareCreate(t *testing.T) {
 		Env: CreateEnv{Vars: map[string]string{"PATH": "/bin", "A": "1", "KEY": "secret!"}, Secret: []string{"KEY", "ABSENT"}},
 	}
 	raw, _ := json.Marshal(args)
-	out, err := prepareCreate(home, blobs, cmdID, raw)
+	out, err := prepareCreate(home, blobs, cmdID, raw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestPrepareCreate(t *testing.T) {
 	}
 
 	// Again, as on redelivery: the same bytes everywhere.
-	out2, err := prepareCreate(home, blobs, cmdID, raw)
+	out2, err := prepareCreate(home, blobs, cmdID, raw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestPrepareCreateInvalid(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			cmdID := id.New("cmd")
-			_, err := prepareCreate(home, blob.New(home), cmdID, c.raw())
+			_, err := prepareCreate(home, blob.New(home), cmdID, c.raw(), true)
 			if !errors.Is(err, errInvalid) {
 				t.Fatalf("err = %v, want errInvalid", err)
 			}

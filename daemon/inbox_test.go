@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,16 +24,17 @@ func TestBadCommandQuarantined(t *testing.T) {
 		data   []byte
 		reason string
 		reply  bool
+		scrub  bool // the body may hold environment values: not kept
 	}
 	cid := func() string { return id.New("cmd") }
 	ids := []string{cid(), cid(), cid(), cid(), cid(), cid()}
 	cases := []bad{
-		{ids[0] + ".json", []byte("not json"), "JSON", true},
-		{ids[1] + ".json", []byte(`{"v":2,"id":"` + ids[1] + `","type":"run.cancel","run":"run_x","args":{}}`), "version", true},
-		{ids[2] + ".json", []byte(`{"v":1,"id":"` + ids[2] + `","type":"frobnicate","args":{}}`), "unknown command type", true},
-		{ids[3] + ".json", []byte(`{"v":1,"id":"` + ids[0] + `","type":"daemon.stop","args":{}}`), "does not match", true},
-		{"junk.json", []byte(`{}`), "name", false},
-		{ids[4] + ".json", bytes.Repeat([]byte("x"), mailbox.MaxMessageSize+1), "large", true},
+		{ids[0] + ".json", []byte("not json"), "JSON", true, true},
+		{ids[1] + ".json", []byte(`{"v":2,"id":"` + ids[1] + `","type":"run.cancel","run":"run_x","args":{}}`), "version", true, false},
+		{ids[2] + ".json", []byte(`{"v":1,"id":"` + ids[2] + `","type":"frobnicate","args":{}}`), "unknown command type", true, false},
+		{ids[3] + ".json", []byte(`{"v":1,"id":"` + ids[0] + `","type":"daemon.stop","args":{}}`), "does not match", true, false},
+		{"junk.json", []byte(`{}`), "name", false, true},
+		{ids[4] + ".json", bytes.Repeat([]byte("x"), mailbox.MaxMessageSize+1), "large", true, true},
 	}
 	for _, c := range cases {
 		if err := mailbox.Publish(inbox.Dir, c.name, c.data); err != nil {
@@ -43,7 +45,7 @@ func TestBadCommandQuarantined(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(inbox.Dir, "new", ids[5]+".json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cases = append(cases, bad{ids[5] + ".json", nil, "regular", true})
+	cases = append(cases, bad{ids[5] + ".json", nil, "regular", true, false})
 
 	d := startInProc(t, home, nil)
 	eventually(t, 10*time.Second, "an empty inbox", func() bool { return len(inboxNames(t, home)) == 0 })
@@ -55,9 +57,11 @@ func TestBadCommandQuarantined(t *testing.T) {
 		if !strings.Contains(string(reason), c.reason) {
 			t.Errorf("%s: reason %q, want it to mention %q", c.name, reason, c.reason)
 		}
-		if _, err := os.Lstat(filepath.Join(inbox.Dir, "bad", c.name)); err != nil {
-			t.Errorf("%s: not quarantined: %v", c.name, err)
-		}
+		// The body goes just after the move out of inbox/new.
+		eventually(t, 5*time.Second, c.name+" body kept="+fmt.Sprint(!c.scrub), func() bool {
+			_, err := os.Lstat(filepath.Join(inbox.Dir, "bad", c.name))
+			return c.scrub == (err != nil)
+		})
 		if !c.reply {
 			continue
 		}

@@ -40,7 +40,8 @@ type CreateEnv struct {
 	// is written to runs/<run>/env.json (0600) and nowhere else.
 	Vars map[string]string `json:"vars"`
 	// Secret names the variables in Vars whose values are kept out of the
-	// journal and every blob.
+	// journal and every blob. The workflow's env.secret is added to it: the
+	// daemon does not rely on the CLI alone.
 	Secret []string `json:"secret,omitempty"`
 }
 
@@ -62,7 +63,11 @@ func invalidf(format string, args ...any) error {
 // RunCreated JSON for the engine. An error matching errInvalid means the
 // command must be rejected; any other error is worth a retry. Everything it
 // does can be done again with the same result, as on redelivery.
-func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMessage) (json.RawMessage, error) {
+//
+// With writeEnvFile false env.json is not written: the command was handled
+// before (its run exists, or the ledger answered it), so the file is either
+// there already or removed on purpose.
+func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMessage, writeEnvFile bool) (json.RawMessage, error) {
 	run, err := engine.RunIDFor(cmdID)
 	if err != nil {
 		return nil, invalidf("%v", err)
@@ -118,7 +123,9 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		return nil, fmt.Errorf("daemon: run.create: storing the workflow: %w", err)
 	}
 	public := maps.Clone(vars)
-	for _, k := range a.Env.Secret {
+	// The workflow's own list counts as much as the CLI's: a value it
+	// calls secret never reaches a blob.
+	for _, k := range slices.Concat(a.Env.Secret, wf.Env.Secret) {
 		delete(public, k)
 	}
 	pub, err := json.Marshal(public) // keys sorted: the same bytes every time
@@ -129,8 +136,10 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, fmt.Errorf("daemon: run.create: storing the environment: %w", err)
 	}
-	if err := writeEnv(home, run, vars); err != nil {
-		return nil, err
+	if writeEnvFile {
+		if err := writeEnv(home, run, vars); err != nil {
+			return nil, err
+		}
 	}
 
 	ulid := cmdID[strings.IndexByte(cmdID, '_')+1:]

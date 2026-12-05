@@ -27,7 +27,14 @@ var (
 	// stuckAfter is how long a file in inbox/new may keep two links before
 	// it is quarantined.
 	stuckAfter = 10 * time.Minute
+	// maxReadFailures is how many times in a row an inbox file may fail to
+	// be read, or inbox/new to be listed, before the daemon gives up on it.
+	maxReadFailures = 10
 )
+
+// afterPrepare, if set, runs after a run.create has been prepared. Tests
+// use it.
+var afterPrepare func()
 
 const (
 	// halfPublishedAge is the age past which a staged file in inbox/tmp or
@@ -77,30 +84,52 @@ type inbox struct {
 	sweepEvery, stuckAfter time.Duration
 
 	backoff   map[string]*retry    // file name -> when to try it again
+	readFails map[string]int       // file name -> failed reads in a row
 	twoLinks  map[string]time.Time // file name -> when it was first seen with two links
 	lastSweep time.Time
+
+	// listFails counts failed Lists of inbox/new in a row; listNext is
+	// when to try again.
+	listFails int
+	listNext  retry
 }
 
 func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, blobs *blob.Store, logf func(string, ...any)) *inbox {
 	return &inbox{
 		ctx: ctx, home: home, q: mailbox.Inbox(home), eng: eng, dir: dir, blobs: blobs, logf: logf,
 		sweepEvery: sweepEvery, stuckAfter: stuckAfter,
-		backoff: map[string]*retry{}, twoLinks: map[string]time.Time{},
+		backoff: map[string]*retry{}, readFails: map[string]int{}, twoLinks: map[string]time.Time{},
 	}
 }
 
 // poll handles every inbox file that is ready, in name order. pending
 // reports whether inbox/new still holds anything; stop, that the daemon is
 // to stop (a daemon.stop was accepted, or the engine is closed).
+//
+// A List that fails is tried again with backoff (1s doubling to 60s) and
+// logged once per try. It counts as pending, so the daemon does not go idle
+// over a passing failure, until maxReadFailures tries in a row have failed.
 func (in *inbox) poll() (pending, stop bool) {
+	if in.listFails > 0 && time.Now().Before(in.listNext.next) {
+		return in.listFails < maxReadFailures, false
+	}
 	names, err := in.q.List()
 	if err != nil {
-		in.logf("daemon: listing the inbox: %v", err)
-		return true, false
+		in.listFails++
+		in.listNext.delay = nextDelay(in.listNext.delay)
+		in.listNext.next = time.Now().Add(in.listNext.delay)
+		in.logf("daemon: listing the inbox (failure %d, next try in %s): %v", in.listFails, in.listNext.delay, err)
+		return in.listFails < maxReadFailures, false
 	}
+	in.listFails, in.listNext = 0, retry{}
 	for n := range in.backoff {
 		if !slices.Contains(names, n) {
 			delete(in.backoff, n)
+		}
+	}
+	for n := range in.readFails {
+		if !slices.Contains(names, n) {
+			delete(in.readFails, n)
 		}
 	}
 	for n := range in.twoLinks {
@@ -130,6 +159,7 @@ func (in *inbox) handle(name string) (kept, stop bool) {
 	switch {
 	case err == nil:
 		delete(in.twoLinks, name)
+		delete(in.readFails, name)
 	case errors.Is(err, mailbox.ErrNotReady):
 		if _, ok := in.twoLinks[name]; !ok {
 			in.twoLinks[name] = time.Now()
@@ -137,28 +167,48 @@ func (in *inbox) handle(name string) (kept, stop bool) {
 		return true, false
 	case errors.Is(err, fs.ErrNotExist):
 		return false, false
-	case errors.Is(err, mailbox.ErrTooLarge), errors.Is(err, mailbox.ErrNotRegular), errors.Is(err, mailbox.ErrBadName):
-		return in.reject(name, err.Error()), false
+	case errors.Is(err, mailbox.ErrTooLarge), errors.Is(err, mailbox.ErrBadName):
+		return in.reject(name, err.Error(), true), false
+	case errors.Is(err, mailbox.ErrNotRegular):
+		return in.reject(name, err.Error(), false), false
 	default:
-		in.logf("daemon: reading inbox file %s: %v", name, err)
+		// Something the daemon does not know (a file it may not read, say):
+		// try again with backoff, and give up on the file after a while.
+		in.readFails[name]++
+		n := in.readFails[name]
+		in.logf("daemon: reading inbox file %s (failure %d): %v", name, n, err)
+		if n >= maxReadFailures {
+			delete(in.readFails, name)
+			return in.reject(name, fmt.Sprintf("unreadable after %d tries: %v", n, err), true), false
+		}
+		in.delay(name)
 		return true, false
 	}
 
 	c, reason := parseCommand(name, msg.Data)
 	if reason != "" {
-		return in.reject(name, reason), false
+		// A run.create, or a body that cannot be told apart from one, may
+		// hold environment values: its body is not kept.
+		scrub := c.Type == "" || c.Type == engine.CmdRunCreate
+		return in.reject(name, reason, scrub), false
 	}
 	return in.submit(name, c, msg.UID)
 }
 
 // parseCommand decodes an inbox file. reason says why it is not a command.
+// c.Type is set whenever the body decodes, even when reason is not empty;
+// after bad JSON c is zero.
 func parseCommand(name string, data []byte) (c mailbox.Command, reason string) {
+	jerr := json.Unmarshal(data, &c)
+	if jerr != nil {
+		c = mailbox.Command{}
+	}
 	want, ok := cmdIDOf(name)
 	if !ok {
 		return c, fmt.Sprintf("the file name %q is not cmd_<ULID>.json", name)
 	}
-	if err := json.Unmarshal(data, &c); err != nil {
-		return c, fmt.Sprintf("bad JSON: %v", err)
+	if jerr != nil {
+		return c, fmt.Sprintf("bad JSON: %v", jerr)
 	}
 	if c.V != mailbox.Version {
 		return c, fmt.Sprintf("unsupported version %d (want %d)", c.V, mailbox.Version)
@@ -185,9 +235,10 @@ func cmdIDOf(name string) (string, bool) {
 }
 
 // reject quarantines an inbox file that is not a command, answering
-// bad_command first if its name is a command ID. kept reports whether the
-// file is still in inbox/new.
-func (in *inbox) reject(name, reason string) bool {
+// bad_command first if its name is a command ID. With scrub, the
+// quarantined body is then deleted and only its .reason kept: it may hold
+// environment values. kept reports whether the file is still in inbox/new.
+func (in *inbox) reject(name, reason string, scrub bool) bool {
 	in.logf("daemon: inbox file %s is not a command: %s", name, reason)
 	if cmdID, ok := cmdIDOf(name); ok {
 		r := mailbox.Reply{ID: cmdID, Error: &mailbox.ReplyError{Code: CodeBadCommand, Message: reason}}
@@ -195,11 +246,44 @@ func (in *inbox) reject(name, reason string) bool {
 			in.logf("daemon: replying to %s: %v", cmdID, err)
 		}
 	}
+	before, err := os.Lstat(filepath.Join(in.q.Dir, "new", name))
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
 	if err := in.q.Quarantine(name, reason); err != nil {
 		in.logf("daemon: quarantining inbox file %s: %v", name, err)
 		return true
 	}
+	if scrub && before.Mode().IsRegular() {
+		in.scrub(name, before)
+	}
 	return false
+}
+
+// scrub deletes the body of the file quarantined as bad/<name>, or
+// bad/<name>.<n> when that name was taken, which is the same file as before.
+func (in *inbox) scrub(name string, before fs.FileInfo) {
+	bad := filepath.Join(in.q.Dir, "bad")
+	for i := 0; i < 1000; i++ {
+		p := filepath.Join(bad, name)
+		if i > 0 {
+			p += fmt.Sprintf(".%d", i)
+		}
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, rerr := os.Lstat(p + ".reason"); errors.Is(rerr, fs.ErrNotExist) {
+				break // past the last name Quarantine could have used
+			}
+			continue
+		}
+		if err == nil && os.SameFile(before, fi) {
+			if err := os.Remove(p); err != nil {
+				in.logf("daemon: deleting the quarantined body of %s: %v", name, err)
+			}
+			return
+		}
+	}
+	in.logf("daemon: cannot find the quarantined body of %s to delete it", name)
 }
 
 // submit hands a command to the engine and answers it.
@@ -211,7 +295,10 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 	var invalid error
 	var envPath string
 	if c.Type == engine.CmdRunCreate {
-		args, err := prepareCreate(in.home, in.blobs, c.ID, c.Args)
+		args, err := prepareCreate(in.home, in.blobs, c.ID, c.Args, !in.handledBefore(c.ID))
+		if afterPrepare != nil {
+			afterPrepare()
+		}
 		switch {
 		case errors.Is(err, errInvalid):
 			// The engine rejects a run.create without a workflow in the
@@ -275,19 +362,57 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 // retry_later and sets when its file is tried again: 1s after the first
 // failure, doubling to 60s.
 func (in *inbox) retryLater(name, cmdID string, cause error) {
-	r := in.backoff[name]
-	if r == nil {
-		r = &retry{delay: retryMin}
-		in.backoff[name] = r
-	} else {
-		r.delay = min(2*r.delay, retryMax)
-	}
-	r.next = time.Now().Add(r.delay)
+	r := in.delay(name)
 	in.logf("daemon: command %s: retry_later %s: %v (next try in %s)", name, cmdID, cause, r.delay)
 	reply := mailbox.Reply{ID: cmdID, Error: &mailbox.ReplyError{Code: CodeRetryLater, Message: cause.Error()}}
 	if err := mailbox.WriteReply(in.home, reply); err != nil {
 		in.logf("daemon: replying to %s: %v", cmdID, err)
 	}
+}
+
+// delay sets when the file called name is tried again: 1s after its first
+// failure, doubling to 60s.
+func (in *inbox) delay(name string) *retry {
+	r := in.backoff[name]
+	if r == nil {
+		r = &retry{}
+		in.backoff[name] = r
+	}
+	r.delay = nextDelay(r.delay)
+	r.next = time.Now().Add(r.delay)
+	return r
+}
+
+// nextDelay is the backoff after d: retryMin first, then doubling to
+// retryMax.
+func nextDelay(d time.Duration) time.Duration {
+	if d == 0 {
+		return retryMin
+	}
+	return min(2*d, retryMax)
+}
+
+// handledBefore reports whether the run.create cmdID was handled by an
+// earlier delivery: its run exists, or the ledger answered it.
+func (in *inbox) handledBefore(cmdID string) bool {
+	run, err := engine.RunIDFor(cmdID)
+	if err != nil {
+		return false
+	}
+	errStop := errors.New("stop")
+	if err := in.dir.ReadRun(run, func(journal.Record) error { return errStop }); errors.Is(err, errStop) {
+		return true
+	}
+	found := false
+	cause := "cmd:" + cmdID
+	journal.ReadFile(filepath.Join(in.home, "ledger.log"), journal.ZeroHash, func(r journal.Record) error {
+		if r.Cause == cause {
+			found = true
+			return errStop
+		}
+		return nil
+	})
+	return found
 }
 
 // maybeSweep runs the sweeper if it is due.
@@ -314,7 +439,7 @@ func (in *inbox) maybeSweep() {
 			continue
 		}
 		reason := fmt.Sprintf("stuck mid-publish: it has had two links for more than %s", in.stuckAfter)
-		if !in.reject(name, reason) {
+		if !in.reject(name, reason, true) {
 			delete(in.twoLinks, name)
 		}
 	}

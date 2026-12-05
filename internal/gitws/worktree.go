@@ -99,6 +99,7 @@ type listed struct {
 	Path     string
 	Head     string
 	Branch   string // full ref name; "" when detached
+	Main     bool   // the repository's own working tree, which git lists first
 	Locked   bool
 	Prunable bool
 }
@@ -120,7 +121,7 @@ func listWorktrees(ctx context.Context, repo string) ([]listed, error) {
 		}
 		key, val, _ := strings.Cut(tok, " ")
 		if key == "worktree" {
-			res = append(res, listed{Path: val})
+			res = append(res, listed{Path: val, Main: len(res) == 0})
 			cur = &res[len(res)-1]
 			continue
 		}
@@ -153,9 +154,10 @@ func branchExists(ctx context.Context, repo, branch string) (bool, error) {
 	return false, err
 }
 
-// isAncestor reports whether commit a is an ancestor of (or equal to) b.
-func isAncestor(ctx context.Context, dir, a, b string) (bool, error) {
-	_, err := call{dir: dir}.run(ctx, "merge-base", "--is-ancestor", a, b)
+// isAncestor reports whether commit a is an ancestor of (or equal to) b, as g
+// sees them.
+func isAncestor(ctx context.Context, g call, a, b string) (bool, error) {
+	_, err := g.run(ctx, "merge-base", "--is-ancestor", a, b)
 	switch {
 	case err == nil:
 		return true, nil
@@ -219,7 +221,7 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		}
 		args := []string{"worktree", "add", "--no-track", "-b", wt.Branch, wt.Path, wt.Base}
 		if exists {
-			descends, err := isAncestor(ctx, repo, wt.Base, "refs/heads/"+wt.Branch)
+			descends, err := isAncestor(ctx, g, wt.Base, "refs/heads/"+wt.Branch)
 			if err != nil {
 				return "", false, err
 			}
@@ -246,7 +248,10 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 			return "", false, perr
 		}
 	}
-	out, err := call{dir: wt.Path}.run(ctx, "rev-parse", "HEAD")
+	// The branch tip is what the new worktree checked out. It is read from the
+	// repository, not by running git in the worktree, whose .git file is not
+	// to be trusted once an agent has had it.
+	out, err := g.run(ctx, "rev-parse", "--verify", "refs/heads/"+wt.Branch+"^{commit}")
 	if err != nil {
 		return "", false, err
 	}
@@ -306,9 +311,12 @@ func DeleteRunRefs(ctx context.Context, repo, run string) error {
 }
 
 // RemoveWorktree is `jackstay clean` for one run: it removes the worktree
-// (even with uncommitted changes, even if git has it locked), prunes stale
-// registrations, and deletes the run's refs under refs/jackstay/<run>/. It is
-// safe to call again. An invalid run is refused before anything is removed.
+// (even with uncommitted changes, even if git has it locked), clears the run's
+// own stale registration if its directory was already gone, and deletes the
+// run's refs under refs/jackstay/<run>/. It prunes only for that registration
+// (see EnsureWorktree): the user's other worktrees with missing directories
+// are not its business. It is safe to call again. An invalid run is refused
+// before anything is removed.
 //
 // With deleteBranch set it then deletes branch, but only if the branch is
 // merged into the HEAD of repo or force is set. When it keeps an unmerged
@@ -331,8 +339,16 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 			return err
 		}
 	}
-	if _, err := g.run(ctx, "worktree", "prune"); err != nil {
+	// Prune only to clear a leftover of this run: a prune also drops the
+	// registrations of the user's own worktrees whose directories are missing.
+	stale, err := hasStaleRegistration(ctx, repo, Worktree{Path: path, Branch: branch})
+	if err != nil {
 		return err
+	}
+	if stale {
+		if _, err := g.run(ctx, "worktree", "prune"); err != nil {
+			return err
+		}
 	}
 	if err := DeleteRunRefs(ctx, repo, run); err != nil {
 		return err
@@ -345,7 +361,7 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 		return err
 	}
 	if !force {
-		merged, err := isAncestor(ctx, repo, "refs/heads/"+branch, "HEAD")
+		merged, err := isAncestor(ctx, g, "refs/heads/"+branch, "HEAD")
 		if err != nil && exitCode(err) != 128 { // 128: HEAD is unborn, so nothing is merged
 			return err
 		}

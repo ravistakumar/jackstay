@@ -34,9 +34,12 @@ const committerName = "jackstay"
 
 // CommitSpec describes one harness commit at a stage boundary.
 type CommitSpec struct {
-	// Worktree is the run's worktree. It must be a linked worktree: Commit
-	// refuses to touch the main working tree of a repository, which is the
-	// user's checkout.
+	// Repo is the user's repository, the one that registered Worktree. It is
+	// never read from the worktree, whose .git file the agent can rewrite.
+	Repo string
+	// Worktree is the run's worktree. It must be a linked worktree registered
+	// in Repo: Commit refuses to touch the main working tree, which is the
+	// user's checkout, and any directory git does not list.
 	Worktree string
 	// Message is the commit's subject and body. The trailers are added after it.
 	Message string
@@ -53,15 +56,17 @@ type CommitSpec struct {
 	// a commit made under any of them counts as this effect's commit. The agent
 	// cannot know them: the record is written after the child exits.
 	Journals []string
-	// Branch is the run branch, without refs/heads/. It is required: the .git
-	// file in a worktree is writable by the agent, which can point it at
-	// another worktree, so the harness checks that HEAD is this branch before
-	// it stages or commits anything.
+	// Branch is the run branch, without refs/heads/. It is required: the agent
+	// can check out another branch in its worktree, so the harness checks that
+	// HEAD is this branch before it stages or commits anything.
 	Branch string
 }
 
 // validate rejects a spec whose values could not round-trip through a trailer.
 func (c CommitSpec) validate() error {
+	if c.Repo == "" {
+		return errors.New("gitws: commit: no repository")
+	}
 	if c.Worktree == "" {
 		return errors.New("gitws: commit: no worktree")
 	}
@@ -104,29 +109,11 @@ func (c CommitSpec) message() []byte {
 	return []byte(b.String())
 }
 
-// requireLinked refuses dir unless it is a linked worktree, never the main
-// working tree: the harness must not commit, reset or clean the user's own
-// checkout, whatever path it is handed.
-func requireLinked(ctx context.Context, dir string) error {
-	out, err := call{dir: dir}.run(ctx, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return notRepo(dir, err)
-	}
-	paths := splitLines(out)
-	if len(paths) != 2 {
-		return fmt.Errorf("gitws: unexpected output from git rev-parse in %s: %q", dir, out)
-	}
-	if samePath(paths[0], paths[1]) {
-		return fmt.Errorf("gitws: %s is the main working tree of its repository, not a jackstay worktree; refusing to change it", dir)
-	}
-	return nil
-}
-
 // committerEnv is the environment that makes git record jackstay as the
 // committer, with the email of the user's own identity. The author is left to
 // git, which takes it from the user's config.
-func committerEnv(ctx context.Context, dir string) ([]string, error) {
-	out, err := call{dir: dir}.run(ctx, "var", "GIT_COMMITTER_IDENT")
+func committerEnv(ctx context.Context, g call) ([]string, error) {
+	out, err := g.run(ctx, "var", "GIT_COMMITTER_IDENT")
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +128,13 @@ func committerEnv(ctx context.Context, dir string) ([]string, error) {
 // Commit is the stage-boundary commit effect. It is safe to run again after a
 // crash, because it checks before it acts:
 //
+//  0. It binds c.Worktree to c.Repo: git must list the path as a linked
+//     worktree of that repository (never its main working tree), and the
+//     worktree's .git file must still point at the administrative directory
+//     git registered, or ErrDiverged is returned and nothing is run in the
+//     worktree. Every git command that follows is pinned to that repository,
+//     administrative directory and work tree, whatever the agent has written
+//     into .git or the worktree's config.
 //  1. If HEAD is detached, is not on c.Branch, or does not descend from
 //     InputCommit, it returns ErrDiverged and changes nothing. This comes
 //     first, so a lost branch is never reported as a finished commit.
@@ -163,15 +157,15 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 	if err := c.validate(); err != nil {
 		return "", false, false, err
 	}
-	if err := requireLinked(ctx, c.Worktree); err != nil {
+	g, err := bindWorktree(ctx, c.Repo, c.Worktree)
+	if err != nil {
 		return "", false, false, err
 	}
-	if err := checkNotDiverged(ctx, c); err != nil {
+	if err := checkNotDiverged(ctx, g, c); err != nil {
 		return "", false, false, err
 	}
-	g := call{dir: c.Worktree}
 
-	found, err := findEffectCommit(ctx, c)
+	found, err := findEffectCommit(ctx, g, c)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -190,7 +184,7 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 	_, err = g.run(ctx, "diff", "--cached", "--quiet", "--ignore-submodules=none")
 	switch {
 	case err == nil: // nothing staged
-		if found, err := findEffectCommit(ctx, c); err != nil {
+		if found, err := findEffectCommit(ctx, g, c); err != nil {
 			return "", false, false, err
 		} else if found != "" {
 			return found, false, true, nil
@@ -204,11 +198,11 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 		return "", false, false, err
 	}
 
-	env, err := committerEnv(ctx, c.Worktree)
+	env, err := committerEnv(ctx, g)
 	if err != nil {
 		return "", false, false, err
 	}
-	committer := call{dir: c.Worktree, env: env, stdin: c.message()}
+	committer := g.with(env...).feeding(c.message())
 	if _, err := committer.run(ctx, "commit", "--no-verify", "--cleanup=verbatim", "-F", "-"); err != nil {
 		return "", false, false, err
 	}
@@ -224,8 +218,8 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 // from the request list. --grep only narrows the search; each candidate's
 // trailers are then read the way git reads them and compared exactly, so "a.1"
 // never matches "a.10" and a mention in the message body never counts.
-func findEffectCommit(ctx context.Context, c CommitSpec) (string, error) {
-	out, err := call{dir: c.Worktree}.run(ctx, "log", "--format=%H%x00%cn", "--fixed-strings",
+func findEffectCommit(ctx context.Context, g call, c CommitSpec) (string, error) {
+	out, err := g.run(ctx, "log", "--format=%H%x00%cn", "--fixed-strings",
 		"--grep="+TrailerEffect+": "+c.EffectID, c.InputCommit+"..HEAD", "--")
 	if err != nil {
 		return "", err
@@ -235,7 +229,7 @@ func findEffectCommit(ctx context.Context, c CommitSpec) (string, error) {
 		if committer != committerName {
 			continue
 		}
-		tr, err := Trailers(ctx, c.Worktree, sha)
+		tr, err := trailers(ctx, g, sha)
 		if err != nil {
 			return "", err
 		}
@@ -247,20 +241,19 @@ func findEffectCommit(ctx context.Context, c CommitSpec) (string, error) {
 	return "", nil
 }
 
-// requireOnBranch returns ErrDiverged unless HEAD in dir is the branch
-// refs/heads/<branch>. The .git file of a worktree is the agent's to rewrite,
-// so before the harness changes a worktree it checks that git, working there,
-// is on the run's own branch and not on a sibling's.
-func requireOnBranch(ctx context.Context, dir, branch string) error {
+// requireOnBranch returns ErrDiverged unless HEAD, in the worktree g is bound
+// to, is the branch refs/heads/<branch>. The agent can check out another
+// branch in its worktree, and the harness must not commit to that one.
+func requireOnBranch(ctx context.Context, g call, branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return fmt.Errorf("gitws: invalid run branch %q", branch)
 	}
-	out, err := call{dir: dir}.run(ctx, "symbolic-ref", "--quiet", "HEAD")
+	out, err := g.run(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		if exitCode(err) == 1 {
 			return fmt.Errorf("%w: HEAD is detached", ErrDiverged)
 		}
-		return notRepo(dir, err)
+		return notRepo(g.dir, err)
 	}
 	if ref := oneLine(out); ref != "refs/heads/"+branch {
 		return fmt.Errorf("%w: HEAD is on %s, not on the run branch %s", ErrDiverged, ref, branch)
@@ -270,11 +263,11 @@ func requireOnBranch(ctx context.Context, dir, branch string) error {
 
 // checkNotDiverged returns ErrDiverged unless HEAD is on the run branch and
 // descends from the stage's starting commit.
-func checkNotDiverged(ctx context.Context, c CommitSpec) error {
-	if err := requireOnBranch(ctx, c.Worktree, c.Branch); err != nil {
+func checkNotDiverged(ctx context.Context, g call, c CommitSpec) error {
+	if err := requireOnBranch(ctx, g, c.Branch); err != nil {
 		return err
 	}
-	descends, err := isAncestor(ctx, c.Worktree, c.InputCommit, "HEAD")
+	descends, err := isAncestor(ctx, g, c.InputCommit, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -288,10 +281,15 @@ func checkNotDiverged(ctx context.Context, c CommitSpec) error {
 // (the last paragraph of the message, folded lines unfolded), keyed as
 // written. If a key repeats, the last value wins.
 func Trailers(ctx context.Context, repo, sha string) (map[string]string, error) {
+	return trailers(ctx, call{dir: repo}, sha)
+}
+
+// trailers is Trailers as g sees the repository.
+func trailers(ctx context.Context, g call, sha string) (map[string]string, error) {
 	if sha == "" || strings.HasPrefix(sha, "-") {
 		return nil, fmt.Errorf("gitws: invalid commit %q", sha)
 	}
-	out, err := call{dir: repo}.run(ctx, "log", "-1", "--format=%(trailers:only,unfold)", sha, "--")
+	out, err := g.run(ctx, "log", "-1", "--format=%(trailers:only,unfold)", sha, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -311,23 +309,30 @@ func Trailers(ctx context.Context, repo, sha string) (map[string]string, error) 
 // worktree, its index and its branch are not disturbed. It returns the
 // snapshot's SHA.
 //
-// It returns ErrDiverged unless HEAD of the worktree is the run's branch.
+// The worktree is bound to repo as Commit binds it (see there): a path git
+// does not list as a linked worktree of repo is refused, ErrDiverged is
+// returned if the worktree's links were rewritten, and ErrDiverged again
+// unless HEAD of the worktree is the run's branch. The snapshot ref is written
+// to repo, never to a repository the worktree names.
 //
 // It is safe to repeat: if the ref already exists its commit is returned and
 // nothing is rewritten, so a snapshot taken before a crash is never replaced
 // by one of the clean tree that follows ResetHard.
-func SnapshotFailed(ctx context.Context, worktree, branch, run, attempt string) (sha string, err error) {
+func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt string) (sha string, err error) {
 	if err := checkRefComponent("run", run); err != nil {
 		return "", err
 	}
 	if err := checkRefComponent("attempt", attempt); err != nil {
 		return "", err
 	}
-	if err := requireOnBranch(ctx, worktree, branch); err != nil {
+	g, err := bindWorktree(ctx, repo, worktree)
+	if err != nil {
+		return "", err
+	}
+	if err := requireOnBranch(ctx, g, branch); err != nil {
 		return "", err
 	}
 	ref := "refs/jackstay/" + run + "/failed/" + attempt
-	g := call{dir: worktree}
 	out, err := g.run(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err == nil {
 		return oneLine(out), nil
@@ -341,7 +346,7 @@ func SnapshotFailed(ctx context.Context, worktree, branch, run, attempt string) 
 		return "", fmt.Errorf("gitws: snapshot: %w", err)
 	}
 	defer os.RemoveAll(tmp)
-	scratch := call{dir: worktree, env: []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}}
+	scratch := g.with("GIT_INDEX_FILE=" + filepath.Join(tmp, "index"))
 	if _, err := scratch.run(ctx, "read-tree", "HEAD"); err != nil {
 		return "", err
 	}
@@ -353,12 +358,12 @@ func SnapshotFailed(ctx context.Context, worktree, branch, run, attempt string) 
 		return "", err
 	}
 
-	env, err := committerEnv(ctx, worktree)
+	env, err := committerEnv(ctx, g)
 	if err != nil {
 		return "", err
 	}
 	msg := fmt.Sprintf("jackstay: snapshot of failed attempt %s\n\n%s: %s\n", attempt, TrailerRun, run)
-	committer := call{dir: worktree, env: env, stdin: []byte(msg)}
+	committer := g.with(env...).feeding([]byte(msg))
 	out, err = committer.run(ctx, "commit-tree", oneLine(tree), "-p", "HEAD", "-F", "-")
 	if err != nil {
 		return "", err
@@ -374,24 +379,28 @@ func SnapshotFailed(ctx context.Context, worktree, branch, run, attempt string) 
 // ResetHard puts the worktree back at commit sha for `retry --fresh`: the
 // branch moves to sha, tracked files are restored, and untracked files are
 // removed. Files git ignores (build caches, say) are left alone. Take a
-// SnapshotFailed first; the removed files live on in it. It refuses the main
-// working tree of a repository, which is the user's checkout, and returns
-// ErrDiverged unless HEAD of the worktree is the run's branch.
-func ResetHard(ctx context.Context, worktree, branch, sha string) error {
+// SnapshotFailed first; the removed files live on in it.
+//
+// The worktree is bound to repo as Commit binds it: it refuses the main
+// working tree of a repository, which is the user's checkout, and any path
+// git does not list as a linked worktree of repo (a subdirectory included);
+// it returns ErrDiverged if the worktree's links were rewritten, and again
+// unless HEAD of the worktree is the run's branch.
+func ResetHard(ctx context.Context, repo, worktree, branch, sha string) error {
 	if sha == "" || strings.HasPrefix(sha, "-") {
 		return fmt.Errorf("gitws: invalid commit %q", sha)
 	}
-	if err := requireLinked(ctx, worktree); err != nil {
+	g, err := bindWorktree(ctx, repo, worktree)
+	if err != nil {
 		return err
 	}
-	if err := requireOnBranch(ctx, worktree, branch); err != nil {
+	if err := requireOnBranch(ctx, g, branch); err != nil {
 		return err
 	}
-	g := call{dir: worktree}
 	if _, err := g.run(ctx, "reset", "--hard", "--quiet", sha, "--"); err != nil {
 		return err
 	}
 	// :/ is the whole tree, whichever subdirectory worktree names.
-	_, err := g.run(ctx, "clean", "--force", "-d", "--quiet", "--", ":/")
+	_, err = g.run(ctx, "clean", "--force", "-d", "--quiet", "--", ":/")
 	return err
 }

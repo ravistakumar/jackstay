@@ -9,11 +9,19 @@
 // (Commit, ResetHard) refuse the main working tree of a repository.
 //
 // The agent can write inside its worktree, including the .git file that says
-// which repository and administrative directory git uses there. So Commit,
-// ResetHard and SnapshotFailed take the run's branch and return ErrDiverged
-// unless HEAD is that branch, and the commit reconcile trusts only commits
-// that jackstay made and whose trailers match the effect, run, stage and
-// journal hash: a trailer the agent can copy from the preamble is not enough.
+// which repository and administrative directory git uses there, and the
+// worktree's own config, which can name the work tree. So nothing in the
+// worktree is allowed to choose the repository. Commit, ResetHard and
+// SnapshotFailed take the user's repository (CommitSpec.Repo, or the repo
+// argument), ask git there which linked worktree the path is and which
+// administrative directory it has, refuse a path git does not list (or the
+// main working tree), return ErrDiverged if the worktree's .git file or the
+// directory's commondir file no longer point back at what git registered, and
+// run every command with GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE set to the
+// registered values. They also return ErrDiverged unless HEAD is the run's
+// branch. The commit reconcile trusts only commits that jackstay made and
+// whose trailers match the effect, run, stage and journal hash: a trailer the
+// agent can copy from the preamble is not enough.
 //
 // Each side effect is written to be repeated safely after a crash, so it first
 // looks at git to see whether its work is already done, and only then acts:
@@ -35,8 +43,9 @@
 // config, which is where the author identity comes from. A failure that is
 // git's "Unable to create '...index.lock': File exists" wraps ErrRetryable: the
 // lock is probably held by a git child of a killed daemon that is still
-// finishing, so the caller waits and reconciles again. The lock is never
-// deleted.
+// finishing, so the caller waits and reconciles again, a bounded number of
+// times (a file name with a newline in it can imitate git's line). The lock is
+// never deleted.
 //
 // The package depends on nothing but the standard library and on no other
 // part of jackstay.

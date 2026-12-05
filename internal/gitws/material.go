@@ -91,8 +91,8 @@ func resolveCommit(ctx context.Context, repo, rev string) (string, error) {
 // non-empty it also reports how far that branch has moved since base: Behind
 // is `git rev-list --count base..baseRef`, and Conflicts is the result of
 // `git merge-tree --write-tree` for head against the tip of baseRef, which
-// needs git 2.38 (2.40 is required anyway). The probe writes objects but changes no ref, index or
-// working tree.
+// needs git 2.38 (2.40 is required anyway). The probe writes objects but
+// changes no ref, index or working tree.
 func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Material, error) {
 	if err := CheckVersion(ctx); err != nil {
 		return Material{}, err
@@ -145,9 +145,10 @@ func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Materi
 }
 
 // mergeConflicts asks `git merge-tree --write-tree` whether merging b into a
-// would conflict, running as g (which carries the attribute pinning). It exits 0 for a clean merge and 1 for conflicts, and prints
-// the resulting tree's ID first in both cases; exit 1 without that line is an
-// error (an unknown revision also exits 1).
+// would conflict, running as g (which carries the attribute pinning). It exits
+// 0 for a clean merge and 1 for conflicts, and prints the resulting tree's ID
+// first in both cases; exit 1 without that line is an error (an unknown
+// revision also exits 1).
 func mergeConflicts(ctx context.Context, g call, a, b string) (bool, error) {
 	out, err := g.run(ctx, "merge-tree", "--write-tree", a, b)
 	if err == nil {

@@ -16,7 +16,7 @@ import (
 // ErrRetryable marks a git failure that comes from another git process holding
 // index.lock. The lock is never removed here: the other process is usually a
 // git child of a killed daemon that is still finishing, so the caller should
-// wait and reconcile again.
+// wait and reconcile again, and give up after a bounded number of tries.
 var ErrRetryable = errors.New("gitws: git is busy; retry")
 
 // harnessArgs is put in front of every git command the harness runs. It keeps
@@ -85,10 +85,14 @@ func (e *Error) Unwrap() []error {
 	return errs
 }
 
-// indexLockBusy matches git's complaint that another process holds an
-// index.lock. Anything that merely mentions a file called index.lock does not
-// match, so it cannot send a caller into a retry loop.
-var indexLockBusy = regexp.MustCompile(`Unable to create '[^']*index\.lock': File exists`)
+// indexLockBusy matches git's own complaint that another process holds an
+// index.lock: a line of stderr that is that fatal error and nothing else.
+// Anchoring it to a whole line matters, because git's other error messages
+// echo file names, which the agent chooses: a file named after the complaint
+// must not turn "cannot read this file" into "retry", for a caller that
+// retries ErrRetryable would never stop. (A file name that holds a newline can
+// still forge a line of its own, so a caller must cap its retries.)
+var indexLockBusy = regexp.MustCompile(`(?m)^fatal: Unable to create '.*index\.lock': File exists\.$`)
 
 // isIndexLockBusy reports whether git's stderr is that complaint.
 func isIndexLockBusy(stderr string) bool { return indexLockBusy.MatchString(stderr) }

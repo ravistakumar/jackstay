@@ -691,7 +691,7 @@ func TestCommitRefusesMainWorkingTree(t *testing.T) {
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	writeFile(t, repo, "mine.txt", "the user's own uncommitted work\n")
 	_, _, _, err := Commit(t.Context(), CommitSpec{
-		Worktree: repo, Message: "m", InputCommit: base, EffectID: "e.1", Run: "r", Stage: "s", Journals: []string{"j"}, Branch: "main",
+		Repo: repo, Worktree: repo, Message: "m", InputCommit: base, EffectID: "e.1", Run: "r", Stage: "s", Journals: []string{"j"}, Branch: "main",
 	})
 	if err == nil {
 		t.Fatal("Commit ran in the user's own checkout")
@@ -706,6 +706,7 @@ func TestCommitValidatesSpec(t *testing.T) {
 	r := newRun(t)
 	writeFile(t, r.wt.Path, "f.txt", "x\n")
 	for name, mutate := range map[string]func(*CommitSpec){
+		"no repository":  func(c *CommitSpec) { c.Repo = "" },
 		"no worktree":    func(c *CommitSpec) { c.Worktree = "" },
 		"no message":     func(c *CommitSpec) { c.Message = "  \n" },
 		"no input":       func(c *CommitSpec) { c.InputCommit = "" },
@@ -779,7 +780,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 	writeFile(t, r.wt.Path, "cache/blob", "ignored\n")
 	statusBefore := gitT(t, r.wt.Path, "status", "--porcelain")
 
-	snap, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+	snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +818,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 	writeFile(t, r.wt.Path, "later.txt", "a later commit by the agent\n")
 	gitT(t, r.wt.Path, "add", "-A")
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "agent commit")
-	if err := ResetHard(t.Context(), r.wt.Path, r.wt.Branch, start); err != nil {
+	if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, start); err != nil {
 		t.Fatal(err)
 	}
 	if got := gitT(t, r.wt.Path, "rev-parse", "HEAD"); got != start {
@@ -846,7 +847,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 
 	// Taking the snapshot again (the daemon died before moving on) returns the
 	// original, not a snapshot of the clean tree that ResetHard left.
-	again, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+	again, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -861,7 +862,7 @@ func TestSnapshotFailedAndResetHard(t *testing.T) {
 func TestSnapshotFailedCleanTree(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	snap, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "verify.1.a1")
+	snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "verify.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,7 +878,7 @@ func TestSnapshotFailedValidatesNames(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
 	for _, c := range [][2]string{{"", "a"}, {"r", ""}, {"a/b", "x"}, {"r", "../x"}, {"r", "x.lock"}, {"-r", "a"}, {"r", "a b"}} {
-		if _, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, c[0], c[1]); err == nil {
+		if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, c[0], c[1]); err == nil {
 			t.Errorf("SnapshotFailed(run=%q, attempt=%q): want an error", c[0], c[1])
 		}
 	}
@@ -892,7 +893,7 @@ func TestResetHardRefusesMainWorkingTree(t *testing.T) {
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	writeFile(t, repo, "mine.txt", "the user's own work\n")
 	writeFile(t, repo, "a.txt", "edited by the user\n")
-	if err := ResetHard(t.Context(), repo, "main", base); err == nil {
+	if err := ResetHard(t.Context(), repo, repo, "main", base); err == nil {
 		t.Fatal("ResetHard ran in the user's own checkout")
 	}
 	if b, err := os.ReadFile(filepath.Join(repo, "mine.txt")); err != nil || string(b) != "the user's own work\n" {
@@ -900,22 +901,6 @@ func TestResetHardRefusesMainWorkingTree(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(repo, "a.txt")); err != nil || string(b) != "edited by the user\n" {
 		t.Errorf("user's edit lost: %v %q", err, b)
-	}
-}
-
-func TestResetHardFromSubdirectory(t *testing.T) {
-	testEnv(t)
-	r := newRun(t)
-	writeFile(t, r.wt.Path, "top.txt", "t\n")
-	writeFile(t, r.wt.Path, "sub/deep.txt", "d\n")
-	// Called with a subdirectory, the whole tree is still reset.
-	if err := ResetHard(t.Context(), filepath.Join(r.wt.Path, "sub"), r.wt.Branch, r.base); err != nil {
-		t.Fatal(err)
-	}
-	for _, gone := range []string{"top.txt", "sub/deep.txt"} {
-		if _, err := os.Stat(filepath.Join(r.wt.Path, gone)); err == nil {
-			t.Errorf("%s survived", gone)
-		}
 	}
 }
 
@@ -945,10 +930,10 @@ func TestRewrittenGitFileIsRefused(t *testing.T) {
 	if _, _, _, err := Commit(t.Context(), a.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 		t.Errorf("Commit: err = %v, want ErrDiverged", err)
 	}
-	if err := ResetHard(t.Context(), a.wt.Path, a.wt.Branch, a.base); !errors.Is(err, ErrDiverged) {
+	if err := ResetHard(t.Context(), a.repo, a.wt.Path, a.wt.Branch, a.base); !errors.Is(err, ErrDiverged) {
 		t.Errorf("ResetHard: err = %v, want ErrDiverged", err)
 	}
-	if _, err := SnapshotFailed(t.Context(), a.wt.Path, a.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
+	if _, err := SnapshotFailed(t.Context(), a.repo, a.wt.Path, a.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
 		t.Errorf("SnapshotFailed: err = %v, want ErrDiverged", err)
 	}
 

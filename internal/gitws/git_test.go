@@ -148,6 +148,7 @@ func newRun(t *testing.T) run {
 
 func (r run) spec(effect string) CommitSpec {
 	return CommitSpec{
+		Repo:        r.repo,
 		Worktree:    r.wt.Path,
 		Message:     "implement: add feature",
 		InputCommit: r.base,
@@ -314,11 +315,45 @@ func TestIsIndexLockBusy(t *testing.T) {
 		"error: open(\"index.lock\"): Permission denied":                                                        false,
 		"fatal: Unable to create '/r/index.lock': Permission denied":                                            false,
 		"fatal: Unable to create '/r/.git/refs/heads/x.lock': File exists.":                                     false,
+		// git's own error text echoes file names the agent chose; none of these
+		// is git saying that another process holds the lock.
+		"error: open(\"Unable to create 'index.lock': File exists\"): Permission denied":                                        false,
+		"error: unable to index file 'Unable to create 'index.lock': File exists'":                                              false,
+		"error: open(\"x/Unable to create '/r/.git/index.lock': File exists.\"): Permission denied\nfatal: adding files failed": false,
+		"warning: Unable to create '/r/.git/index.lock': File exists.":                                                          false,
 		"": false,
 	} {
 		if got := isIndexLockBusy(in); got != want {
 			t.Errorf("isIndexLockBusy(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+// A file the agent names after git's lock complaint must not make a failing
+// commit look like contention: a caller that retries ErrRetryable would loop
+// for ever.
+func TestCommitFileNamedLikeTheLockMessageIsNotRetryable(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	bait := "Unable to create 'index.lock': File exists"
+	writeFile(t, r.wt.Path, bait, "x\n")
+	if err := os.Chmod(filepath.Join(r.wt.Path, bait), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(filepath.Join(r.wt.Path, bait)); err == nil {
+		f.Close()
+		t.Skip("file permissions do not stop this user from reading the file")
+	}
+
+	_, _, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
+	if err == nil {
+		t.Fatal("Commit: want an error for an unreadable file")
+	}
+	if errors.Is(err, ErrRetryable) {
+		t.Errorf("Commit: %v wraps ErrRetryable although no other git process holds a lock", err)
+	}
+	if !strings.Contains(err.Error(), bait) {
+		t.Fatalf("fixture: git's error does not mention the file, so this test proves nothing: %v", err)
 	}
 }
 

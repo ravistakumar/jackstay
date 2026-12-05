@@ -375,7 +375,7 @@ func TestEnsureWorktreeLeavesUserCheckoutAlone(t *testing.T) {
 	// Harness work inside the worktree must not leak out either.
 	writeFile(t, wt.Path, "work.txt", "w\n")
 	if _, _, _, err := Commit(t.Context(), CommitSpec{
-		Worktree: wt.Path, Message: "work", InputCommit: base, EffectID: "e.1",
+		Repo: repo, Worktree: wt.Path, Message: "work", InputCommit: base, EffectID: "e.1",
 		Run: "run_01", Stage: "implement", Journals: []string{"j1"}, Branch: wt.Branch,
 	}); err != nil {
 		t.Fatal(err)
@@ -470,7 +470,7 @@ func TestRemoveWorktreeDirtyAndRunRefs(t *testing.T) {
 	r := newRun(t)
 	// Uncommitted work and a failed-attempt snapshot: both go with `clean`.
 	writeFile(t, r.wt.Path, "wip.txt", "wip\n")
-	if _, err := SnapshotFailed(t.Context(), r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
+	if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
 		t.Fatal(err)
 	}
 	gitT(t, r.repo, "update-ref", "refs/jackstay/run_02/failed/x", r.base) // another run's ref
@@ -511,6 +511,56 @@ func TestRemoveWorktreeAlreadyGone(t *testing.T) {
 	}
 }
 
+func TestRemoveWorktreeLeavesTheUsersOtherStaleRegistrations(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	// The user's own worktree, whose directory they have moved away: git would
+	// call it prunable, and a prune is theirs to run, not jackstay clean's.
+	mine := filepath.Join(t.TempDir(), "mine")
+	gitT(t, r.repo, "worktree", "add", "-q", "-b", "users-branch", mine)
+	if err := os.RemoveAll(mine); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); !strings.Contains(out, "prunable") {
+		t.Fatalf("fixture: the user's worktree is not prunable:\n%s", out)
+	}
+
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", true, r.wt.Branch, true); err != nil {
+		t.Fatal(err)
+	}
+	out := gitT(t, r.repo, "worktree", "list", "--porcelain")
+	if strings.Contains(out, "run_01") {
+		t.Errorf("the run's worktree is still registered:\n%s", out)
+	}
+	if !strings.Contains(out, "users-branch") {
+		t.Errorf("the user's registration was pruned:\n%s", out)
+	}
+}
+
+func TestRemoveWorktreePrunesItsOwnMissingDirectory(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	mine := filepath.Join(t.TempDir(), "mine")
+	gitT(t, r.repo, "worktree", "add", "-q", "-b", "users-branch", mine)
+	if err := os.RemoveAll(mine); err != nil {
+		t.Fatal(err)
+	}
+	// The run's directory is gone too: its registration is the stale one that
+	// this call is for. git can only prune them together.
+	if err := os.RemoveAll(r.wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", true, r.wt.Branch, true); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); strings.Contains(out, "run_01") {
+		t.Errorf("the run's stale registration remains:\n%s", out)
+	}
+	if out := gitT(t, r.repo, "branch", "--list", r.wt.Branch); out != "" {
+		t.Errorf("branch kept: %s", out)
+	}
+}
+
 func TestRemoveWorktreeUsesTheRunItIsGiven(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
@@ -519,7 +569,7 @@ func TestRemoveWorktreeUsesTheRunItIsGiven(t *testing.T) {
 	if _, _, err := EnsureWorktree(t.Context(), r.repo, sib); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SnapshotFailed(t.Context(), sib.Path, sib.Branch, "run_77", "implement.1.a1"); err != nil {
+	if _, err := SnapshotFailed(t.Context(), r.repo, sib.Path, sib.Branch, "run_77", "implement.1.a1"); err != nil {
 		t.Fatal(err)
 	}
 	gitT(t, r.repo, "update-ref", "refs/jackstay/run_01/failed/x", r.base)

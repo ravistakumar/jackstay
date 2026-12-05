@@ -13,7 +13,7 @@
 // cite. The bytes of a record are produced once, by [Build], and are never
 // parsed and re-encoded: hashing, storing and reading all use those bytes.
 //
-// This package holds the in-memory half of the format:
+// The format, in memory:
 //
 //   - [Build] turns a [Draft] and the current [Head] of the chain into a
 //     [Record] with its hash, and [Frame] renders it for writing.
@@ -27,4 +27,19 @@
 // pending and is not an error; anything else wrong is a [CorruptError] naming
 // the sequence number expected at that position and the byte offset where the
 // bad line starts.
+//
+// The format, in a file:
+//
+//   - [Open] is the one writer's way in. It applies the open rule: a torn tail
+//     is copied aside and cut off (and reported as a [Repair]), anything else
+//     that is wrong is [ErrCorrupt] and nothing is touched. It returns a
+//     [File].
+//   - [File.Append] writes a batch of drafts with one write and one fsync,
+//     after checking that the caller's picture of the journal is current. If a
+//     write or an fsync fails the File fails closed ([ErrFailed]) and stays
+//     that way until the journal is reopened.
+//   - [File.Seal] makes the file read-only when its run is over.
+//   - [ReadFile] and [Tail] are how every other process reads a journal, with
+//     no lock, while it is being appended to. Each read is a valid prefix.
+//   - [SyncDir] makes a directory entry durable, which creating a file needs.
 package journal

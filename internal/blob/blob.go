@@ -68,8 +68,8 @@ func (s *Store) PutBytes(b []byte, typ string) (Ref, error) {
 // The content is written to a file in <home>/blobs/tmp, fsynced, made
 // read-only (0444) and renamed into place, and the directory is fsynced, so
 // once Put returns the blob survives a crash. If the blob is already there
-// and intact, the new copy is discarded; if it is there but damaged, it is
-// replaced.
+// and intact, the new copy is discarded and the directory is still flushed;
+// if it is there but damaged, it is replaced.
 func (s *Store) Put(r io.Reader, typ string) (Ref, error) {
 	tmpDir := filepath.Join(s.root, "tmp")
 	if err := mkdirs(tmpDir); err != nil {
@@ -103,10 +103,17 @@ func (s *Store) Put(r io.Reader, typ string) (Ref, error) {
 	}
 	ref := Ref{SHA256: hex.EncodeToString(h.Sum(nil)), Size: n, Type: typ}
 
-	if s.Check(ref) == nil {
-		return ref, nil // already stored; the deferred Remove drops the copy
-	}
 	dir := filepath.Dir(s.Path(ref.SHA256))
+	if s.Check(ref) == nil {
+		// Already stored; the deferred Remove drops the copy. The blob may
+		// have been renamed into place by a Put that has not yet flushed
+		// the directory (or by a process that died first), so flush it
+		// before saying the blob is durable.
+		if err := syncDirFn(dir); err != nil {
+			return Ref{}, err
+		}
+		return ref, nil
+	}
 	if err := mkdirs(dir); err != nil {
 		return Ref{}, err
 	}
@@ -114,7 +121,7 @@ func (s *Store) Put(r io.Reader, typ string) (Ref, error) {
 		return Ref{}, fmt.Errorf("blob: %w", err)
 	}
 	keep = true
-	if err := syncDir(dir); err != nil {
+	if err := syncDirFn(dir); err != nil {
 		return Ref{}, err
 	}
 	return ref, nil
@@ -176,8 +183,11 @@ func mkdirs(dir string) error {
 	if err != nil {
 		return fmt.Errorf("blob: %w", err)
 	}
-	return syncDir(parent)
+	return syncDirFn(parent)
 }
+
+// syncDirFn is how Put and mkdirs fsync a directory; tests watch it.
+var syncDirFn = syncDir
 
 // syncDir fsyncs the directory dir.
 func syncDir(dir string) error {

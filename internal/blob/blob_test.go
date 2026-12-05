@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -166,5 +167,30 @@ func TestPutOfAFailingReaderLeavesNothing(t *testing.T) {
 	tmp, _ := os.ReadDir(filepath.Join(home, "blobs", "tmp"))
 	if len(tmp) != 0 {
 		t.Errorf("blobs/tmp holds %d files", len(tmp))
+	}
+}
+
+// A Put that finds its blob already there still flushes the blob's
+// directory before returning: the blob may have been renamed into place by a
+// Put (or a process) that has not yet made the name durable.
+func TestPutOfAnExistingBlobSyncsItsDirectory(t *testing.T) {
+	s := New(t.TempDir())
+	ref, err := s.PutBytes([]byte("already here"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+	orig := syncDirFn
+	syncDirFn = func(dir string) error {
+		synced = append(synced, dir)
+		return orig(dir)
+	}
+	t.Cleanup(func() { syncDirFn = orig })
+	if _, err := s.PutBytes([]byte("already here"), ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(s.Path(ref.SHA256))
+	if !slices.Contains(synced, dir) {
+		t.Errorf("directories synced = %v, want %s", synced, dir)
 	}
 }

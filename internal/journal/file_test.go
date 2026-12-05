@@ -887,3 +887,70 @@ func mustStat(t testing.TB, path string) os.FileInfo {
 	}
 	return fi
 }
+
+// A file whose size is not the one the File tracks has had another writer:
+// Append writes nothing and reports a conflict.
+func TestAppendRefusesAFileThatChangedSize(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, path string)
+	}{
+		{"grown", func(t *testing.T, path string) {
+			w, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			if _, err := w.Write([]byte("x")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"shrunk", func(t *testing.T, path string) {
+			if err := os.Truncate(path, mustStat(t, path).Size()-1); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := journalPath(t)
+			f := openFile(t, path, testOptions())
+			appendN(t, f, 2)
+			tc.change(t, path)
+			before := fileBytes(t, path)
+			writes := countWrites(t)
+			for range 2 {
+				_, err := f.Append(2, draftSeq(1)...)
+				if !errors.Is(err, ErrConflict) {
+					t.Fatalf("Append after another writer = %v, want ErrConflict", err)
+				}
+			}
+			if *writes != 0 {
+				t.Errorf("Append wrote %d times", *writes)
+			}
+			if !bytes.Equal(fileBytes(t, path), before) {
+				t.Errorf("the file changed")
+			}
+			if f.Head().Seq != 2 {
+				t.Errorf("Head moved to %d", f.Head().Seq)
+			}
+		})
+	}
+}
+
+// The size Append tracks follows its own writes and a repair.
+func TestAppendTracksItsOwnSize(t *testing.T) {
+	path := journalPath(t)
+	f := openFile(t, path, testOptions())
+	appendN(t, f, 3)
+	if _, err := f.Append(3, draftSeq(4)...); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	writeBytes(t, path, append(fileBytes(t, path), `0123`...))
+	g, repair, err := Open(path, testOptions())
+	if err != nil || repair == nil {
+		t.Fatalf("Open = %v, %v; want a repair", repair, err)
+	}
+	defer g.Close()
+	appendN(t, g, 2)
+}

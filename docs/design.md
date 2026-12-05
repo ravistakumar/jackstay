@@ -232,7 +232,7 @@ type Record struct {
     Raw     []byte          `json:"-"`               // exact stored JSON; state is built by decoding it
 }
 func Scan(r io.Reader, root string, fn func(Record) error) (Report, error) // Report{Records, Head, BadSeq, BadOffset, Reason, Pending}
-func Open(path string, opt Options) (*File, error)
+func Open(path string, opt Options) (*File, *Repair, error)              // Repair is non-nil when a torn tail was cut off
 func (f *File) Append(expect uint64, d ...Draft) ([]Record, error)        // fills v, run, seq, prev, id, epoch; clamps ts
 func (f *File) Seal() error
 ```

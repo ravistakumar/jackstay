@@ -27,6 +27,7 @@ type Repair struct {
 type opened struct {
 	f      *os.File
 	head   Head
+	size   int64 // the file's length once the open rule is done with it
 	sealed bool
 	repair *Repair
 }
@@ -84,6 +85,12 @@ func openForRule(path string, opt Options) (*os.File, bool, error) {
 			return nil, false, fmt.Errorf("journal: opening %s: %w", path, err)
 		case !info.Mode().IsRegular():
 			return nil, false, fmt.Errorf("journal: opening %s: not a regular file", path)
+		case opt.Create && info.Size() == 0:
+			// An earlier Open may have created the file and failed before
+			// its directory entry was flushed: flush it now.
+			if err := syncDir(filepath.Dir(path), opt.NoSync); err != nil {
+				return nil, false, err
+			}
 		}
 
 		// os.OpenFile sets O_CLOEXEC itself; it is spelled out so that the
@@ -127,7 +134,7 @@ func applyOpenRule(f *os.File, path string, opt Options, sealed bool) (*opened, 
 		return nil, fmt.Errorf("%w: %s belongs to run %q, not %q", ErrConflict, path, firstRun, opt.Run)
 	}
 
-	o := &opened{f: f, head: rep.Head, sealed: sealed}
+	o := &opened{f: f, head: rep.Head, size: rep.GoodBytes, sealed: sealed}
 	if sealed {
 		if len(rep.Pending) > 0 {
 			ce := &CorruptError{Seq: rep.Head.Seq + 1, Offset: rep.GoodBytes, Reason: "a sealed journal ends in an unfinished line"}

@@ -82,6 +82,7 @@ type File struct {
 	mu     sync.Mutex
 	f      *os.File
 	head   Head
+	size   int64 // the file's length as this File's writes left it
 	sealed bool
 	closed bool
 	failed error // once set, every Append and Seal returns it
@@ -116,6 +117,7 @@ func Open(path string, opt Options) (*File, *Repair, error) {
 		now:    opt.Now,
 		f:      o.f,
 		head:   o.head,
+		size:   o.size,
 		sealed: o.sealed,
 	}
 	if f.newID == nil {
@@ -148,9 +150,11 @@ func (f *File) Head() Head {
 // The whole batch is built first, so a draft that cannot be built (too large,
 // data that does not marshal) fails the batch with nothing written. The batch
 // is then written with one write and, unless Options.NoSync, one fsync, and
-// only then does Head move. A batch is prefix-durable, not atomic: if the
-// process dies during the write, a prefix of its records may be there after
-// reopening.
+// only then does Head move. Before writing, Append checks that the file is
+// still the length this File left it; if not, another process has written
+// to it, and Append writes nothing and returns ErrConflict. A batch is
+// prefix-durable, not atomic: if the process dies during the write, a prefix
+// of its records may be there after reopening.
 //
 // If the write or the fsync fails, or writes fewer bytes than it was given,
 // the File fails closed: Append returns an error matching ErrFailed (and the
@@ -198,6 +202,16 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 		buf = append(buf, Frame(rec)...)
 	}
 
+	// The file must be exactly as long as this File left it. If it is not,
+	// something else wrote to it, and appending would interleave with that.
+	info, err := f.f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("journal: appending to %s: %w", f.path, err)
+	}
+	if info.Size() != f.size {
+		return nil, fmt.Errorf("%w: %s is %d bytes, but this writer left it at %d: another process has written to it", ErrConflict, f.path, info.Size(), f.size)
+	}
+
 	// From here to the end the file and its head can disagree. If anything
 	// leaves early without having said why (a panic in a failpoint, say), the
 	// file must not go on from a head that is behind the bytes.
@@ -233,6 +247,7 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 	}
 
 	f.head = head
+	f.size += int64(len(buf))
 	done = true
 	return recs, nil
 }
@@ -243,6 +258,11 @@ func (f *File) Append(expect uint64, d ...Draft) ([]Record, error) {
 // appended the journal's terminal record first, and to have told the ledger.
 //
 // A failed fsync fails the File, as in Append, and the mode is left alone.
+//
+// The chmod itself is not fsynced: after a crash the file may come back
+// writable, or sealed with no run.sealed in the ledger. Neither loses a
+// record, and recovery completes the seal (see OpenDir), so the ledger, not
+// the mode, is what finally says a run is over.
 func (f *File) Seal() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -236,9 +236,19 @@ func TestOpenSyncsTheDirectoryOfAFileItCreates(t *testing.T) {
 	}
 	synced = nil
 	f.Close()
+
+	// A previous Open may have created the file and failed before its
+	// directory was synced, so an empty file gets the directory synced again.
+	g := openFile(t, path, opt)
+	if want := []string{filepath.Dir(path)}; fmt.Sprint(synced) != fmt.Sprint(want) {
+		t.Errorf("fsyncs on opening an existing empty file = %v, want %v", synced, want)
+	}
+	appendN(t, g, 1)
+	g.Close()
+	synced = nil
 	openFile(t, path, opt)
 	if len(synced) != 0 {
-		t.Errorf("opening an existing, clean file fsynced %v", synced)
+		t.Errorf("opening an existing, clean, non-empty file fsynced %v", synced)
 	}
 }
 

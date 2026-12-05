@@ -32,22 +32,25 @@ repo="$work/repo"
 shim_pid=
 
 # stop_steps stops what `jackstay down` leaves running: the shims (from
-# started.json, and $shim_pid) and their steps' process groups (from
-# child.json). Without it, an abort while build runs would leave the shim
-# and its `sleep 5` behind, the shim trying to restart a daemon from a
-# binary that is about to be removed.
+# started.json) and their steps' process groups (from child.json) of every
+# attempt that has no exit.json yet. Without it, an abort while build runs
+# would leave the shim and its `sleep 5` behind, the shim trying to restart
+# a daemon from a binary that is about to be removed. An attempt with an
+# exit.json is over (the shim writes it last), so its pids are left alone:
+# they may belong to someone else by now.
 stop_steps() {
-	pids=$shim_pid
+	pids=
 	groups=
-	for f in "$JACKSTAY_HOME"/runs/*/attempts/*/started.json; do
-		[ -f "$f" ] || continue
-		p=$(sed -n 's/.*"shim_pid":\([0-9][0-9]*\).*/\1/p' "$f")
-		[ -n "$p" ] && pids="$pids $p"
-	done
-	for f in "$JACKSTAY_HOME"/runs/*/attempts/*/child.json; do
-		[ -f "$f" ] || continue
-		p=$(sed -n 's/.*"pgid":\([0-9][0-9]*\).*/\1/p' "$f")
-		[ -n "$p" ] && groups="$groups $p"
+	for d in "$JACKSTAY_HOME"/runs/*/attempts/*; do
+		[ -d "$d" ] && [ ! -e "$d/exit.json" ] || continue
+		if [ -f "$d/started.json" ]; then
+			p=$(sed -n 's/.*"shim_pid":\([0-9][0-9]*\).*/\1/p' "$d/started.json")
+			[ -n "$p" ] && pids="$pids $p"
+		fi
+		if [ -f "$d/child.json" ]; then
+			p=$(sed -n 's/.*"pgid":\([0-9][0-9]*\).*/\1/p' "$d/child.json")
+			[ -n "$p" ] && groups="$groups $p"
+		fi
 	done
 	for p in $groups; do
 		kill -TERM -- "-$p" 2>/dev/null || true
@@ -77,9 +80,8 @@ cleanup() {
 	if [ -x "$js" ] && [ -d "$JACKSTAY_HOME" ]; then
 		"$js" down >/dev/null 2>&1 || true
 	fi
-	# On success every step has finished; after an abort one may still run.
-	# (Only then: a pid in a finished attempt's file may be someone else's.)
-	if [ "$status" -ne 0 ] && [ -d "$JACKSTAY_HOME" ]; then
+	# After an abort a step may still be running.
+	if [ -d "$JACKSTAY_HOME" ]; then
 		stop_steps || true
 	fi
 	# Blobs and sealed journals are read-only; make them removable.

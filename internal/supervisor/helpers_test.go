@@ -181,7 +181,13 @@ func (s *sink) last(t *testing.T) engine.Observation {
 // process its attempts start at cleanup.
 func newSupervisor(t *testing.T) (*Supervisor, string) {
 	t.Helper()
-	home := t.TempDir()
+	return newSupervisorAt(t, t.TempDir())
+}
+
+// newSupervisorAt is newSupervisor over the home directory home, which
+// exists: a test that needs a particular one (a link, say) makes it.
+func newSupervisorAt(t *testing.T, home string) (*Supervisor, string) {
+	t.Helper()
 	if err := os.WriteFile(filepath.Join(home, "stopped"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

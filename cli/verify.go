@@ -223,7 +223,8 @@ var blobFields = map[string][]refField{
 	engine.EventGateOpened:           {{"subject.manifest", refManifest}},
 	engine.EventEffectRequested: {{"params.results.*.stdout", refBlob}, {"params.artifacts.*", refBlob},
 		{"params.feedback.output", refBlob}},
-	engine.EventEffectSucceeded:  {{"result.manifest", refManifest}, {"result.prompt", refDigest}},
+	engine.EventEffectSucceeded: {{"result.manifest", refManifest}, {"result.digest", refDigest},
+		{"result.prompt", refDigest}},
 	engine.EventArtifactRecorded: {{"blob", refBlob}},
 }
 

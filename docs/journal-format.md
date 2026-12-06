@@ -398,7 +398,9 @@ failure. The checks, in order:
    `attempt.exited` `stdout`; `attempt.tool_requested` `args_blob` and
    `content_blob`; `gate.opened` `subject.manifest`; `effect.requested`
    `params.results.*.stdout`, `params.artifacts.*` and
-   `params.feedback.output`; `effect.succeeded` `result.manifest` and
+   `params.feedback.output`; `effect.succeeded` `result.manifest`,
+   `result.digest` (a feedback effect's text, or a gate material
+   effect's manifest, the same blob as `result.manifest`) and
    `result.prompt`; `artifact.recorded` `blob`; and inside each intact manifest (up to
    1 MiB), `artifacts.*`, `diff.patch` and `results.*.stdout`. Anything
    else in a record, even if it looks like a reference, is not checked. A

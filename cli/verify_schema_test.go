@@ -147,7 +147,7 @@ func TestVerifyEachBlobFieldRow(t *testing.T) {
 	for _, f := range manifestFields {
 		rows = append(rows, row{"manifest", f})
 	}
-	if len(rows) != 26 {
+	if len(rows) != 27 {
 		t.Fatalf("%d rows; update this test", len(rows))
 	}
 	for _, rw := range rows {
@@ -194,5 +194,32 @@ func TestVerifyEachBlobFieldRow(t *testing.T) {
 				t.Fatalf("intact: %q", got)
 			}
 		})
+	}
+}
+
+// effect.succeeded result.digest cites a blob for both kinds that write
+// it: a feedback effect's text (a damaged one is reported) and a gate
+// material effect's manifest (the same blob as result.manifest, intact,
+// so nothing is reported).
+func TestVerifyEffectResultDigest(t *testing.T) {
+	home := t.TempDir()
+	blobs := blob.New(home)
+	text, err := blobs.PutBytes([]byte("feedback text"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, _ := blobs.PutBytes([]byte("visit prompt"), "text/plain")
+	os.Chmod(blobs.Path(text.SHA256), 0o644)
+	os.WriteFile(blobs.Path(text.SHA256), []byte("feedback TEXT"), 0o644)
+	raw, _ := json.Marshal(engine.EffectSucceeded{Result: engine.EffectResult{Digest: text.SHA256, Prompt: prompt.SHA256}})
+	v := &verifier{home: home, blobs: blobs, checked: map[string]bool{}}
+	if got := v.recordBlobs(journal.Record{Seq: 9, Type: engine.EventEffectSucceeded, Data: raw}); !strings.Contains(got, text.SHA256) {
+		t.Fatalf("a damaged feedback blob went unreported: %q", got)
+	}
+	man, _ := blobs.PutBytes([]byte(`{"artifacts":{},"results":{},"v":1}`+"\n"), effects.ManifestType)
+	raw, _ = json.Marshal(engine.EffectSucceeded{Result: engine.EffectResult{Digest: man.SHA256, Manifest: &man}})
+	v = &verifier{home: home, blobs: blobs, checked: map[string]bool{}}
+	if got := v.recordBlobs(journal.Record{Seq: 10, Type: engine.EventEffectSucceeded, Data: raw}); got != "" {
+		t.Fatalf("gate material: %q", got)
 	}
 }

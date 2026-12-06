@@ -1,0 +1,61 @@
+name: Bug report
+description: Something jackstay did that it should not have, or did not do that it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If this is a security problem, stop here and use
+        private reporting instead (see SECURITY.md).
+
+        Before you paste output: journals, `env.json` and attempt logs can contain
+        file paths, prompts and command output from your machine. Remove anything
+        private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest workflow file and commands that show it. A failing test is even better.
+      placeholder: |
+        1. .jackstay/workflow.json: ...
+        2. jackstay run "..."
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Relevant output of `jackstay status <run>`, `jackstay log <run>`, `jackstay verify <run>` and the tail of `daemon.log`.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: jackstay version or commit
+      placeholder: e.g. main @ a95c988
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, Go and git versions
+      placeholder: e.g. macOS 27.2, go1.27, git 2.51
+    validations:
+      required: true
+  - type: dropdown
+    id: crash
+    attributes:
+      label: Did a crash, kill or restart happen during the run?
+      options:
+        - "No"
+        - "Yes: the daemon was killed or crashed"
+        - "Yes: a shim or child was killed"
+        - "Yes: the machine slept or rebooted"
+        - "Not sure"

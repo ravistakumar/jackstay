@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a change to what jackstay does.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and where jackstay gets in the way. Describe the problem before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How you would like it to work, from the command line or the workflow file.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
+  - type: checkboxes
+    id: fit
+    attributes:
+      label: Fit
+      description: jackstay keeps a small trust base. These help a proposal land.
+      options:
+        - label: It needs no dependency outside the Go standard library.
+        - label: I have checked docs/design.md and the roadmap in README.md.

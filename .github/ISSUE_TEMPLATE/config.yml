@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ravistakumar/jackstay/security/advisories/new
+    about: Please report vulnerabilities privately, not in a public issue. See SECURITY.md.
+  - name: Read the design
+    url: https://github.com/ravistakumar/jackstay/blob/main/docs/design.md
+    about: How jackstay works, its crash model and its trust model.

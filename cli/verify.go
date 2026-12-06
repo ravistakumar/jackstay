@@ -464,10 +464,12 @@ func (v *verifier) commitsCheck() string {
 	// hand): git may then have collected the commits only it held, so a
 	// missing one is not checked rather than taken for tampering.
 	branch := v.state.Created.Branch
-	branchGone := false
+	gone := false
 	if branch != "" {
 		_, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}")
-		branchGone = err != nil
+		if gone, err = branchGone(err); err != nil {
+			return fmt.Sprintf("cannot read the branch %s in %s: %v", branch, repo, err)
+		}
 	}
 	cleaned := 0
 	for _, id := range sortedKeys(v.state.Effects) {
@@ -477,7 +479,7 @@ func (v *verifier) commitsCheck() string {
 		}
 		sha, at := e.Result.SHA, fmt.Sprintf("record seq %d (effect.succeeded of %s)", succeeded[id], id)
 		typ, err := gitRead(ctx, repo, "cat-file", "-t", sha)
-		if (err != nil || typ != "commit") && branchGone {
+		if (err != nil || typ != "commit") && gone {
 			cleaned++
 			continue
 		}
@@ -513,6 +515,21 @@ func (v *verifier) commitsCheck() string {
 	return v.walkRefs(ctx, repo)
 }
 
+// branchGone reads the error of `git rev-parse --verify --quiet <ref>`: the
+// ref is gone only when git exits 1 (it does not exist); any other failure
+// (git missing, a repository it cannot read, a timeout) is returned, so a
+// run's missing commits are never skipped on the strength of it.
+func branchGone(err error) (bool, error) {
+	if err == nil {
+		return false, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return true, nil
+	}
+	return false, err
+}
+
 // walkRefs is the second half of commitsCheck: the commits on the run's
 // branch, and on --ref, that claim the run.
 func (v *verifier) walkRefs(ctx context.Context, repo string) string {
@@ -526,10 +543,14 @@ func (v *verifier) walkRefs(ctx context.Context, repo string) string {
 	var refs []string
 	if b := v.state.Created.Branch; b != "" {
 		ref := "refs/heads/" + b
-		if _, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
-			refs = append(refs, ref)
-		} else {
+		_, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		switch gone, err := branchGone(err); {
+		case err != nil:
+			return fmt.Sprintf("cannot read the branch %s in %s: %v", b, repo, err)
+		case gone:
 			v.note("branch %s not found in %s: its commits were not walked", b, repo)
+		default:
+			refs = append(refs, ref)
 		}
 	}
 	if v.refFlag != "" {
@@ -598,7 +619,7 @@ func gitRead(ctx context.Context, repo string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("cli: git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+		return "", fmt.Errorf("cli: git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }

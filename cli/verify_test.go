@@ -605,3 +605,21 @@ func TestVerifyRepo(t *testing.T) {
 		t.Fatalf("verify --repo with no repository there: %+v", r)
 	}
 }
+
+// A run's branch counts as gone only when git says the ref does not exist
+// (rev-parse --verify --quiet exits 1); any other failure is an error, not
+// leave to skip the run's missing commits.
+func TestBranchGoneOnlyOnExit1(t *testing.T) {
+	repo := initRepo(t, wfBuildGate)
+	_, err := gitRead(t.Context(), repo, "rev-parse", "--verify", "--quiet", "refs/heads/nope^{commit}")
+	if gone, gerr := branchGone(err); !gone || gerr != nil {
+		t.Fatalf("missing branch: gone=%v err=%v", gone, gerr)
+	}
+	_, err = gitRead(t.Context(), t.TempDir(), "rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}")
+	if gone, gerr := branchGone(err); gone || gerr == nil {
+		t.Fatalf("outside a repository: gone=%v err=%v", gone, gerr)
+	}
+	if gone, gerr := branchGone(nil); gone || gerr != nil {
+		t.Fatalf("present: gone=%v err=%v", gone, gerr)
+	}
+}

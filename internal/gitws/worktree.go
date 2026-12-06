@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/ravistakumar/jackstay/internal/fsread"
 )
 
 // ErrBranchUnmerged is returned by RemoveWorktree, after it has finished
@@ -17,9 +21,9 @@ import (
 var ErrBranchUnmerged = errors.New("gitws: branch kept: it is not merged")
 
 // ErrWorktreeLocked is returned by EnsureWorktree for a registered worktree
-// that is locked. It is deliberately not retryable: git locks a worktree for
-// the length of `worktree add` and a kill leaves the lock behind for good, so
-// someone has to look and run `git worktree unlock`.
+// that is locked, other than by an add still in progress (EnsureWorktree waits
+// for that). It is deliberately not retryable: a killed add leaves the lock
+// behind for good, so someone has to look and run `git worktree unlock`.
 var ErrWorktreeLocked = errors.New("gitws: worktree is locked")
 
 // Worktree names the workspace of one run.
@@ -156,8 +160,15 @@ func isAncestor(ctx context.Context, g call, a, b string) (bool, error) {
 // A registered worktree that is locked is reported as ErrWorktreeLocked, with
 // the `git worktree unlock` command in the message: git locks a worktree while
 // `worktree add` is still checking it out, and a killed add leaves it locked
-// and possibly half populated, so it is not handed out.
+// and possibly half populated, so it is not handed out. The one lock waited
+// for is git's own "initializing" lock taken less than addLockWait ago: a
+// daemon killed during an add leaves git finishing it, and the restarted
+// daemon must not fail the run for that.
 func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA string, reconciled bool, err error) {
+	return ensureWorktree(ctx, repo, wt, true)
+}
+
+func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool) (headSHA string, reconciled bool, err error) {
 	if err := wt.validate(); err != nil {
 		return "", false, err
 	}
@@ -180,6 +191,9 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		switch ref := headRef(r.head); {
 		case ref != "refs/heads/"+wt.Branch:
 			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, ref, wt.Branch)
+		case r.locked && mayWait && waitForAdd(ctx, r.admin):
+			// The add that held the lock has finished: look again.
+			return ensureWorktree(ctx, repo, wt, false)
 		case r.locked:
 			return "", false, fmt.Errorf("%w: %s: an add is still running, or was killed and left it half checked out; "+
 				"if no git process is adding it, run `git worktree unlock %s` (or clean the run) and try again", ErrWorktreeLocked, wt.Path, wt.Path)
@@ -385,4 +399,38 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	}
 	_, err = runListingAll(ctx, g, "branch", "-D", branch)
 	return err
+}
+
+// addLockWait bounds how long EnsureWorktree waits for a `worktree add` still
+// in progress, counted from when the add locked the worktree. A variable so
+// tests can change it.
+var addLockWait = 2 * time.Minute
+
+// waitForAdd waits while the worktree whose admin dir is admin carries git's
+// "initializing" lock, taken less than addLockWait ago, and reports whether
+// the lock went away. A lock with any other reason, an older one, or ctx
+// ending stops the wait at once.
+func waitForAdd(ctx context.Context, admin string) bool {
+	locked := filepath.Join(admin, "locked")
+	for {
+		fi, err := os.Lstat(locked)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) > addLockWait {
+			return false
+		}
+		b, err := fsread.Read(locked, 4096)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		if err != nil || strings.TrimSpace(string(b)) != "initializing" {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }

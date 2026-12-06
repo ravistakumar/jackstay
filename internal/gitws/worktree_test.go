@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSlug(t *testing.T) {
@@ -241,6 +242,7 @@ func TestEnsureWorktreeLockedNeedsAnUnlock(t *testing.T) {
 	// An add that died mid-checkout leaves its worktree locked; returning it
 	// as done could hand out a half-populated tree.
 	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+	setAddLockWait(t, 200*time.Millisecond)
 
 	_, _, err := EnsureWorktree(t.Context(), repo, wt)
 	if !errors.Is(err, ErrWorktreeLocked) {
@@ -259,6 +261,78 @@ func TestEnsureWorktreeLockedNeedsAnUnlock(t *testing.T) {
 	gitT(t, repo, "worktree", "unlock", wt.Path)
 	if _, reconciled, err := EnsureWorktree(t.Context(), repo, wt); err != nil || !reconciled {
 		t.Errorf("after unlock: reconciled=%v err=%v", reconciled, err)
+	}
+}
+
+func setAddLockWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := addLockWait
+	addLockWait = d
+	t.Cleanup(func() { addLockWait = old })
+}
+
+// A daemon killed during `worktree add` leaves git finishing the add, with
+// the worktree locked as "initializing". The restarted daemon waits for that
+// add (up to addLockWait from when the lock was taken) instead of failing the
+// run for a person to unlock.
+func TestEnsureWorktreeWaitsForAnAddInProgress(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+	setAddLockWait(t, 30*time.Second)
+	locked := filepath.Join(repo, ".git", "worktrees", "run_01", "locked")
+	if _, err := os.Stat(locked); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		os.Remove(locked) // what git does when the add finishes
+	}()
+	start := time.Now()
+	head, reconciled, err := EnsureWorktree(t.Context(), repo, wt)
+	if err != nil || !reconciled || head != base {
+		t.Fatalf("head=%s reconciled=%v err=%v", head, reconciled, err)
+	}
+	if d := time.Since(start); d < 250*time.Millisecond {
+		t.Fatalf("returned after %v, before the add finished", d)
+	}
+}
+
+// A lock someone took on purpose, or an "initializing" lock older than
+// addLockWait, is not waited for.
+func TestEnsureWorktreeDoesNotWaitForOtherLocks(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	setAddLockWait(t, 30*time.Second)
+	for _, c := range []struct {
+		name, reason string
+		age          time.Duration
+	}{
+		{"user lock", "on a USB drive", 0},
+		{"stale add", "initializing", time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := strings.ReplaceAll(c.name, " ", "-")
+			wt := Worktree{Path: filepath.Join(t.TempDir(), name), Branch: "jackstay/" + name + "-ab12", Base: base}
+			gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", c.reason, "--no-track", "-b", wt.Branch, wt.Path, base)
+			if c.age > 0 {
+				setAddLockWait(t, c.age/2)
+				old := time.Now().Add(-c.age)
+				if err := os.Chtimes(filepath.Join(repo, ".git", "worktrees", name, "locked"), old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := time.Now()
+			if _, _, err := EnsureWorktree(t.Context(), repo, wt); !errors.Is(err, ErrWorktreeLocked) {
+				t.Fatalf("err = %v, want ErrWorktreeLocked", err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("waited %v", d)
+			}
+		})
 	}
 }
 

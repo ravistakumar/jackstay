@@ -19,6 +19,20 @@ once it does, and the journal format is versioned on its own
   turn. Writes there were refused only because nothing allowed them; a
   data directory inside Claude's own temp directory would have been
   writable, inbox included (final M2 review, m2).
+- Nothing that runs outside an agent's sandbox may lie where a sandboxed
+  agent may write (the run's `TMPDIR`, `/tmp`, `/private/tmp`,
+  `/var/tmp`, the data directory): `jackstay run` launches the agent CLI
+  by its real path and refuses one whose path, a link on the way or real
+  path lies there (`doctor` fails it too); every Claude Code or Codex
+  launch refuses jackstay's own executable or the CLI there, and a data
+  directory inside a temporary directory; and the agent CLI's `PATH`
+  loses such directories, with a warning, and is always set explicitly.
+  Before, an agent could replace a link or plant `git` or `node` there,
+  and the next attempt ran it outside any sandbox (final M2 review, I1,
+  and its security review).
+- Claude's settings also deny writing the daemon's other entries in the
+  data directory (`daemon.lock`, `daemon.log`, `daemon.err`, `stopped`,
+  `locks`), from one list a test holds to what the daemon makes.
 - Before every Claude Code or Codex launch, the worktree's `.git` file
   must name the run's own administrative directory, and that directory
   the repository's git directory (the link-back check harness git

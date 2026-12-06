@@ -582,11 +582,48 @@ attempt:
 **Which claude.** `jackstay run` looks `claude` up once, when it creates
 the run: the first regular executable file named `claude` in an absolute
 directory of your `PATH`, skipping one inside jackstay's data directory
-(where the worktrees are). The run records that path (`runner_paths` in
-its first record) and every attempt launches exactly it. A run's `PATH`
-keeps only its absolute entries: an empty or relative entry such as `.`
-is dropped when the run is created, for every stage, since it would be
+(where the worktrees are). The run records its real path (links
+resolved: `runner_paths` in its first record) and every attempt launches
+exactly that file, so an update that moves a version manager's link does
+not change a run under way (and a run whose recorded version was removed
+fails to start its next attempt: start a new run). A run's `PATH` keeps
+only its absolute entries: an empty or relative entry such as `.` is
+dropped when the run is created, for every stage, since it would be
 looked up from the worktree, which the agent writes.
+
+**Nothing that runs outside the sandbox may lie where the agent can
+write.** Claude Code and Codex themselves run outside their sandboxes
+(only the agent's shell is inside), and so do jackstay's tool server and
+the `git` the agent CLI runs at startup. A sandboxed agent may write the
+run's `TMPDIR` and, depending on the agent, the system's temporary
+directories; if the next attempt ran a program from there, it would run
+the agent's code with your rights. So, for Claude Code and Codex stages
+with `read` or `write` access:
+
+- `jackstay run` refuses an agent CLI whose path, any link followed on
+  the way to it, or real path lies in the run's `TMPDIR`, in `/tmp`,
+  `/private/tmp`, `/var/tmp` (or `/private/var/tmp`), or in jackstay's
+  data directory, naming the directory (a version manager that keeps
+  per-shell links under the temporary directory does this). Install the
+  CLI elsewhere, or put a directory holding one elsewhere earlier on your
+  `PATH`. The refusal does not fall back to the agent's `fallback`
+  runner. `jackstay doctor` fails such a CLI too.
+- Before every launch the attempt is refused, as one that cannot start,
+  when jackstay's own executable (the tool server) lies there in the same
+  way (a binary built by `go run`, say), when the recorded agent CLI does,
+  or when the data directory itself lies in the run's `TMPDIR` or a
+  system temporary directory (`jackstay doctor` warns of the last too):
+  set `JACKSTAY_HOME` elsewhere, such as the default `~/.jackstay`.
+- The agent CLI's `PATH` loses every entry that lies, or leads through a
+  link, in those places; the stage's start says which in a warning
+  (`jackstay show`). If the agent CLI needs a program found only there
+  (`node` for an npm-installed `claude`, under a version manager's
+  temporary directory), it fails to start, and the attempt fails as an
+  agent that exited non-zero: put that program elsewhere on your `PATH`.
+  A `PATH` with no entry left refuses the attempt.
+
+Command stages and `access: full` are not checked: a command runs with
+your rights anyway, and `full` has no sandbox.
 
 **Your login, not your setup.** Claude Code uses your own login (your
 subscription or API key, as `claude` on your machine does), and an agent
@@ -835,8 +872,10 @@ A resumed turn is `codex exec -C <worktree> resume <the same flags>
 **Which codex.** As for `claude`: `jackstay run` looks `codex` up once,
 when it creates the run (the first regular executable file of that name in
 an absolute directory of your `PATH`, outside jackstay's data directory),
-records the path in the run's first record (`runner_paths`), and every
-attempt launches exactly it.
+records its real path in the run's first record (`runner_paths`), and
+every attempt launches exactly it. The same rules keep it, jackstay
+itself, the data directory and the agent's `PATH` out of space a
+sandboxed agent may write (see [Claude Code](#claude-code)).
 
 **Your login, not your setup.** Codex uses your own login (`codex login`,
 as `codex` on your machine does), and a turn spends what a `codex exec`

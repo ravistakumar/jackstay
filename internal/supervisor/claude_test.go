@@ -40,6 +40,14 @@ func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptS
 	if err := os.Symlink(t.TempDir(), filepath.Join(agentHome, ".ssh")); err != nil {
 		t.Fatal(err)
 	}
+	// And a key inside it a link to a file kept elsewhere.
+	key := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(key, filepath.Join(agentHome, ".ssh", "id_ed25519")); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"init", "-q", repo},
 		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"},
 		{"-C", repo, "worktree", "add", "-q", work}} {
@@ -125,6 +133,7 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	realWork, _ := filepath.EvalSymlinks(work)
 	realHome, _ := filepath.EvalSymlinks(agentHome)
 	realSSH, _ := filepath.EvalSymlinks(filepath.Join(agentHome, ".ssh"))
+	realKey, _ := filepath.EvalSymlinks(filepath.Join(agentHome, ".ssh", "id_ed25519"))
 	realData, _ := filepath.EvalSymlinks(home)
 	if realHome == agentHome || realData == home {
 		t.Fatalf("the test's paths are not links: %s, %s", agentHome, home)
@@ -134,8 +143,9 @@ func TestClaudeAttemptRuns(t *testing.T) {
 			t.Fatalf("denyWrite %q lacks %s", fs.DenyWrite, p)
 		}
 	}
-	// ~/.ssh where it is named and where its link leads.
-	for _, p := range []string{filepath.Join(realHome, ".ssh"), realSSH, realData} {
+	// ~/.ssh where it is named and where its link leads, and the key
+	// inside it where its own link leads.
+	for _, p := range []string{filepath.Join(realHome, ".ssh"), realSSH, realKey, realData} {
 		if !slices.Contains(fs.DenyRead, p) {
 			t.Fatalf("denyRead %q lacks %s", fs.DenyRead, p)
 		}

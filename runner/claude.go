@@ -204,18 +204,12 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
 		// Each where it is named and, when a link leads elsewhere, where
-		// it leads.
+		// it leads, and then where each link found inside it leads.
 		for _, p := range claudeHomeSecrets {
-			fs.DenyRead = append(fs.DenyRead, filepath.Join(t.HomeDir, p))
-			if real, ok := t.HomeLinks[p]; ok {
-				fs.DenyRead = append(fs.DenyRead, real)
-			}
+			fs.DenyRead = append(fs.DenyRead, homePaths(t, p)...)
 		}
 		for _, p := range claudeHomeReadable {
-			fs.AllowRead = append(fs.AllowRead, filepath.Join(t.HomeDir, p))
-			if real, ok := t.HomeLinks[p]; ok {
-				fs.AllowRead = append(fs.AllowRead, real)
-			}
+			fs.AllowRead = append(fs.AllowRead, homePaths(t, p)...)
 		}
 		// The whole data directory, so that what it gains later is denied
 		// too; the stage's own worktree, when it lies inside, is read back.
@@ -312,8 +306,11 @@ func within(path, dir string) bool {
 // ResolveHomeLinks returns, for each home secret and each path read back
 // inside them that exists under home and whose real path (links resolved)
 // is not where it is named under home's own real path, that real path, by
-// its name relative to home.
-// One that does not exist is left out; any other error is returned.
+// its name relative to home; and, inside each secret directory (bounded by
+// claudeHomeWalkMax and claudeHomeWalkDepth), where each link that leads
+// out of it leads, by its home path (".ssh/id_ed25519"), since a sandbox
+// checks the resolved path. One that does not exist is left out; any
+// other error resolving a secret is returned.
 func ResolveHomeLinks(home string) (map[string]string, error) {
 	home, err := filepath.EvalSymlinks(home)
 	if err != nil {
@@ -327,9 +324,85 @@ func ResolveHomeLinks(home string) (map[string]string, error) {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
 			return nil, fmt.Errorf("runner: resolving %s: %w", named, err)
-		case real != named:
-			links[p] = real
+		default:
+			if real != named {
+				links[p] = real
+			}
+			if slices.Contains(claudeHomeSecrets, p) {
+				innerHomeLinks(links, p, real)
+			}
 		}
 	}
 	return links, nil
+}
+
+// claudeHomeWalkMax bounds the entries ResolveHomeLinks visits inside each
+// secret directory, and claudeHomeWalkDepth how deep it goes. Past them it
+// stops: the directory's own deny stands, and links further in are not
+// followed to their targets. Vars so tests can lower them.
+var (
+	claudeHomeWalkMax   = 1000
+	claudeHomeWalkDepth = 4
+)
+
+// homePaths is the home path p as named, where it leads (t.HomeLinks[p]),
+// and, sorted, where the links found inside it lead (secrets only, never
+// inside a readable path).
+func homePaths(t Turn, p string) []string {
+	out := []string{filepath.Join(t.HomeDir, p)}
+	if real, ok := t.HomeLinks[p]; ok {
+		out = append(out, real)
+	}
+	var inner []string
+	for k := range t.HomeLinks {
+		if strings.HasPrefix(k, p+"/") && !underReadable(k) {
+			inner = append(inner, k)
+		}
+	}
+	slices.Sort(inner)
+	for _, k := range inner {
+		out = append(out, t.HomeLinks[k])
+	}
+	return out
+}
+
+// underReadable reports whether the home path k is, or is under, a path
+// read back inside the secrets.
+func underReadable(k string) bool {
+	return slices.ContainsFunc(claudeHomeReadable, func(r string) bool { return k == r || strings.HasPrefix(k, r+"/") })
+}
+
+// innerHomeLinks adds to links, by home path, where each link inside the
+// directory real (the home path p's real path) leads, when that is outside
+// real; bounded by claudeHomeWalkMax and claudeHomeWalkDepth. A dangling
+// link, an unreadable entry, and what is read back (claudeHomeReadable)
+// are skipped: this only adds denies, and never fails the turn.
+func innerHomeLinks(links map[string]string, p, real string) {
+	n := 0
+	_ = filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == real {
+			return nil
+		}
+		rel, _ := filepath.Rel(real, path)
+		key := p + "/" + filepath.ToSlash(rel)
+		if n++; n > claudeHomeWalkMax {
+			return filepath.SkipAll
+		}
+		if underReadable(key) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() && strings.Count(rel, string(filepath.Separator)) >= claudeHomeWalkDepth-1 {
+			return filepath.SkipDir
+		}
+		if d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		if target, err := filepath.EvalSymlinks(path); err == nil && !within(target, real) {
+			links[key] = target
+		}
+		return nil
+	})
 }

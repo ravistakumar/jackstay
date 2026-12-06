@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -271,9 +272,10 @@ func TestClaudeLaunchWorktreeIsDataDir(t *testing.T) {
 // back there too.
 func TestClaudeLaunchHomeLinks(t *testing.T) {
 	turn := claudeTurn()
-	turn.HomeLinks = map[string]string{".ssh": "/home/user/dotfiles/ssh", ".claude/shell-snapshots": "/elsewhere/snapshots"}
+	turn.HomeLinks = map[string]string{".ssh": "/home/user/dotfiles/ssh", ".claude/shell-snapshots": "/elsewhere/snapshots",
+		".aws/credentials": "/home/user/dotfiles/aws-credentials"}
 	fs := launchFilesystem(t, turn)
-	for _, p := range []string{"/home/user/.ssh", "/home/user/dotfiles/ssh", "/home/user/.aws"} {
+	for _, p := range []string{"/home/user/.ssh", "/home/user/dotfiles/ssh", "/home/user/.aws", "/home/user/dotfiles/aws-credentials"} {
 		if !slices.Contains(fs.DenyRead, p) {
 			t.Errorf("denyRead %q lacks %s", fs.DenyRead, p)
 		}
@@ -286,14 +288,25 @@ func TestClaudeLaunchHomeLinks(t *testing.T) {
 }
 
 // ResolveHomeLinks finds the home secrets (and readable paths) that
-// resolve elsewhere: a linked entry, or one under a linked parent; an
-// entry that is no link, or does not exist, is left out.
+// resolve elsewhere: a linked entry, or one under a linked parent; and
+// the links inside a secret directory, a key behind a linked file in
+// ~/.ssh say. An entry that is no link, or does not exist, and a dangling
+// link inside, are left out.
 func TestResolveHomeLinks(t *testing.T) {
 	home, dots := t.TempDir(), t.TempDir()
 	mustMkdir(t, filepath.Join(dots, "ssh"))
 	mustMkdir(t, filepath.Join(dots, "config", "gh"))
-	mustMkdir(t, filepath.Join(home, ".aws"))
-	for target, name := range map[string]string{filepath.Join(dots, "ssh"): ".ssh", filepath.Join(dots, "config"): ".config"} {
+	mustMkdir(t, filepath.Join(home, ".aws", "sub"))
+	mustWrite(t, filepath.Join(dots, "keys", "id_ed25519"), "key")
+	mustWrite(t, filepath.Join(dots, "aws-credentials"), "x")
+	mustWrite(t, filepath.Join(home, ".aws", "config"), "x")
+	for _, l := range [][2]string{ // in order: .ssh before what is in it
+		{filepath.Join(dots, "ssh"), ".ssh"}, {filepath.Join(dots, "config"), ".config"},
+		{filepath.Join(dots, "keys", "id_ed25519"), ".ssh/id_ed25519"},
+		{filepath.Join(dots, "aws-credentials"), ".aws/sub/credentials"},
+		{filepath.Join(dots, "nowhere"), ".aws/dangling"},
+	} {
+		target, name := l[0], l[1]
 		if err := os.Symlink(target, filepath.Join(home, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -303,8 +316,29 @@ func TestResolveHomeLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	realDots, _ := filepath.EvalSymlinks(dots)
-	want := map[string]string{".ssh": filepath.Join(realDots, "ssh"), ".config/gh": filepath.Join(realDots, "config", "gh")}
+	want := map[string]string{".ssh": filepath.Join(realDots, "ssh"), ".config/gh": filepath.Join(realDots, "config", "gh"),
+		".ssh/id_ed25519":      filepath.Join(realDots, "keys", "id_ed25519"),
+		".aws/sub/credentials": filepath.Join(realDots, "aws-credentials")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ResolveHomeLinks = %q, want %q", got, want)
+	}
+}
+
+// The walk inside a secret directory is bounded: past the bound it stops,
+// with no error, and the directory's own deny stands.
+func TestResolveHomeLinksBound(t *testing.T) {
+	defer func(n int) { claudeHomeWalkMax = n }(claudeHomeWalkMax)
+	claudeHomeWalkMax = 3
+	home, dots := t.TempDir(), t.TempDir()
+	for i := range 10 {
+		mustWrite(t, filepath.Join(dots, fmt.Sprint(i)), "x")
+		mustMkdir(t, filepath.Join(home, ".ssh"))
+		if err := os.Symlink(filepath.Join(dots, fmt.Sprint(i)), filepath.Join(home, ".ssh", fmt.Sprintf("k%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ResolveHomeLinks(home)
+	if err != nil || len(got) == 0 || len(got) > 3 {
+		t.Fatalf("ResolveHomeLinks = %q, %v; want 1 to 3 links", got, err)
 	}
 }

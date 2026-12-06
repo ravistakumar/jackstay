@@ -15,9 +15,11 @@ once it does, and the journal format is versioned on its own
   amd64 and arm64, each with `jackstay`, `LICENSE`, `README.md` and
   `CHANGELOG.md`, and a `SHA256SUMS`; the binaries are built with
   `-trimpath` and the archives with a fixed order, owner and time, so two
-  builds on one machine match. A pushed `v*` tag runs the CI checks
-  again and creates a draft release with the archives and the tag's
-  section of this file as notes; it never publishes. The maintainer's
+  builds on one machine match; CI builds them on Linux on every push. A
+  pushed `v*` tag on a commit of `main` runs the CI checks again and
+  creates a draft release with the archives and the tag's section of
+  this file as notes (a pre-release without its own section takes
+  `[Unreleased]`'s); it never publishes, and has not run yet. The maintainer's
   steps are in [docs/releasing.md](docs/releasing.md); README and
   [docs/usage.md](docs/usage.md) say how to install with `go install` or
   from a release archive.

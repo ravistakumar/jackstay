@@ -90,14 +90,19 @@ Download yours and `SHA256SUMS` into one directory, then:
 ```sh
 shasum -a 256 -c --ignore-missing SHA256SUMS   # on Linux: sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf jackstay_<version>_<os>_<arch>.tar.gz
-mv jackstay_<version>_<os>_<arch>/jackstay ~/.local/bin/   # or any directory on your PATH
-jackstay version
+mkdir -p ~/.local/bin                          # or use any directory on your PATH
+mv jackstay_<version>_<os>_<arch>/jackstay ~/.local/bin/
+export PATH="$HOME/.local/bin:$PATH"           # if jackstay is not found
+jackstay version                               # jackstay <version> (…)
 ```
 
-The macOS binaries are not signed or notarized. A file downloaded with
-a browser is quarantined and macOS may refuse to run it; download with
-`curl -LO` instead, or clear the flag with
-`xattr -d com.apple.quarantine jackstay` after checking the sum.
+`<version>` is the release's tag, such as `v0.1.0`. The macOS binaries
+are not signed or notarized. An archive downloaded with a browser is
+quarantined, `tar` passes the flag on to the files it unpacks, and macOS
+may then refuse to run `jackstay`. Download with `curl -LO` instead, or,
+after checking the sum and before unpacking, clear the flag on the
+archive: `xattr -d com.apple.quarantine jackstay_<version>_darwin_<arch>.tar.gz`
+(it says `No such xattr` if there was none).
 
 **From source:** `git clone https://github.com/ravistakumar/jackstay`,
 then `go install ./cmd/jackstay` in the clone.

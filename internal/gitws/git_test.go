@@ -292,19 +292,31 @@ func TestRunHonoursContext(t *testing.T) {
 	}
 }
 
+// When the context ends, git and everything it started are stopped, even a
+// child that holds git's output pipes open: an alias's shell that does not
+// exec its last command (dash, the /bin/sh of Debian and Ubuntu, never does
+// here because of the "; true").
 func TestRunStopsGitWhenContextEnds(t *testing.T) {
 	testEnv(t)
 	repo := initRepo(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	// An alias that would run for half a minute.
-	_, err := call{dir: repo}.run(ctx, "-c", "alias.slow=!sleep 30", "slow")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want context.DeadlineExceeded", err)
-	}
-	if took := time.Since(start); took > 4*time.Second {
-		t.Errorf("run returned after %v: git was not stopped when the context ended", took)
+	for name, alias := range map[string]string{
+		"exec":     "!sleep 30",
+		"no-exec":  "!sleep 30; true",
+		"subshell": "!(sleep 30); true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			// An alias that would run for half a minute.
+			_, err := call{dir: repo}.run(ctx, "-c", "alias.slow="+alias, "slow")
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want context.DeadlineExceeded", err)
+			}
+			if took := time.Since(start); took > 4*time.Second {
+				t.Errorf("run returned after %v: git was not stopped when the context ended", took)
+			}
+		})
 	}
 }
 

@@ -141,10 +141,13 @@ func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	// When the context ends, ask git to stop (it removes its lock files on
-	// SIGTERM) and kill it only if it has not exited five seconds later. The
-	// same delay bounds the wait on pipes a stray grandchild might hold open.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// git runs in a process group of its own. When the context ends, ask
+	// the whole group to stop: git removes its lock files on SIGTERM, and
+	// anything git started (an alias's shell, a hook, a filter) goes with it
+	// instead of holding git's pipes open. If git has still not exited
+	// five seconds later, WaitDelay kills it and stops waiting on the pipes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return signalGroup(cmd.Process, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 
 	if err := cmd.Run(); err != nil {
@@ -192,4 +195,20 @@ func splitLines(out []byte) []string {
 // oneLine returns git output that is expected to be a single line.
 func oneLine(out []byte) string {
 	return strings.TrimRight(string(out), "\r\n")
+}
+
+// signalGroup sends sig to p's process group (p leads it: git runs with
+// Setpgid). A group that is already gone is reported as os.ErrProcessDone,
+// which exec.Cmd treats as "nothing to cancel".
+func signalGroup(p *os.Process, sig syscall.Signal) error {
+	if p.Pid <= 1 {
+		return os.ErrProcessDone
+	}
+	if err := syscall.Kill(-p.Pid, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return nil
 }

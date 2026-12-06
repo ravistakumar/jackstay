@@ -309,7 +309,13 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 	if presetSession(runner) {
 		spec.Session = FreshSessionID(s.Run, st.ID, s.Visit, n)
 	}
-	for _, name := range slices.Concat(st.Needs, st.Produces) {
+	// A visit sent back by a result reads what the stage that sent it
+	// wrote (the review, say): its feedback tells it to.
+	var sentBy []string
+	if spec.Feedback != "" {
+		sentBy = feedbackParams(s, st).Artifacts
+	}
+	for _, name := range slices.Concat(st.Needs, st.Produces, sentBy) {
 		if ref, ok := s.Artifacts[name]; ok {
 			if spec.Artifacts == nil {
 				spec.Artifacts = map[string]blob.Ref{}

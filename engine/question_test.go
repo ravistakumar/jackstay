@@ -467,6 +467,10 @@ func TestResultLoops(t *testing.T) {
 		a.Spec.ResumePrompt != "fbp-implement.2.feedback" || a.Spec.Feedback != "fb-implement.2.feedback" {
 		t.Fatalf("implement.2.a1 %+v", a)
 	}
+	// The feedback tells it to read the review: it may.
+	if _, ok := a.Spec.Artifacts["review"]; !ok {
+		t.Fatalf("implement.2.a1 cannot read the review: artifacts %v", a.Spec.Artifacts)
+	}
 	m.runVisit("implement.2.a1", "impl-sess", "")
 	m.effects() // review visit 2's feedback
 	m.settle()

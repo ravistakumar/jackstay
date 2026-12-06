@@ -207,12 +207,13 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		if access == workflow.AccessRead {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
-		// What in the data directory carries commands and records. Writes
-		// there are refused already, since nothing allows them, unless the
-		// data directory lies in space the sandbox opens (Claude's own temp
-		// directory); not the whole directory, whose deny would win over
+		// Every entry of the data directory but worktrees/ (the daemon's
+		// files, the inbox, the journals, the blobs, ...). Writes there are
+		// refused already, since nothing allows them, and the supervisor
+		// refuses a data directory in space the sandbox opens; this is a
+		// second layer. Not the whole directory, whose deny would win over
 		// the worktree inside it.
-		for _, name := range DataDenyWrite {
+		for _, name := range DataDirEntries {
 			fs.DenyWrite = append(fs.DenyWrite, filepath.Join(t.DataDir, name))
 		}
 		// Each where it is named and, when a link leads elsewhere, where
@@ -256,13 +257,6 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		Interrupt: syscall.SIGINT,
 	}, nil
 }
-
-// DataDenyWrite names what, in the data directory, a sandboxed agent is
-// denied writing even where its sandbox would open it: the inbox and
-// replies (commands, approvals among them), the runs' journals and attempt
-// directories, the blobs, the ledger, and the daemon's scratch space,
-// where harness git keeps its private git directories.
-var DataDenyWrite = []string{"inbox", "replies", "runs", "blobs", "ledger.log", "tmp"}
 
 // checkClaudeTurn refuses a turn Launch cannot make safe.
 func checkClaudeTurn(t Turn) error {

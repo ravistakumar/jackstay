@@ -61,8 +61,10 @@ const tDenyRead = `["/home/user/.ssh","/home/user/.gnupg","/home/user/.aws","/ho
 // What of the data directory every sandboxed turn denies writing: what
 // carries commands and records (not the whole directory, whose deny would
 // win over the worktree inside it).
-const tDataDenyWrite = `"/home/user/.jackstay/inbox","/home/user/.jackstay/replies","/home/user/.jackstay/runs",` +
-	`"/home/user/.jackstay/blobs","/home/user/.jackstay/ledger.log","/home/user/.jackstay/tmp"`
+const tDataDenyWrite = `"/home/user/.jackstay/blobs","/home/user/.jackstay/daemon.err","/home/user/.jackstay/daemon.lock",` +
+	`"/home/user/.jackstay/daemon.log","/home/user/.jackstay/inbox","/home/user/.jackstay/ledger.log",` +
+	`"/home/user/.jackstay/locks","/home/user/.jackstay/replies","/home/user/.jackstay/runs",` +
+	`"/home/user/.jackstay/stopped","/home/user/.jackstay/tmp"`
 
 // What every sandboxed turn allows reading back inside a denied path: the
 // shell snapshot Claude's Bash tool runs before each command, and the
@@ -206,11 +208,16 @@ func TestClaudeSettingsBytes(t *testing.T) {
         "/work/repo/.git",
         "/home/user/.jackstay/worktrees/run_1/.git",
         "/home/user/.jackstay/worktrees/run_1/.claude",
+        "/home/user/.jackstay/blobs",
+        "/home/user/.jackstay/daemon.err",
+        "/home/user/.jackstay/daemon.lock",
+        "/home/user/.jackstay/daemon.log",
         "/home/user/.jackstay/inbox",
+        "/home/user/.jackstay/ledger.log",
+        "/home/user/.jackstay/locks",
         "/home/user/.jackstay/replies",
         "/home/user/.jackstay/runs",
-        "/home/user/.jackstay/blobs",
-        "/home/user/.jackstay/ledger.log",
+        "/home/user/.jackstay/stopped",
         "/home/user/.jackstay/tmp"
       ],
       "denyRead": [

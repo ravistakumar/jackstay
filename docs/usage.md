@@ -10,9 +10,10 @@ lines are cut with `…` and marked as abridged.
 > approves or rejects) and **agent** stages run by Claude Code
 > (`runner: claude`), by the Codex CLI (`runner: codex`) or by a scripted
 > fake agent (`runner: fake`, for trying workflows end to end). **The
-> Claude Code and Codex runners have so far been tested only against
-> recorded transcripts and stand-in programs, never against a live
-> session of either**; that comes before the milestone ends. See
+> Claude Code and Codex runners are tested on every commit against
+> recorded transcripts and stand-in programs, and have each run live only
+> in a short smoke test** (see [Claude Code](#claude-code) and
+> [Codex](#codex) for what it exercised). See
 > [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
@@ -28,8 +29,22 @@ lines are cut with `…` and marked as abridged.
 
 ## Install
 
-You need Go 1.25 or later and git 2.40 or later, on macOS or Linux. There
-are no release binaries yet, so build from source:
+You need git 2.40 or later, on macOS or Linux (development happens on
+macOS; Linux is tested in CI only). Agent stages also need Claude Code
+(`claude`) and, for the default pipeline's reviewer, the Codex CLI
+(`codex`): jackstay has run live with Claude Code 2.1.326 and Codex
+0.167.0 (see [Claude Code](#claude-code) and [Codex](#codex) for what
+was and was not exercised), and [`jackstay doctor`](#doctor) checks the
+versions you have. Command stages and gates need neither.
+
+With Go 1.25 or later (the version in `go.mod`):
+
+```sh
+go install github.com/ravistakumar/jackstay/cmd/jackstay@latest
+jackstay version
+```
+
+Or from a clone:
 
 ```sh
 git clone https://github.com/ravistakumar/jackstay
@@ -45,6 +60,25 @@ jackstay v0.0.0-20261206061603-1eeaf2c7a822 (go1.27.0 darwin/arm64)
 If `jackstay` is not found, add Go's bin directory to your `PATH`:
 `export PATH="$(go env GOPATH)/bin:$PATH"`. A build from a clone reports
 the commit it was built from; `+dirty` means the tree had local changes.
+
+**From a release.** There is no release yet. Once there is, each release
+has an archive per system, `jackstay_<version>_<os>_<arch>.tar.gz` for
+`linux` or `darwin` and `amd64` or `arm64`, holding `jackstay`,
+`LICENSE`, `README.md` and `CHANGELOG.md`, and a `SHA256SUMS` file.
+Download yours and `SHA256SUMS` into one directory, check the sum, unpack
+it and put `jackstay` on your `PATH`:
+
+```sh
+shasum -a 256 -c --ignore-missing SHA256SUMS   # on Linux: sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf jackstay_<version>_<os>_<arch>.tar.gz
+mv jackstay_<version>_<os>_<arch>/jackstay ~/.local/bin/   # or any directory on your PATH
+jackstay version                               # jackstay <version> (…)
+```
+
+The macOS binaries are not signed or notarized. A file downloaded with a
+browser is quarantined and macOS may refuse to run it; download with
+`curl -LO` instead, or clear the flag with
+`xattr -d com.apple.quarantine jackstay` after checking the sum.
 
 ## Concepts in one minute
 
@@ -2078,5 +2112,8 @@ Stated plainly, so you do not go looking:
   Locally the journal is tamper-evident, not tamper-proof: someone who can
   rewrite both the journal and its anchors can rewrite history. See the
   trust model in [design.md](design.md).
-- **A web UI, an API, notifications, release binaries** (M4).
+- **A release.** `make dist` and the release workflow build the
+  archives from a tag ([releasing.md](releasing.md)), but no release has
+  been made: install with `go install`.
+- **A web UI, an API, notifications, an install script** (M4).
 - **Windows.** macOS and Linux only.

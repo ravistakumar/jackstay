@@ -65,19 +65,54 @@ run_01m94zwf9myfpdefa77p0wnkp8 ok  27 records, 2 anchors, sealed, 6 blobs, 2 com
 run_01m94zwf9myfpdefa77p0wnkp8 FAIL …/events.log: record seq 3 is bad: hash mismatch: …
 ```
 
+## Install
+
+You need git 2.40 or later, on macOS or Linux. Development happens on
+macOS; Linux is tested in CI only. Agent stages also need Claude Code
+(`claude`) and, for the default pipeline's reviewer, the Codex CLI
+(`codex`) on your `PATH`; jackstay has run live with Claude Code 2.1.326
+and Codex 0.167.0, and `jackstay doctor` checks the versions you have.
+Command stages and gates need neither.
+
+**With Go** (1.25 or later, the version in `go.mod`):
+
+```sh
+go install github.com/ravistakumar/jackstay/cmd/jackstay@latest
+export PATH="$(go env GOPATH)/bin:$PATH"   # if jackstay is not found
+jackstay version
+```
+
+**From a release.** There is no release yet. Once there is, each
+release has an archive per system (`jackstay_<version>_<os>_<arch>.tar.gz`,
+for `linux` or `darwin` and `amd64` or `arm64`) and a `SHA256SUMS` file.
+Download yours and `SHA256SUMS` into one directory, then:
+
+```sh
+shasum -a 256 -c --ignore-missing SHA256SUMS   # on Linux: sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf jackstay_<version>_<os>_<arch>.tar.gz
+mv jackstay_<version>_<os>_<arch>/jackstay ~/.local/bin/   # or any directory on your PATH
+jackstay version
+```
+
+The macOS binaries are not signed or notarized. A file downloaded with
+a browser is quarantined and macOS may refuse to run it; download with
+`curl -LO` instead, or clear the flag with
+`xattr -d com.apple.quarantine jackstay` after checking the sum.
+
+**From source:** `git clone https://github.com/ravistakumar/jackstay`,
+then `go install ./cmd/jackstay` in the clone.
+
 ## Quick start
 
-You need Go 1.25 or later and git 2.40 or later, on macOS or Linux.
+To watch a run survive `kill -9` first, from a clone (Go 1.25 or later):
 
 ```sh
 git clone https://github.com/ravistakumar/jackstay
 cd jackstay
 make demo                  # about 15 seconds; uses a temporary directory only
-go install ./cmd/jackstay  # puts jackstay in $(go env GOPATH)/bin
-export PATH="$(go env GOPATH)/bin:$PATH"   # if jackstay is not found
 ```
 
-Then, in any git repository of yours with at least one commit, describe
+Then, with jackstay [installed](#install), in any git repository of yours with at least one commit, describe
 the stages in `.jackstay/workflow.yaml` (or the same in JSON, in
 `.jackstay/workflow.json`). Replace `go test ./...` with your own test
 command. The file does not need to be committed:
@@ -250,11 +285,12 @@ written so that others can build independent verifiers.
   thread, usage limits) is listed in [docs/usage.md](docs/usage.md).
 - A budget for a Codex stage: Codex reports tokens but no cost, so
   `budget_usd` is not enforced there (the run says so).
-- Release binaries.
+- A release. The archives and a draft release are built from a tag
+  ([docs/releasing.md](docs/releasing.md)), but none has been made.
 
 Platforms: macOS and Linux (git 2.40 or later). Development happens on
 macOS; Linux is tested in CI. Windows is not supported yet. There are no
-release binaries yet: build from source.
+release binaries yet: install with `go install` or build from source.
 
 Known limits are stated plainly in the design: locally the journal is
 tamper-evident, not tamper-proof, and agents run as your OS user, so their

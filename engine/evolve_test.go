@@ -460,21 +460,6 @@ func TestAttemptRecordsAfterLoss(t *testing.T) {
 	}
 }
 
-func TestToolRecordsAdvanceOutSeq(t *testing.T) {
-	c := startedChain(t, wfMain)
-	buildAttempt(c)
-	d := onAttempt(dr(EventAttemptToolRequested, AttemptToolRequested{OutSeq: 1, Tool: "t"}), "build", 1, 1)
-	d.Cause = "out:build.1.a1/1"
-	c.must(d)
-	if a := c.s.Attempts["build.1.a1"]; a.Cursor.OutSeq != 1 {
-		t.Fatalf("cursor = %+v", a.Cursor)
-	}
-	d = onAttempt(dr(EventAttemptToolRequested, AttemptToolRequested{OutSeq: 3, Tool: "t"}), "build", 1, 1)
-	d.Cause = "out:build.1.a1/3"
-	c.illegal(d) // a gap
-	c.must(onAttempt(dr(EventAttemptToolAnswered, AttemptToolAnswered{OutSeq: 1}), "build", 1, 1))
-}
-
 // --- Effects ---
 
 func TestEffectLifecycle(t *testing.T) {

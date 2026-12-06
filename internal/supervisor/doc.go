@@ -11,6 +11,14 @@
 // output goes into the blob store. Every finding is reported to the engine
 // as an engine.Observation through the Sink.
 //
+// While it follows an attempt it also ingests the attempt's tool-call
+// spool, out/ (written by the agent's tool server, package mcp): it reports
+// out/<OutSeq+1> and the files after it, in order, as ObsTool; a gap waits
+// for the missing file, a file still being published is left for the next
+// poll, and a file that is not a valid request is reported once with its
+// reason. Files are never deleted or renamed. The spool is drained before
+// the end is reported. AnswerTool writes the engine's answers to in/.
+//
 // The supervisor never signals a process. It cancels an attempt by creating
 // its cancel file, which the shim acts on. When the engine's context is
 // cancelled it stops watching and leaves the attempt running; a later

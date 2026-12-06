@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/ravistakumar/jackstay/internal/blob"
@@ -311,17 +312,34 @@ type AttemptProgress struct {
 	Usage  Usage `json:"usage,omitzero"`
 }
 
-// AttemptToolRequested ingests out/<OutSeq>.json from the attempt's spool (M2).
+// AttemptToolRequested ingests out/<OutSeq>.json from the attempt's spool
+// (design appendix I, "Tool call"). Its cause is "out:<attempt id>/<OutSeq>".
+// Args are the call's arguments in json.Marshal's fixed-point form, or, when
+// they are too long to journal (over MaxInlineArgs bytes), ArgsBlob names a
+// blob holding them. A spool file that is not a valid request is journaled
+// too, so the attempt moves past it: Tool is empty and Error says why.
 type AttemptToolRequested struct {
-	OutSeq uint64 `json:"out_seq"`
-	Tool   string `json:"tool"`
-	Args   any    `json:"args,omitempty"`
+	OutSeq   uint64          `json:"out_seq"`
+	Tool     string          `json:"tool"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	ArgsBlob *blob.Ref       `json:"args_blob,omitempty"`
+	CallID   string          `json:"call_id,omitempty"`
+	Error    string          `json:"error,omitempty"`
 }
 
-// AttemptToolAnswered records the answer written to in/<OutSeq>.json (M2).
+// MaxInlineArgs is the longest a tool call's arguments may be to go into
+// attempt.tool_requested itself; longer ones go to the blob store, so a
+// record stays well under journal.MaxRecord.
+const MaxInlineArgs = 256 << 10
+
+// AttemptToolAnswered records the answer to request OutSeq, which is written
+// to in/<OutSeq>.json. Answer is the reply's body as the tool server reads
+// it, without its version and sequence number: {"ok": true, "result": ...}
+// or {"ok": false, "error": {"code": ..., "message": ...}}, in json.Marshal's
+// fixed-point form.
 type AttemptToolAnswered struct {
-	OutSeq uint64 `json:"out_seq"`
-	Answer any    `json:"answer,omitempty"`
+	OutSeq uint64          `json:"out_seq"`
+	Answer json.RawMessage `json:"answer"`
 }
 
 // AttemptParked records that an attempt waits on a question gate (M2).

@@ -2,6 +2,7 @@ package enginetest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -28,6 +29,11 @@ type Script struct {
 	Lose bool
 	// Hang makes it run until it is cancelled.
 	Hang bool
+	// Tools are tool calls the command's agent spools, reported as ObsTool
+	// observations after started, in order: each gets Kind ObsTool and, if
+	// it has none, OutSeq numbered on from the attempt's earlier calls. An
+	// observation with no Tool stands for a bad spool file.
+	Tools []engine.Observation
 	// Before, if set, runs once per real start that reaches this command,
 	// with the attempt's spec, before the attempt is reported started: a
 	// test uses it to make the command's effects, such as writing a file in
@@ -62,6 +68,9 @@ type FakeSupervisor struct {
 	maxFollow map[string]int
 	cancels   map[string]int
 
+	answers     map[string]map[uint64]string // per attempt, the answers written
+	answerCalls map[string]map[uint64]int    // per attempt, AnswerTool calls per out_seq
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 	once sync.Once
@@ -70,15 +79,17 @@ type FakeSupervisor struct {
 // NewFakeSupervisor returns a FakeSupervisor with no scripts.
 func NewFakeSupervisor() *FakeSupervisor {
 	return &FakeSupervisor{
-		scripts:   map[string]Script{},
-		uses:      map[string]int{},
-		attempts:  map[string]*fakeAttempt{},
-		starts:    map[string]int{},
-		calls:     map[string][]time.Time{},
-		following: map[string]int{},
-		maxFollow: map[string]int{},
-		cancels:   map[string]int{},
-		stop:      make(chan struct{}),
+		scripts:     map[string]Script{},
+		uses:        map[string]int{},
+		attempts:    map[string]*fakeAttempt{},
+		starts:      map[string]int{},
+		calls:       map[string][]time.Time{},
+		following:   map[string]int{},
+		maxFollow:   map[string]int{},
+		cancels:     map[string]int{},
+		answers:     map[string]map[uint64]string{},
+		answerCalls: map[string]map[uint64]int{},
+		stop:        make(chan struct{}),
 	}
 }
 
@@ -250,6 +261,7 @@ type behaviour struct {
 	hang     bool
 	spec     engine.AttemptSpec
 	before   []func(engine.AttemptSpec)
+	tools    []engine.Observation
 }
 
 // plan works out a start's behaviour from its commands' scripts, as a shell
@@ -266,6 +278,13 @@ func (f *FakeSupervisor) plan(spec engine.AttemptSpec) behaviour {
 		}
 		b.delay += s.Delay
 		b.progress += s.Progress
+		for _, o := range s.Tools {
+			o.Kind = engine.ObsTool
+			if o.OutSeq == 0 {
+				o.OutSeq = uint64(len(b.tools)) + 1
+			}
+			b.tools = append(b.tools, o)
+		}
 		code := 0
 		if len(s.Codes) > 0 {
 			code = s.Codes[min(n, len(s.Codes)-1)]
@@ -326,6 +345,9 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		fn(b.spec)
 	}
 	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
+	for _, o := range b.tools {
+		a.emit(o)
+	}
 	var off int64
 	for range b.progress {
 		off += 10
@@ -393,6 +415,43 @@ func (f *FakeSupervisor) CancelAttempt(ctx context.Context, ref engine.AttemptRe
 	}
 	a.mu.Unlock()
 	return nil
+}
+
+// AnswerTool implements engine.Supervisor: it keeps the answer, like the
+// in/ file the real one writes. The same answer again is success; a
+// different one for the same call is an error and changes nothing.
+func (f *FakeSupervisor) AnswerTool(ctx context.Context, ref engine.AttemptRef, outSeq uint64, answer json.RawMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := refKey(ref)
+	if f.answerCalls[key] == nil {
+		f.answerCalls[key] = map[uint64]int{}
+		f.answers[key] = map[uint64]string{}
+	}
+	f.answerCalls[key][outSeq]++
+	if old, ok := f.answers[key][outSeq]; ok {
+		if old != string(answer) {
+			return fmt.Errorf("enginetest: tool call %d of %s already has a different answer", outSeq, key)
+		}
+		return nil
+	}
+	f.answers[key][outSeq] = string(answer)
+	return nil
+}
+
+// Answers returns the answers written for ref's tool calls, by out_seq.
+func (f *FakeSupervisor) Answers(ref engine.AttemptRef) map[uint64]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.answers[refKey(ref)])
+}
+
+// AnswerCalls returns how many times AnswerTool was called for ref's tool
+// call outSeq.
+func (f *FakeSupervisor) AnswerCalls(ref engine.AttemptRef, outSeq uint64) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.answerCalls[refKey(ref)][outSeq]
 }
 
 // String describes the supervisor's attempts, for test failures.

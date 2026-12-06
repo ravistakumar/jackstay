@@ -117,7 +117,7 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 	delete(s.launched, dir)
 	s.mu.Unlock()
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
-	return s.follow(ctx, ref, dir, 0, sink)
+	return s.follow(ctx, ref, dir, engine.Cursor{}, sink)
 }
 
 // launch writes launch.json and starts a shim, unless the attempt has been
@@ -206,7 +206,8 @@ func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, 
 
 // Reattach follows the attempt ref from the cursor from: it reports
 // started (the engine may never have journaled it; a repeat is dropped),
-// then progress past from.Offset, then the end. An attempt that was never
+// then progress past from.Offset and the tool calls past from.OutSeq, then
+// the end. An attempt that was never
 // started is reported lost, after a cancel request has made sure that no
 // shim still on its way can start it. Like StartAttempt it blocks until the
 // end was reported or ctx is done. It must not run concurrently with
@@ -239,7 +240,7 @@ func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from e
 		return err
 	}
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
-	return s.follow(ctx, ref, dir, from.Offset, sink)
+	return s.follow(ctx, ref, dir, from, sink)
 }
 
 // CancelAttempt asks the attempt's shim to stop its child, by creating the

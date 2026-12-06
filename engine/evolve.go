@@ -582,14 +582,27 @@ func applyAttemptProgress(s *RunState, r journal.Record, d AttemptProgress) erro
 }
 
 func applyAttemptToolRequested(s *RunState, r journal.Record, d AttemptToolRequested) error {
-	a, err := attemptOf(s, r, AttemptStatusRunning)
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
 	if err != nil {
 		return err
+	}
+	if a.StartedAt.IsZero() {
+		return illegal(r, "attempt %s has not started", a.ID)
 	}
 	if d.OutSeq != a.Cursor.OutSeq+1 {
 		return illegal(r, "out_seq %d of attempt %s, want %d", d.OutSeq, a.ID, a.Cursor.OutSeq+1)
 	}
+	if want := fmt.Sprintf("out:%s/%d", a.ID, d.OutSeq); r.Cause != want {
+		return illegal(r, "cause %q, want %q", r.Cause, want)
+	}
+	if (d.Tool == "") == (d.Error == "") {
+		return illegal(r, "a tool request needs a tool, or an error and no tool")
+	}
 	a.Cursor.OutSeq = d.OutSeq
+	// Clip so the append copies: an earlier state may share the old slice.
+	a.Tools = append(slices.Clip(a.Tools), ToolCall{
+		OutSeq: d.OutSeq, Tool: d.Tool, Args: d.Args, ArgsBlob: d.ArgsBlob, CallID: d.CallID, Error: d.Error,
+	})
 	s.Attempts[a.ID] = a
 	return nil
 }
@@ -599,9 +612,19 @@ func applyAttemptToolAnswered(s *RunState, r journal.Record, d AttemptToolAnswer
 	if err != nil {
 		return err
 	}
-	if d.OutSeq < 1 || d.OutSeq > a.Cursor.OutSeq {
+	if d.OutSeq < 1 || d.OutSeq > a.Cursor.OutSeq || int(d.OutSeq) > len(a.Tools) {
 		return illegal(r, "out_seq %d of attempt %s was never requested", d.OutSeq, a.ID)
 	}
+	if len(d.Answer) == 0 || string(d.Answer) == "null" {
+		return illegal(r, "no answer")
+	}
+	i := int(d.OutSeq) - 1
+	if a.Tools[i].Answered {
+		return illegal(r, "out_seq %d of attempt %s is already answered", d.OutSeq, a.ID)
+	}
+	a.Tools = slices.Clone(a.Tools)
+	a.Tools[i].Answered, a.Tools[i].Answer = true, d.Answer
+	s.Attempts[a.ID] = a
 	return nil
 }
 

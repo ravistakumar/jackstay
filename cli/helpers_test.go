@@ -48,6 +48,14 @@ func TestMain(m *testing.M) {
 			}
 			syscall.Exec("/bin/sh", []string{"sh", "-c", os.Args[2]}, os.Environ())
 			os.Exit(4)
+		case "spool":
+			// What an agent's tool server does for a state-changing call:
+			// spool a request in the attempt directory os.Args[2] as
+			// out/<os.Args[3]>.
+			if len(os.Args) != 4 {
+				os.Exit(2)
+			}
+			os.Exit(spoolMain(os.Args[2], os.Args[3]))
 		}
 		os.Exit(2)
 	}

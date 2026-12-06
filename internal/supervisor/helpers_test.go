@@ -1,9 +1,12 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -11,7 +14,9 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/mcp"
 )
 
 // When envTestMain is set, the test binary acts as the jackstay binary, so
@@ -35,11 +40,51 @@ func TestMain(m *testing.M) {
 			syscall.Exec("/bin/sh", []string{"sh", "-c", os.Args[2]}, os.Environ())
 			os.Exit(4)
 		}
+		if len(os.Args) == 5 && os.Args[1] == "spool" {
+			// A tool server's spooled call: out/<seq> in attempt dir
+			// os.Args[2], published as the tool server publishes it.
+			os.Exit(spoolMain(os.Args[2], os.Args[3], os.Args[4]))
+		}
 		os.Exit(2)
 	}
 	// Shims inherit this process's environment.
 	os.Setenv(envTestMain, "1")
 	os.Exit(m.Run())
+}
+
+// spoolMain publishes the tool call seq (a decimal) for tool in att's out/,
+// with arguments {"text":"note <seq>"} and call ID toolu_<seq>. The tool
+// "!bad" publishes a file that is not JSON instead.
+func spoolMain(att, seq, tool string) int {
+	n, err := strconv.ParseInt(seq, 10, 64)
+	if err != nil {
+		return 5
+	}
+	if err := publishCall(att, n, tool); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 6
+	}
+	return 0
+}
+
+// publishCall is what spoolMain does, for tests that write the spool
+// themselves.
+func publishCall(att string, n int64, tool string) error {
+	b := []byte("this is not a request")
+	if tool != "!bad" {
+		var err error
+		b, err = json.Marshal(mcp.Request{V: mcp.SpoolVersion, Seq: n, Tool: tool, At: time.Now().UTC(),
+			CallID: fmt.Sprintf("toolu_%d", n), Args: json.RawMessage(fmt.Sprintf(`{"text":"note %d"}`, n))})
+		if err != nil {
+			return err
+		}
+	}
+	return mailbox.PublishFlat(filepath.Join(att, mcp.OutDir), mcp.SpoolName(n), b)
+}
+
+// spoolCmd is a shell command that spools call seq for tool in att.
+func spoolCmd(att string, seq int, tool string) string {
+	return fmt.Sprintf("%s=1 '%s' spool '%s' %d '%s'", envTestMain, os.Args[0], att, seq, tool)
 }
 
 // sink records observations.
@@ -58,6 +103,24 @@ func (s *sink) all() []engine.Observation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]engine.Observation(nil), s.obs...)
+}
+
+// tools returns the ObsTool observations.
+func (s *sink) tools() []engine.Observation {
+	var out []engine.Observation
+	for _, o := range s.all() {
+		if o.Kind == engine.ObsTool {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// waitTools waits until n ObsTool observations have arrived.
+func (s *sink) waitTools(t *testing.T, n int, timeout time.Duration) []engine.Observation {
+	t.Helper()
+	waitFor(t, timeout, fmt.Sprintf("%d tool observations", n), func() bool { return len(s.tools()) >= n })
+	return s.tools()
 }
 
 func (s *sink) kinds() []string {

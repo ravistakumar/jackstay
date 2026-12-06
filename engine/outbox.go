@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"slices"
 )
@@ -28,6 +29,12 @@ const (
 	// Reason. The supervisor still reports the end as attempt.exited (or
 	// attempt.lost if it never started or vanished).
 	IntentCancelAttempt = "cancel_attempt"
+	// IntentAnswerTool asks for the answer to the attempt's tool call OutSeq
+	// to be written where its tool server reads it (Supervisor.AnswerTool).
+	// It is listed for every answered call of a live attempt: in/ is a
+	// projection of the journal, so it is written again whenever the
+	// attempt is followed again.
+	IntentAnswerTool = "answer_tool"
 )
 
 // AttemptRef names an attempt for the supervisor: attempt N of visit Visit of
@@ -55,17 +62,22 @@ type Intent struct {
 	Cursor Cursor
 	// Reason is why the attempt is stopped, for IntentCancelAttempt.
 	Reason string
+	// OutSeq and Answer are the tool call and its answer, for
+	// IntentAnswerTool.
+	OutSeq uint64
+	Answer json.RawMessage
 }
 
 // intentRank orders intents of one ID.
-var intentRank = map[string]int{IntentStartAttempt: 0, IntentCancelAttempt: 1, IntentWatchAttempt: 2, IntentEffect: 3}
+var intentRank = map[string]int{IntentStartAttempt: 0, IntentCancelAttempt: 1, IntentWatchAttempt: 2, IntentAnswerTool: 3, IntentEffect: 4}
 
 // Outbox lists the side effects s has asked for that have no outcome yet:
 // effects requested and not settled; attempts requested and not started
 // (start); attempts running, completed or cancelling (watch, from the
-// journaled cursor); and attempts asked to stop that have not ended
-// (cancel). The list is sorted by ID, then start, cancel, watch, so the same
-// state always gives the same list. The intents are copies: changing one
+// journaled cursor); attempts asked to stop that have not ended (cancel);
+// and the answered tool calls of live attempts (answer). The list is sorted
+// by ID, then start, cancel, watch, answer (by OutSeq), so the same state
+// always gives the same list. The intents are copies: changing one
 // does not change s.
 func Outbox(s RunState) []Intent {
 	var out []Intent
@@ -95,9 +107,17 @@ func Outbox(s RunState) []Intent {
 			cancel.Reason = a.CancelReason
 			out = append(out, cancel, mk(IntentWatchAttempt))
 		}
+		if !a.Status.Live() {
+			continue
+		}
+		for _, c := range a.Tools {
+			if c.Answered {
+				out = append(out, Intent{Kind: IntentAnswerTool, ID: id, Ref: ref, OutSeq: c.OutSeq, Answer: slices.Clone(c.Answer)})
+			}
+		}
 	}
 	slices.SortFunc(out, func(x, y Intent) int {
-		return cmp.Or(cmp.Compare(x.ID, y.ID), cmp.Compare(intentRank[x.Kind], intentRank[y.Kind]))
+		return cmp.Or(cmp.Compare(x.ID, y.ID), cmp.Compare(intentRank[x.Kind], intentRank[y.Kind]), cmp.Compare(x.OutSeq, y.OutSeq))
 	})
 	return out
 }

@@ -15,18 +15,23 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/mcp"
 )
 
 // follow polls the attempt directory dir until the attempt ends, reporting
-// progress past from (coalesced to one observation per ProgressEvery) and
-// then the end. The end is reported only once child.lock is free, whether
-// the shim recorded an exit or died: until then something from the attempt
-// still runs. It returns nil once the end was reported, ctx's error when
+// progress past from.Offset (coalesced to one observation per
+// ProgressEvery), the tool calls spooled past from.OutSeq (each as it is
+// published, in order), and then the end. The end is reported only once
+// child.lock is free, whether the shim recorded an exit or died: until then
+// something from the attempt still runs. Before it, the spool is drained,
+// so an attempt's tool calls are reported before its end (the output is
+// reported whole with an exit). It returns nil once the end was reported, ctx's error when
 // ctx is done first, and another error only when the directory cannot be
 // read.
-func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir string, from int64, sink engine.Sink) error {
-	out := &tail{path: filepath.Join(dir, shim.StdoutFile), scanned: from, lineEnd: from}
-	reported, lastAt := from, time.Now()
+func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir string, from engine.Cursor, sink engine.Sink) error {
+	out := &tail{path: filepath.Join(dir, shim.StdoutFile), scanned: from.Offset, lineEnd: from.Offset}
+	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1}
+	reported, lastAt := from.Offset, time.Now()
 	for {
 		v, err := shim.Probe(dir)
 		if err != nil {
@@ -45,6 +50,9 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 				// ended in the journal, so its deadline fires as usual.
 				break
 			}
+			if err := s.drainSpool(ref, sp, sink, true); err != nil {
+				return err
+			}
 			return s.reportExit(ref, dir, v.Exit, sink)
 		case shim.NotStarted:
 			// The claim is gone: the directory was removed under us.
@@ -52,6 +60,9 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 			return nil
 		case shim.Lost:
 			if !v.ChildLockHeld {
+				if err := s.drainSpool(ref, sp, sink, true); err != nil {
+					return err
+				}
 				sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonShimDied}))
 				return nil
 			}
@@ -65,6 +76,9 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 		if now := time.Now(); end > reported && now.Sub(lastAt) >= s.opt.ProgressEvery {
 			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsProgress, Offset: end}))
 			reported, lastAt = end, now
+		}
+		if err := s.drainSpool(ref, sp, sink, false); err != nil {
+			return err
 		}
 		if err := s.sleep(ctx); err != nil {
 			return err

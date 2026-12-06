@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"time"
@@ -109,6 +110,23 @@ type Attempt struct {
 	NativeSession string
 	// Gate is the question gate the attempt is parked on (M2).
 	Gate string
+	// Tools are the attempt's tool calls ingested from its spool, in order:
+	// Tools[i] has OutSeq i+1. Evolve never writes the slice in place.
+	Tools []ToolCall
+}
+
+// ToolCall is one attempt.tool_requested, and its answer once
+// attempt.tool_answered has recorded it.
+type ToolCall struct {
+	OutSeq   uint64
+	Tool     string
+	Args     json.RawMessage
+	ArgsBlob *blob.Ref
+	CallID   string
+	// Error is why the spool file was not a valid request (Tool is empty).
+	Error    string
+	Answered bool
+	Answer   json.RawMessage
 }
 
 // Effect is the state of one effect.
@@ -310,4 +328,16 @@ func (s RunState) LostCount(stage string, visit int) int {
 		}
 	}
 	return n
+}
+
+// PendingTools returns the tool calls of attempt id that have no answer yet,
+// in order.
+func (s RunState) PendingTools(id string) []ToolCall {
+	var out []ToolCall
+	for _, c := range s.Attempts[id].Tools {
+		if !c.Answered {
+			out = append(out, c)
+		}
+	}
+	return out
 }

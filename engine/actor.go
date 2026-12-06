@@ -34,6 +34,7 @@ const (
 	inEffect                       // an Effects.Do outcome
 	inCommand                      // a person's command
 	inFollowDone                   // a StartAttempt or Reattach returned
+	inFunc                         // a function to run on the actor (tests)
 )
 
 // input is one item of a run's inbox.
@@ -45,6 +46,7 @@ type input struct {
 	key    string // inFollowDone: the in-flight key to clear
 	id     string // inFollowDone: the attempt ID
 	err    error  // inFollowDone: what the call returned
+	fn     func(*actor)
 }
 
 // followRetry is when an attempt may be followed again, and the backoff
@@ -144,6 +146,8 @@ func (a *actor) handle(in input) {
 	case inFollowDone:
 		delete(a.inflight, in.key)
 		a.followEnded(in.id, in.err)
+	case inFunc:
+		in.fn(a)
 	case inObservation:
 		if a.poison != nil {
 			return
@@ -234,6 +238,13 @@ func (a *actor) followEnded(id string, err error) {
 	if !ok || !at.Status.Live() {
 		delete(a.retry, id)
 		return
+	}
+	// The attempt is followed again: write its answers again too, in case
+	// in/ lost one (it is a projection of the journal).
+	for k := range a.inflight {
+		if strings.HasPrefix(k, "answer:"+id+"/") {
+			delete(a.inflight, k)
+		}
 	}
 	r := a.retry[id]
 	r.delay = min(max(r.delay*2, followBackoffMin), followBackoffMax)
@@ -352,6 +363,25 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout}
 	case ObsLost:
 		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason}
+	case ObsTool:
+		// A repeat (after a reattach) is at or below the cursor; one past
+		// the next is refused by the dry run, and the supervisor never
+		// reports it (a gap waits).
+		if !started || o.OutSeq <= at.Cursor.OutSeq {
+			return journal.Draft{}, false
+		}
+		d := AttemptToolRequested{OutSeq: o.OutSeq, Tool: o.Tool, Args: o.Args, ArgsBlob: o.ArgsBlob, CallID: o.CallID}
+		if o.Tool == "" {
+			d = AttemptToolRequested{OutSeq: o.OutSeq, Error: o.Reason}
+			if d.Error == "" {
+				d.Error = "not a valid tool request"
+			}
+		}
+		return journal.Draft{
+			Type: EventAttemptToolRequested, TS: a.e.now(), Actor: journal.SystemActor,
+			Cause: fmt.Sprintf("out:%s/%d", at.ID, o.OutSeq),
+			Stage: at.Stage, Visit: at.Visit, Attempt: at.N, Data: d,
+		}, true
 	default:
 		a.e.logf("engine: run %s: unknown observation kind %q", a.run, o.Kind)
 		return journal.Draft{}, false
@@ -396,6 +426,8 @@ func intentKey(in Intent) string {
 		return effectKey(in.ID, in.Effect.Try)
 	case IntentCancelAttempt:
 		return "cancel:" + in.ID
+	case IntentAnswerTool:
+		return "answer:" + in.ID + "/" + strconv.FormatUint(in.OutSeq, 10)
 	default:
 		return "follow:" + in.ID
 	}
@@ -466,6 +498,12 @@ func (a *actor) launch(in Intent, key string) {
 		case IntentCancelAttempt:
 			if err := sup.CancelAttempt(a.ctx, in.Ref); err != nil && a.ctx.Err() == nil {
 				a.e.logf("engine: run %s: cancelling %s: %v", a.run, in.ID, err)
+			}
+		case IntentAnswerTool:
+			// Fire and forget: a failed write is written again when the
+			// attempt is next followed.
+			if err := sup.AnswerTool(a.ctx, in.Ref, in.OutSeq, in.Answer); err != nil && a.ctx.Err() == nil {
+				a.e.logf("engine: run %s: answering tool call %d of %s: %v", a.run, in.OutSeq, in.ID, err)
 			}
 		}
 	}()

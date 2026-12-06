@@ -33,10 +33,10 @@ const (
 // SpoolVersion is the version of Request and Reply.
 const SpoolVersion = 1
 
-// maxSpoolFile bounds what is read of one spool file. A request's
-// arguments are at most about 1 MiB of text, which JSON escaping can
-// make up to six times longer.
-const maxSpoolFile = 8 << 20
+// MaxSpoolFile bounds what is read of one spool file, by the tool server
+// and by the daemon ingesting the spool. A request's arguments are at most
+// about 1 MiB of text, which JSON escaping can make up to six times longer.
+const MaxSpoolFile = 8 << 20
 
 // Request is a state-changing tool call, spooled as out/<SpoolName(Seq)>
 // for the daemon. Args are the call's arguments as the tool server
@@ -198,7 +198,7 @@ func readSpool(att string) ([]Request, error) {
 	}
 	reqs := make([]Request, 0, len(seqs))
 	for _, seq := range seqs {
-		b, err := fsread.Read(filepath.Join(dir, SpoolName(seq)), maxSpoolFile)
+		b, err := fsread.Read(filepath.Join(dir, SpoolName(seq)), MaxSpoolFile)
 		if err != nil {
 			return nil, fmt.Errorf("mcp: reading the spool: %w", err)
 		}
@@ -213,7 +213,7 @@ func readSpool(att string) ([]Request, error) {
 
 // readReply returns the reply to seq in att's in/, if there is one.
 func readReply(att string, seq int64) (Reply, bool, error) {
-	b, err := fsread.Read(filepath.Join(att, InDir, SpoolName(seq)), maxSpoolFile)
+	b, err := fsread.Read(filepath.Join(att, InDir, SpoolName(seq)), MaxSpoolFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Reply{}, false, nil
 	}

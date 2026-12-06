@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/journal"
@@ -21,12 +23,19 @@ const (
 	// ObsLost: the process is gone with no exit status, or never started and
 	// never will. Reason is set.
 	ObsLost = "lost"
+	// ObsTool: the spool file out/<OutSeq> was ingested (design appendix C,
+	// "Spool"). Tool, Args (or ArgsBlob), CallID and At come from the
+	// request. A file that is not a valid request is reported once with an
+	// empty Tool and the reason in Reason, so the engine journals it and
+	// moves past it.
+	ObsTool = "tool"
 )
 
 // Observation is one thing a supervisor reports about an attempt. The
 // engine turns each into at most one attempt.* record, and drops those the
 // journal already has: a started for a started attempt, a progress or exit
-// at or below the journaled offset, anything for an attempt that has ended.
+// at or below the journaled offset, a tool call at or below the journaled
+// OutSeq, anything for an attempt that has ended.
 // So a supervisor may repeat itself, which it does after a reattach.
 type Observation struct {
 	Run  string
@@ -39,7 +48,16 @@ type Observation struct {
 	Code    int       // exited
 	Signal  string    // exited
 	Stdout  *blob.Ref // exited
-	Reason  string    // lost
+	Reason  string    // lost; tool: why the spool file is not a valid request
+
+	OutSeq uint64 // tool: the spool file's sequence number
+	Tool   string // tool: the tool called; empty for a bad file
+	// Args are the call's arguments in json.Marshal's fixed-point form, or
+	// nil when they are longer than MaxInlineArgs and ArgsBlob holds them.
+	Args     json.RawMessage // tool
+	ArgsBlob *blob.Ref       // tool
+	CallID   string          // tool: the agent's own ID for the call
+	At       time.Time       // tool: when the tool server spooled the call (informational)
 }
 
 // Sink receives observations. The engine is the sink: Observe queues the
@@ -70,19 +88,30 @@ type Sink interface {
 //     already started must not start it again; it reports what it knows
 //     about the attempt (started, progress, the end) to the new sink.
 //   - Reattach follows an attempt the journal says was started, after a
-//     restart: it reports progress past from.Offset, then the end. An
+//     restart: it reports progress past from.Offset and the tool calls past
+//     from.OutSeq, then the end. An
 //     attempt it can establish is gone (no claim, no process, no exit
 //     status) is reported lost.
+//   - While following, the supervisor reports the attempt's tool calls
+//     (ObsTool) in OutSeq order, and drains both its output and its spool
+//     before it reports the end.
+//   - AnswerTool writes the answer to tool call outSeq where the agent's
+//     tool server reads it (in/<outSeq>.json). answer is the body of
+//     attempt.tool_answered. It is idempotent: an existing identical answer
+//     is success; an existing different one is an error and is left as it
+//     is. The engine does not wait on it: in/ is a projection of the
+//     journal, rewritten whenever the attempt is followed again.
 //   - CancelAttempt stops the attempt's process. The end is reported as
 //     exited, or as lost if the attempt never started: an attempt.exited
 //     for an attempt that never started is illegal.
 //
-// ResumeAttempt (resume a lost agent's own session) and AnswerTool (write an
-// agent's tool answer) join this interface with agent stages in M2.
+// ResumeAttempt (resume a lost agent's own session) joins this interface
+// with agent stages in M2.
 type Supervisor interface {
 	StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error
 	Reattach(ctx context.Context, ref AttemptRef, from Cursor, sink Sink) error
 	CancelAttempt(ctx context.Context, ref AttemptRef) error
+	AnswerTool(ctx context.Context, ref AttemptRef, outSeq uint64, answer json.RawMessage) error
 }
 
 // Effects performs a run's effects (design appendix D). The engine calls Do

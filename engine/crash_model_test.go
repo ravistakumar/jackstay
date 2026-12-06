@@ -66,7 +66,9 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 		store := enginetest.NewMemStore()
 		sup := enginetest.NewFakeSupervisor()
 		sup.DeliverTwice(true)
-		sup.Script("impl", enginetest.Script{Progress: 1, Delay: time.Second})
+		sup.Script("impl", enginetest.Script{Progress: 1, Delay: time.Second, Tools: []engine.Observation{
+			{Tool: "jackstay_note", Args: json.RawMessage(`{"text":"one"}`)}, {Reason: "not a valid request"},
+		}})
 		sup.Script("verify", enginetest.Script{Progress: 2, Delay: 2 * time.Second, Codes: []int{1, 0}})
 		sup.Script("ship", enginetest.Script{Delay: 3 * time.Second})
 		fx := enginetest.NewFakeEffects()
@@ -214,6 +216,25 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 	}
 	if len(o.maxDo) == 0 || len(o.maxFollow) == 0 {
 		fail("no dispatch was counted")
+	}
+	// Every tool call the implement attempts spooled is journaled exactly
+	// once, in order, before the attempt's exit.
+	tools := map[string][]uint64{}
+	for _, r := range o.recs {
+		id := engine.AttemptID(r.Stage, r.Visit, r.Attempt)
+		switch r.Type {
+		case engine.EventAttemptToolRequested:
+			var d engine.AttemptToolRequested
+			json.Unmarshal(r.Data, &d)
+			tools[id] = append(tools[id], d.OutSeq)
+		case engine.EventAttemptExited:
+			if r.Stage == "implement" && fmt.Sprint(tools[id]) != "[1 2]" {
+				fail("attempt %s exited with tool requests %v, want [1 2]", id, tools[id])
+			}
+		}
+	}
+	if len(tools) != 2 {
+		fail("tool requests %v, want two implement attempts", tools)
 	}
 	// Causes are unique.
 	causes := map[string]int{}

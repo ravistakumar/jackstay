@@ -56,7 +56,11 @@ func TestMain(m *testing.M) {
 		case "daemon":
 			os.Exit(Main("test", os.Stderr))
 		}
-		os.Exit(2)
+		// The test binary itself, run again with the marker inherited: a
+		// fuzz worker, say. Anything else is a mistake.
+		if !strings.HasPrefix(os.Args[1], "-test.") {
+			os.Exit(2)
+		}
 	}
 	gitHome, err := os.MkdirTemp("", "daemon-test-")
 	if err != nil {

@@ -361,19 +361,30 @@ func TestEnsureWorktreeAfterAFailedAdd(t *testing.T) {
 	// events, not the scheduler.
 	setAddSettle(t, 5*time.Second)
 	admin := filepath.Join(repo, ".git", "worktrees", "run_01")
+	start := time.Now()
+	var unlocked, cleaned time.Duration // when the stand-in did each step
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		time.Sleep(200 * time.Millisecond)
 		os.Remove(filepath.Join(admin, "locked"))
+		unlocked = time.Since(start)
 		time.Sleep(150 * time.Millisecond)
 		os.RemoveAll(admin)
 		os.RemoveAll(wt.Path)
+		cleaned = time.Since(start)
 	}()
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond) // past the failed add's clean-up
+	returned := time.Since(start)
+	<-done // past the failed add's clean-up
 	if _, err := os.Stat(filepath.Join(wt.Path, ".git")); err != nil {
-		t.Fatalf("the worktree handed out is gone: %v", err)
+		// The timings say whether the clean-up came later than the
+		// settle allows (a stalled scheduler) or EnsureWorktree did not
+		// wait for it.
+		t.Fatalf("the worktree handed out is gone: %v (unlocked at %v, cleaned up at %v, EnsureWorktree returned at %v)",
+			err, unlocked, cleaned, returned)
 	}
 }
 

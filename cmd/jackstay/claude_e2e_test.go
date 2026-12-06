@@ -185,3 +185,32 @@ func exists(name string) bool {
 	_, err := os.Lstat(name)
 	return err == nil
 }
+
+// Every entry the daemon makes at the top of the data directory, but
+// worktrees/, is one runner.DataDirEntries names, so that Claude's sandbox
+// denies writing it: a run with an agent stage, then jackstay down.
+func TestEndToEndDataDirEntriesAreNamed(t *testing.T) {
+	home, repo := agentRepo(t, wfClaude, nil)
+	os.MkdirAll(filepath.Join(repo, ".jackstay", "prompts"), 0o755)
+	os.WriteFile(filepath.Join(repo, ".jackstay", "prompts", "implement.md"), []byte("Add the file.\n"), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "prompt")
+	env := []string{"PATH=" + claudeBin(t) + ":/usr/bin:/bin", "HOME=" + t.TempDir()}
+	code, out, errOut := jackstay(t, home, repo, env, "run", "Add the file")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	waitRun(t, home, repo, strings.Fields(out)[0], "status completed")
+	if code, out, errOut := jackstay(t, home, repo, nil, "down"); code != 0 {
+		t.Fatalf("down: %d %q %q", code, out, errOut)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != runner.DataWorktreesDir && !slices.Contains(runner.DataDirEntries, e.Name()) {
+			t.Errorf("the data directory has %s, which runner.DataDirEntries does not name", e.Name())
+		}
+	}
+}

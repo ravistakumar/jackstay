@@ -324,21 +324,86 @@ func TestResolveHomeLinks(t *testing.T) {
 	}
 }
 
-// The walk inside a secret directory is bounded: past the bound it stops,
-// with no error, and the directory's own deny stands.
+// The walk inside a secret directory is bounded below its top level: past
+// the bound it stops, with no error, and the directory's own deny stands.
 func TestResolveHomeLinksBound(t *testing.T) {
 	defer func(n int) { claudeHomeWalkMax = n }(claudeHomeWalkMax)
 	claudeHomeWalkMax = 3
 	home, dots := t.TempDir(), t.TempDir()
+	mustMkdir(t, filepath.Join(home, ".ssh", "sub"))
 	for i := range 10 {
 		mustWrite(t, filepath.Join(dots, fmt.Sprint(i)), "x")
-		mustMkdir(t, filepath.Join(home, ".ssh"))
-		if err := os.Symlink(filepath.Join(dots, fmt.Sprint(i)), filepath.Join(home, ".ssh", fmt.Sprintf("k%d", i))); err != nil {
+		if err := os.Symlink(filepath.Join(dots, fmt.Sprint(i)), filepath.Join(home, ".ssh", "sub", fmt.Sprintf("k%d", i))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := ResolveHomeLinks(home)
 	if err != nil || len(got) == 0 || len(got) > 3 {
 		t.Fatalf("ResolveHomeLinks = %q, %v; want 1 to 3 links", got, err)
+	}
+}
+
+// The walk inside a secret directory is breadth-first and always looks at
+// every top-level entry: a big early subdirectory (a ~/.kube/cache, a
+// ~/.claude/file-history) does not use up the bound before a linked
+// ~/.kube/config or ~/.claude/settings.json.
+func TestResolveHomeLinksBreadthFirst(t *testing.T) {
+	home, dots := t.TempDir(), t.TempDir()
+	many := func(dir string, n int) {
+		mustMkdir(t, dir)
+		for i := range n {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d", i)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	many(filepath.Join(home, ".kube", "cache", "http"), 1200)
+	many(filepath.Join(home, ".claude", "file-history", "s"), 1200)
+	many(filepath.Join(home, ".claude", "a-projects", "p"), 1200)
+	for _, l := range [][2]string{
+		{"kubeconfig", ".kube/config"}, {"claude-settings.json", ".claude/settings.json"},
+	} {
+		mustWrite(t, filepath.Join(dots, l[0]), "x")
+		if err := os.Symlink(filepath.Join(dots, l[0]), filepath.Join(home, l[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ResolveHomeLinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDots, _ := filepath.EvalSymlinks(dots)
+	for k, v := range map[string]string{".kube/config": filepath.Join(realDots, "kubeconfig"),
+		".claude/settings.json": filepath.Join(realDots, "claude-settings.json")} {
+		if got[k] != v {
+			t.Errorf("ResolveHomeLinks[%s] = %q, want %s", k, got[k], v)
+		}
+	}
+}
+
+// A secret path jackstay cannot look into (no permission, or a parent
+// that is a file) is skipped: its named deny stands, and the agent, the
+// same user, cannot get through it either. A link loop on a secret is
+// refused, naming the path and what to fix.
+func TestResolveHomeLinksErrors(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, ".config"))
+	if err := os.Chmod(filepath.Join(home, ".config"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(home, ".config"), 0o755) })
+	mustWrite(t, filepath.Join(home, ".docker"), "a file where a directory is expected")
+	if _, err := ResolveHomeLinks(home); err != nil {
+		t.Fatalf("ResolveHomeLinks: %v", err)
+	}
+	if err := os.Symlink(".ssh-b", filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".ssh", filepath.Join(home, ".ssh-b")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveHomeLinks(home)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".ssh")) || !strings.Contains(err.Error(), "fix") {
+		t.Fatalf("ResolveHomeLinks: %v, want a refusal naming ~/.ssh and what to fix", err)
 	}
 }

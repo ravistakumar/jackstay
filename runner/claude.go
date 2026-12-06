@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -321,9 +322,11 @@ func ResolveHomeLinks(home string) (map[string]string, error) {
 		named := filepath.Join(home, p)
 		real, err := filepath.EvalSymlinks(named)
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOTDIR):
+			// Nothing there, or nothing this user (so the agent) can get
+			// through: the named deny stands.
 		case err != nil:
-			return nil, fmt.Errorf("runner: resolving %s: %w", named, err)
+			return nil, fmt.Errorf("runner: %s cannot be resolved (%w), so jackstay cannot tell where it leads to deny reading it there; fix or remove it (a link loop, or check its ownership and permissions)", named, err)
 		default:
 			if real != named {
 				links[p] = real
@@ -374,35 +377,56 @@ func underReadable(k string) bool {
 
 // innerHomeLinks adds to links, by home path, where each link inside the
 // directory real (the home path p's real path) leads, when that is outside
-// real; bounded by claudeHomeWalkMax and claudeHomeWalkDepth. A dangling
-// link, an unreadable entry, and what is read back (claudeHomeReadable)
-// are skipped: this only adds denies, and never fails the turn.
+// real. It goes breadth first, level by level, at most claudeHomeWalkDepth
+// levels: every entry at the top of real is always examined, and
+// claudeHomeWalkMax bounds only the entries below it, so a big early
+// subdirectory cannot hide a later top-level link. Listings are read in
+// chunks, and a deeper one no further than the bound. A dangling link, an
+// unreadable entry, and what is read back (claudeHomeReadable) are
+// skipped: this only adds denies, and never fails the turn.
 func innerHomeLinks(links map[string]string, p, real string) {
-	n := 0
-	_ = filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || path == real {
-			return nil
+	type dir struct {
+		path, key string
+		depth     int
+	}
+	left := claudeHomeWalkMax
+	queue := []dir{{real, p, 1}}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		f, err := os.Open(d.path)
+		if err != nil {
+			continue
 		}
-		rel, _ := filepath.Rel(real, path)
-		key := p + "/" + filepath.ToSlash(rel)
-		if n++; n > claudeHomeWalkMax {
-			return filepath.SkipAll
-		}
-		if underReadable(key) {
-			if d.IsDir() {
-				return filepath.SkipDir
+		for {
+			if d.depth > 1 && left <= 0 {
+				break
 			}
-			return nil
+			entries, err := f.ReadDir(256)
+			for _, e := range entries {
+				if d.depth > 1 {
+					if left <= 0 {
+						break
+					}
+					left--
+				}
+				path, key := filepath.Join(d.path, e.Name()), d.key+"/"+e.Name()
+				if underReadable(key) {
+					continue
+				}
+				switch {
+				case e.Type()&fs.ModeSymlink != 0:
+					if target, err := filepath.EvalSymlinks(path); err == nil && !within(target, real) {
+						links[key] = target
+					}
+				case e.IsDir() && d.depth < claudeHomeWalkDepth:
+					queue = append(queue, dir{path, key, d.depth + 1})
+				}
+			}
+			if err != nil {
+				break
+			}
 		}
-		if d.IsDir() && strings.Count(rel, string(filepath.Separator)) >= claudeHomeWalkDepth-1 {
-			return filepath.SkipDir
-		}
-		if d.Type()&fs.ModeSymlink == 0 {
-			return nil
-		}
-		if target, err := filepath.EvalSymlinks(path); err == nil && !within(target, real) {
-			links[key] = target
-		}
-		return nil
-	})
+		f.Close()
+	}
 }

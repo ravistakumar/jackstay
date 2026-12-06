@@ -111,10 +111,12 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 		*p = real
 	}
 	// Home secrets that are links (a dotfile manager's) are denied where
-	// they lead too.
-	links, err := runner.ResolveHomeLinks(home)
-	if err != nil {
-		return noStart("%v", err)
+	// they lead too; access: full has no sandbox, so nothing to resolve.
+	var links map[string]string
+	if turn.Policy.Access != workflow.AccessFull {
+		if links, err = runner.ResolveHomeLinks(home); err != nil {
+			return noStart("%v", err)
+		}
 	}
 	turn.GitCommonDir, turn.DataDir, turn.HomeDir, turn.HomeLinks = common, data, home, links
 	return nil

@@ -244,3 +244,37 @@ func mustPut(t *testing.T, s *Supervisor, text string) string {
 	}
 	return r.SHA256
 }
+
+// Home secrets are resolved only for a sandbox: an access: full attempt
+// starts even when one cannot be resolved (here a link loop at ~/.ssh),
+// which refuses a sandboxed attempt, naming it.
+func TestClaudeHomeSecretsOnlyForSandbox(t *testing.T) {
+	for _, access := range []string{"full", "write"} {
+		t.Run(access, func(t *testing.T) {
+			s, home := newSupervisor(t)
+			spec, _, agentHome, _ := claudeSetup(t, s, home)
+			ssh := filepath.Join(agentHome, ".ssh")
+			if err := os.Remove(ssh); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(".ssh-b", ssh); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(".ssh", filepath.Join(agentHome, ".ssh-b")); err != nil {
+				t.Fatal(err)
+			}
+			spec.Policy.Access = access
+			var k sink
+			if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			o := k.last(t)
+			if access == "full" && (o.Kind != engine.ObsExited || o.TurnEnded != runner.ReasonOK) {
+				t.Fatalf("full: %+v", k.all())
+			}
+			if access == "write" && (o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, ".ssh")) {
+				t.Fatalf("write: %+v", k.all())
+			}
+		})
+	}
+}

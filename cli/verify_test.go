@@ -146,6 +146,14 @@ func (x someEffects) Do(ctx context.Context, run string, s engine.RunState, id s
 		return x.real.Do(ctx, run, s, id, spec)
 	}
 	sha := x.commit(run, s, id, spec)
+	// Move the branch, as the real commit does: the approval's gate check
+	// requires the branch tip to be the head the gate showed.
+	cmd := exec.Command("git", "update-ref", "refs/heads/"+s.Created.Branch, sha)
+	cmd.Dir = s.Created.Repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return journal.Draft{Type: engine.EventEffectFailed, Actor: journal.SystemActor,
+			Data: engine.EffectFailed{Error: fmt.Sprintf("update-ref: %v: %s", err, out)}}
+	}
 	return journal.Draft{Type: engine.EventEffectSucceeded, Actor: journal.SystemActor,
 		Data: engine.EffectSucceeded{Result: engine.EffectResult{SHA: sha}}}
 }

@@ -170,7 +170,7 @@ func TestWorktreeSpelledThroughSymlinksStillWorks(t *testing.T) {
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
 		t.Fatal(err)
 	}
-	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t)}
+	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t), inputs: map[string]string{}}
 	admin := gitT(t, filepath.Join(realDir, "run_01"), "rev-parse", "--path-format=absolute", "--git-dir")
 
 	n := 0

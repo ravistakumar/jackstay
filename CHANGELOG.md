@@ -10,6 +10,11 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- A stage's commit is refused (`workspace_diverged`) when the run branch
+  moved during the stage by anyone but the harness, even if the new commit
+  descends from the stage's start.
+- A daemon killed during `git worktree add` no longer leaves the run
+  failed on a locked worktree: the restarted daemon waits for the add.
 - Security fixes from an adversarial review (see SECURITY.md):
   - `verify` walks the run's branch, and `--ref` (a pushed branch, say):
     a commit that claims the run but names no record of its journal fails

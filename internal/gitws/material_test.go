@@ -72,7 +72,7 @@ func newMaterialFixture(t *testing.T) materialFixture {
 	if err := os.WriteFile(filepath.Join(wt.Path, "bin.dat"), []byte{0, 1, 2, 9, 9, 0, 255, 0, 7, 8}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t)}
+	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t), inputs: map[string]string{}}
 	head, _, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
 	if err != nil {
 		t.Fatal(err)

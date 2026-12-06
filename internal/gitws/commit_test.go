@@ -286,11 +286,12 @@ func TestCommitDivergedUnrelatedHistory(t *testing.T) {
 	// The run branch is moved onto a commit that does not descend from the
 	// stage's start: HEAD is still on the right branch, so only the ancestry
 	// check can catch it.
+	spec := r.spec("implement.1.commit")
 	root := gitT(t, r.wt.Path, "commit-tree", "-m", "unrelated", gitT(t, r.wt.Path, "hash-object", "-t", "tree", "/dev/null"))
 	gitT(t, r.wt.Path, "reset", "-q", "--hard", root)
 	writeFile(t, r.wt.Path, "f.txt", "x\n")
 
-	_, _, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
+	_, _, _, err := Commit(t.Context(), spec)
 	if !errors.Is(err, ErrDiverged) {
 		t.Fatalf("err = %v, want ErrDiverged", err)
 	}
@@ -399,37 +400,31 @@ func TestCommitForgedTrailersAreNotReconciled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRun(t)
+			spec := r.spec("implement.1.commit") // the stage starts
 			writeFile(t, r.wt.Path, "agent.txt", "agent\n")
 			forged := forge(t, r.wt.Path, tc.message, tc.committer)
 			writeFile(t, r.wt.Path, "rest.txt", "the rest of the work\n")
 
-			sha, empty, reconciled, err := Commit(t.Context(), r.spec("implement.1.commit"))
+			sha, empty, reconciled, err := Commit(t.Context(), spec)
+			if !tc.reconciled {
+				// The forgery does not stand in for the harness commit, and
+				// the harness does not build on it either.
+				if !errors.Is(err, ErrDiverged) {
+					t.Fatalf("got %s err=%v, want ErrDiverged", sha, err)
+				}
+				if got := gitT(t, r.repo, "rev-parse", "refs/heads/"+r.wt.Branch); got != forged {
+					t.Errorf("run branch = %s, want it left at %s", got, forged)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			if empty || reconciled != tc.reconciled {
 				t.Fatalf("empty=%v reconciled=%v, want reconciled=%v", empty, reconciled, tc.reconciled)
 			}
-			if tc.reconciled {
-				if sha != forged {
-					t.Errorf("sha = %s, want the matching commit %s", sha, forged)
-				}
-				return
-			}
-			// The forgery did not stand in for the harness commit: the rest of
-			// the worktree was committed, with the real trailers.
-			if sha == forged || sha != gitT(t, r.wt.Path, "rev-parse", "HEAD") {
-				t.Errorf("sha = %s (forged %s)", sha, forged)
-			}
-			if st := gitT(t, r.wt.Path, "status", "--porcelain"); st != "" {
-				t.Errorf("worktree not committed:\n%s", st)
-			}
-			if n := commitCount(t, r.wt.Path, r.base); n != "2" {
-				t.Errorf("%s commits, want 2", n)
-			}
-			tr, err := Trailers(t.Context(), r.repo, sha)
-			if err != nil || tr[TrailerJournal] != "ab12cd34" || tr[TrailerStage] != "implement" {
-				t.Errorf("trailers of the harness commit = %v, %v", tr, err)
+			if sha != forged {
+				t.Errorf("sha = %s, want the matching commit %s", sha, forged)
 			}
 		})
 	}
@@ -476,12 +471,13 @@ func TestCommitReconcilesUnderAnEarlierRequest(t *testing.T) {
 	if got, _, reconciled, err := Commit(t.Context(), second); err != nil || !reconciled || got != sha2 {
 		t.Errorf("got %s reconciled=%v err=%v; want %s, true", got, reconciled, err, sha2)
 	}
-	// A request list that does not include the commit's hash does not find it.
+	// A request list that does not include the commit's hash does not find
+	// it, and does not build on a commit it cannot account for.
 	other := second
 	other.Journals = []string{"j9"}
 	writeFile(t, r.wt.Path, "h.txt", "z\n")
-	if got, _, reconciled, err := Commit(t.Context(), other); err != nil || reconciled || got == sha2 {
-		t.Errorf("got %s reconciled=%v err=%v; want a new commit", got, reconciled, err)
+	if got, _, reconciled, err := Commit(t.Context(), other); !errors.Is(err, ErrDiverged) {
+		t.Errorf("got %s reconciled=%v err=%v; want ErrDiverged", got, reconciled, err)
 	}
 }
 
@@ -592,30 +588,26 @@ func TestCommitCountsSubmoduleChangesWhateverTheUserIgnores(t *testing.T) {
 	}
 }
 
-func TestCommitToleratesAgentCommits(t *testing.T) {
+// The harness is the only committer (the agent's sandbox denies writes to
+// <common>), so the run branch must still be where the stage started, unless
+// the commit on it is this effect's own. A commit anyone else made after the
+// stage started, even one that descends from the start, is a diverged
+// workspace: it must not ride into the run's head (and past the next gate)
+// on the harness's commit.
+func TestCommitRefusesACommitMadeAfterTheStageStarted(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	// The harness is the only committer (the agent's sandbox denies writes to
-	// <common>), so a commit by anyone else is tampering; the descent check
-	// is what catches the harmful kind. One that still descends from the
-	// start is not refused here: the approval check (CheckGate) is what
-	// keeps it from riding past a gate.
+	spec := r.spec("implement.1.commit")
 	writeFile(t, r.wt.Path, "agent.txt", "a\n")
 	gitT(t, r.wt.Path, "add", "-A")
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "agent commit")
+	agent := gitT(t, r.wt.Path, "rev-parse", "HEAD")
 	writeFile(t, r.wt.Path, "left.txt", "l\n")
-	sha, empty, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
-	if err != nil {
-		t.Fatal(err)
+	if _, _, _, err := Commit(t.Context(), spec); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("err = %v, want ErrDiverged", err)
 	}
-	if empty {
-		t.Error("left-over file was not committed")
-	}
-	if n := commitCount(t, r.wt.Path, r.base); n != "2" {
-		t.Errorf("%s commits, want 2", n)
-	}
-	if got := gitT(t, r.wt.Path, "rev-parse", "HEAD"); got != sha {
-		t.Errorf("HEAD = %s, want %s", got, sha)
+	if got := gitT(t, r.repo, "rev-parse", "refs/heads/"+r.wt.Branch); got != agent {
+		t.Errorf("run branch = %s, want it left at %s", got, agent)
 	}
 }
 

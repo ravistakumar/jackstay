@@ -47,8 +47,8 @@ type CommitSpec struct {
 	// Message is the commit's subject and body. The trailers are added after it.
 	Message string
 	// InputCommit is the commit the stage started at. The run branch's tip must
-	// descend from it, and the search for an already-made commit covers
-	// InputCommit up to that tip.
+	// be it, or descend from it through this effect's own commit; the search
+	// for an already-made commit covers InputCommit up to that tip.
 	InputCommit string
 	// EffectID is the idempotency key, written as Jackstay-Effect.
 	EffectID string
@@ -166,7 +166,9 @@ func harnessIdentity(ctx context.Context, repo string) ([]string, error) {
 //     spec's and a Jackstay-Journal that is one of c.Journals, that commit is
 //     the effect's result: it is returned with reconciled true. A commit that
 //     merely copies some of those trailers (the agent can commit with any
-//     message) does not count.
+//     message) does not count. If there is none and old is not InputCommit,
+//     ErrDiverged: the harness is the only committer, so a commit anyone
+//     else made after the stage started is refused rather than built on.
 //  4. Otherwise, in a private GIT_DIR made in c.TempDir (see privateGit),
 //     old's tree is read into a private index and everything in the worktree
 //     is staged over it
@@ -234,6 +236,11 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 	}
 	if found != "" {
 		return found, false, true, nil
+	}
+	if old != c.InputCommit {
+		// The harness is the only committer, and the branch moved after the
+		// stage started without this effect's commit on it.
+		return "", false, false, fmt.Errorf("%w: the run branch %s moved from %s to %s, and not by the harness", ErrDiverged, c.Branch, c.InputCommit, old)
 	}
 	if afterReconcile != nil {
 		afterReconcile()

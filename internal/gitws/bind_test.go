@@ -417,7 +417,7 @@ func TestRelativeWorktreePathsAreAccepted(t *testing.T) {
 	if link := mustRead(t, filepath.Join(wt.Path, ".git")); strings.HasPrefix(link, "gitdir: /") {
 		t.Skipf("this git writes absolute worktree links: %q", link)
 	}
-	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t)}
+	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t), inputs: map[string]string{}}
 	writeFile(t, wt.Path, "f.txt", "f\n")
 	sha, empty, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
 	if err != nil || empty {

@@ -134,6 +134,10 @@ type run struct {
 	base string
 	wt   Worktree
 	tmp  string // where private GIT_DIRs are made
+	// inputs holds each commit effect's InputCommit: the run branch's tip
+	// when the test first asked for that effect's spec, which is where its
+	// stage visit started. Asking again (a retry) gives the same one.
+	inputs map[string]string
 }
 
 func newRun(t *testing.T) run {
@@ -144,7 +148,21 @@ func newRun(t *testing.T) run {
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
 		t.Fatalf("EnsureWorktree: %v", err)
 	}
-	return run{repo: repo, base: base, wt: wt, tmp: filepath.Join(t.TempDir(), "tmp", "git")}
+	return run{repo: repo, base: base, wt: wt, tmp: filepath.Join(t.TempDir(), "tmp", "git"), inputs: map[string]string{}}
+}
+
+func (r run) inputCommit(effect string) string {
+	if c, ok := r.inputs[effect]; ok {
+		return c
+	}
+	c := r.base
+	if out, err := exec.Command("git", "-C", r.repo, "rev-parse", "--verify", "-q", "refs/heads/"+r.wt.Branch).Output(); err == nil {
+		c = strings.TrimSpace(string(out))
+	}
+	if r.inputs != nil {
+		r.inputs[effect] = c
+	}
+	return c
 }
 
 func (r run) spec(effect string) CommitSpec {
@@ -152,7 +170,7 @@ func (r run) spec(effect string) CommitSpec {
 		Repo:        r.repo,
 		Worktree:    r.wt.Path,
 		Message:     "implement: add feature",
-		InputCommit: r.base,
+		InputCommit: r.inputCommit(effect),
 		EffectID:    effect,
 		Run:         "run_01",
 		Stage:       "implement",

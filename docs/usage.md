@@ -230,7 +230,7 @@ Commands:
   show [--json] <run>                                        show a run and its attempts
   diff [--raw] <run> [gate]                                  print a gate's patch, or the run's change so far
   log [--raw] <run>                                          print a run's journal
-  verify [run]                                               check the journals, blobs and commits
+  verify [--repo DIR] [--ref REF] [run]                      check the journals, blobs and commits
   cancel <run> [--reason TEXT]                               cancel a run
   retry <run> [--stage STAGE]                                retry a failed run
   up                                                         start the daemon
@@ -563,13 +563,24 @@ record names the previous record's hash. The format is specified in
 ### verify
 
 ```
-jackstay verify [run]
+jackstay verify [--repo DIR] [--ref REF] [run]
 ```
 
 Checks the ledger and the runs' journals (every hash and link, anchors,
 seals, a replay of the run's history), that every stored blob matches its
 digest, and that every commit the journal records exists with jackstay's
-trailers. With no run it checks all of them.
+trailers. It also walks the run's branch: a commit there that claims the
+run but names no record of its journal means the journal was rewritten
+after that commit was made, and verify fails. With no run it checks all of
+them.
+
+- `--repo DIR`: check commits in this repository, instead of the one the
+  journal names. Without it, a repository that is not at hand gives the
+  note `commits not checked`.
+- `--ref REF`: also hold the commits of `REF` against the journal. A
+  branch you pushed is a copy of the record that has left your machine:
+  `jackstay verify --ref origin/jackstay/make-greet-excited-s5pk <run>` in
+  a clone that has it catches a journal rewritten since the push.
 
 ```
 $ jackstay verify

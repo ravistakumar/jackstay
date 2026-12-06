@@ -10,6 +10,19 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Security fixes from an adversarial review (see SECURITY.md):
+  - `verify` walks the run's branch, and `--ref` (a pushed branch, say):
+    a commit that claims the run but names no record of its journal fails
+    verify, so a journal rewritten after a commit was pushed is caught.
+    `--repo` picks the repository instead of trusting the journal's path.
+  - The daemon refuses a data directory owned by someone else, writable by
+    group or others, or with a symbolic link in place of one of its own
+    directories, and sets aside command files another user owns.
+  - Run IDs, stage IDs and worktree paths read back from the ledger and
+    journals are validated again before they become paths.
+  - Attempt files, stdout.log and the repository's workflow file are read
+    without following links or blocking on FIFOs, and with size limits.
+  - The CLI prints a blob from the same read that checked it.
 - `make e2e` (`scripts/e2e.sh`) runs the documented CLI flows end to end
   with a built binary; CI runs it and `make demo` on Linux and macOS, and
   runs `govulncheck` (`make vulncheck`).

@@ -211,7 +211,7 @@ func init() {
 		"show":    {showCmd, "jackstay show [--json] <run>", "show a run and its attempts"},
 		"diff":    {diffCmd, "jackstay diff [--raw] <run> [gate]", "print a gate's patch, or the run's change so far"},
 		"log":     {logCmd, "jackstay log [--raw] <run>", "print a run's journal"},
-		"verify":  {verifyCmd, "jackstay verify [run]", "check the journals, blobs and commits"},
+		"verify":  {verifyCmd, "jackstay verify [--repo DIR] [--ref REF] [run]", "check the journals, blobs and commits"},
 		"cancel":  {cancelCmd, "jackstay cancel <run> [--reason TEXT]", "cancel a run"},
 		"retry":   {retryCmd, "jackstay retry <run> [--stage STAGE]", "retry a failed run"},
 		"up":      {upCmd, "jackstay up", "start the daemon"},

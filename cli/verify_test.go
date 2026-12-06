@@ -540,3 +540,68 @@ func TestAttachNotesSkippedRecord(t *testing.T) {
 		t.Fatalf("attach: %+v", r)
 	}
 }
+
+// verify walks the run's branch from its base: a commit there that claims
+// the run (Jackstay-Run) but whose Jackstay-Journal trailer names no
+// effect.requested record of the journal shows that the journal and the
+// branch disagree, which is how a rewritten journal is caught once a commit
+// it made has left the machine.
+func TestVerifyBranchCommitNotInJournal(t *testing.T) {
+	f := newFixture(t, true)
+	branch := gitT(t, f.repo, "for-each-ref", "--format=%(refname)", "refs/heads/jackstay/")
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 {
+		t.Fatalf("verify before: %+v", r)
+	}
+	tip := gitT(t, f.repo, "rev-parse", branch)
+	tree := gitT(t, f.repo, "rev-parse", tip+"^{tree}")
+	msg := "rewritten\n\nJackstay-Run: " + f.run + "\nJackstay-Stage: build\nJackstay-Effect: build.1.commit\nJackstay-Journal: " + strings.Repeat("ab", 32) + "\n"
+	forged := commitTreeAs(t, f.repo, "jackstay", tree, tip, msg)
+	gitT(t, f.repo, "update-ref", branch, forged, tip)
+	r := cliRun(t, f.env, "verify", f.run)
+	if r.code != 1 || !strings.Contains(r.out, forged) || !strings.Contains(r.out, "not in the journal") {
+		t.Fatalf("verify with a foreign commit on the branch: %+v", r)
+	}
+}
+
+// --ref names another ref to hold against the journal, such as the pushed
+// branch; a commit there that claims the run must be in the journal too.
+func TestVerifyRef(t *testing.T) {
+	f := newFixture(t, true)
+	branch := gitT(t, f.repo, "for-each-ref", "--format=%(refname)", "refs/heads/jackstay/")
+	tip := gitT(t, f.repo, "rev-parse", branch)
+	tree := gitT(t, f.repo, "rev-parse", tip+"^{tree}")
+	msg := "pushed\n\nJackstay-Run: " + f.run + "\nJackstay-Journal: " + strings.Repeat("cd", 32) + "\n"
+	pushed := commitTreeAs(t, f.repo, "jackstay", tree, tip, msg)
+	gitT(t, f.repo, "update-ref", "refs/remotes/origin/pushed", pushed)
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 {
+		t.Fatalf("verify without --ref: %+v", r)
+	}
+	r := cliRun(t, f.env, "verify", "--ref", "origin/pushed", f.run)
+	if r.code != 1 || !strings.Contains(r.out, pushed) {
+		t.Fatalf("verify --ref origin/pushed: %+v", r)
+	}
+	if r := cliRun(t, f.env, "verify", "--ref", "origin/nope", f.run); r.code != 1 || !strings.Contains(r.out, "origin/nope") {
+		t.Fatalf("verify --ref to a missing ref: %+v", r)
+	}
+}
+
+// --repo names the repository to check commits in, instead of the path the
+// journal records (which whoever rewrote the journal could have changed).
+func TestVerifyRepo(t *testing.T) {
+	f := newFixture(t, true)
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(f.repo, moved); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, moved, "worktree", "repair")
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 || !strings.Contains(r.out, "not checked") {
+		t.Fatalf("verify with the repository gone: %+v", r)
+	}
+	r := cliRun(t, f.env, "verify", "--repo", moved, f.run)
+	if r.code != 0 || strings.Contains(r.out, "not checked") || !strings.Contains(r.out, "1 commit") {
+		t.Fatalf("verify --repo: %+v", r)
+	}
+	if r := cliRun(t, f.env, "verify", "--repo", t.TempDir(), f.run); r.code != 1 {
+		t.Fatalf("verify --repo with no repository there: %+v", r)
+	}
+}

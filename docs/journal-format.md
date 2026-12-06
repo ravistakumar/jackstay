@@ -345,7 +345,8 @@ was made, and `sha` is then the run branch's tip.
 
 ## 10. What `jackstay verify` checks
 
-`jackstay verify [run]` checks one run, or every run the ledger created. It
+`jackstay verify [--repo DIR] [--ref REF] [run]` checks one run, or every
+run the ledger created. It
 reads and never writes, and needs no daemon. It prints:
 
 - `ledger.log ok  <n> records`, or `ledger.log FAIL <error>` if the ledger
@@ -397,24 +398,35 @@ failure. The checks, in order:
    equals `manifest.sha256` (and check 4 has checked the manifest's
    bytes). For each `gate.decided`, `seen` equals that gate's
    `subject.digest`.
-6. **Commits.** If the `repo` named in `run.created` is a git repository on
-   this machine, then for each commit effect that succeeded with a commit
+6. **Commits.** In the repository `--repo` names, or else the `repo`
+   named in `run.created` if that is a git repository on this machine:
+   first, for each commit effect that succeeded with a commit
    (not `empty`): the commit exists (`git cat-file -t` says `commit`), its
    committer name is `jackstay`, and its trailers have `Jackstay-Run`
    equal to the run, `Jackstay-Stage` equal to the effect's stage,
    `Jackstay-Effect` equal to the effect ID, and `Jackstay-Journal` equal
    to the hash of one of that effect's `effect.requested` records: the
    same tests the commit reconcile applies. The commit's tree is not
-   checked. If the
+   checked. Second, every commit in `base..refs/heads/<branch>` (the
+   run's branch, if it still exists) and in `base..<REF>` (with `--ref`)
+   whose `Jackstay-Run` trailer names the run must have a
+   `Jackstay-Journal` trailer equal to the hash of an `effect.requested`
+   record of the run, and a `Jackstay-Effect` trailer naming that
+   record's effect; otherwise the journal and the branch disagree, which
+   is a failure. A recorded commit no longer on the branch is not an
+   error (the branch may have been rebased). If the
    repository is not at hand, this is a note (`commits not checked`), not
-   a failure. git is run read-only, with `--no-replace-objects`, hooks and
+   a failure; `--repo` that is not a repository, or `--ref` that names no
+   commit, is a failure. git is run read-only, with `--no-replace-objects`, hooks and
    fsmonitor off, and the `GIT_DIR`-style variables removed from its
    environment.
 
 The chain detects edits. It does not by itself detect a wholesale rewrite
 of both a run journal and the ledger by someone who can write the data
 directory; an anchor that has left the machine (a pushed commit's
-`Jackstay-Journal` trailer) does.
+`Jackstay-Journal` trailer) does, when verify is given it: run
+`jackstay verify --ref <remote>/<branch>` in a clone that has the pushed
+branch.
 
 ## 11. Worked example
 

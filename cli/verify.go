@@ -29,8 +29,15 @@ import (
 // need not hold against the run: a deleted blob (allowed, so not tampering),
 // commits not checked because the repository is not at hand. It exits 1 if
 // anything failed.
+//
+// --repo names the repository to check commits in, instead of the path the
+// journal records; --ref names another ref (a pushed branch, say) whose
+// commits are held against the journal as the run's branch is.
 func verifyCmd(c *cmd, args []string) int {
-	pos, err := c.parse(c.flags(), args)
+	fs := c.flags()
+	repoFlag := fs.String("repo", "", "")
+	refFlag := fs.String("ref", "", "")
+	pos, err := c.parse(fs, args)
 	if err != nil || len(pos) > 1 {
 		return c.usage("%v", orExtra(err, pos))
 	}
@@ -50,7 +57,8 @@ func verifyCmd(c *cmd, args []string) int {
 	}
 	code := ExitOK
 	for _, lr := range runs {
-		v := &verifier{home: c.env.Home, run: lr.ID, blobs: blob.New(c.env.Home), checked: map[string]bool{}}
+		v := &verifier{home: c.env.Home, run: lr.ID, blobs: blob.New(c.env.Home), checked: map[string]bool{},
+			repoFlag: *repoFlag, refFlag: *refFlag}
 		problem := v.verify()
 		for _, n := range v.notes {
 			c.out("%s note %s", lr.ID, n)
@@ -68,8 +76,10 @@ func verifyCmd(c *cmd, args []string) int {
 // verifier checks one run.
 type verifier struct {
 	home, run string
-	blobs     *blob.Store
-	checked   map[string]bool // blob digests already checked
+	// repoFlag and refFlag are verify's --repo and --ref.
+	repoFlag, refFlag string
+	blobs             *blob.Store
+	checked           map[string]bool // blob digests already checked
 
 	report  journal.VerifyReport
 	recs    []journal.Record
@@ -414,13 +424,25 @@ func (v *verifier) gates() string {
 // Jackstay-Run, Jackstay-Stage and Jackstay-Effect trailers name the run, the
 // effect's stage and the effect, and Jackstay-Journal names one of the
 // effect's effect.requested records.
+//
+// It then walks the run's branch from the base commit, and --ref if given:
+// every commit there whose Jackstay-Run trailer names the run must name, in
+// Jackstay-Journal, an effect.requested record of the journal. A branch
+// commit the journal does not know means the two disagree: the journal was
+// rewritten after the commit was made, or the commit was forged.
 func (v *verifier) commitsCheck() string {
 	repo := v.state.Created.Repo
+	if v.repoFlag != "" {
+		repo = v.repoFlag
+		if _, err := gitws.RepoRoot(repo); err != nil {
+			return fmt.Sprintf("--repo %s: not a git repository", repo)
+		}
+	}
 	if repo == "" {
 		return ""
 	}
 	if _, err := gitws.RepoRoot(repo); err != nil {
-		v.note("commits not checked: the repository %s is not at hand", repo)
+		v.note("commits not checked: the repository %s is not at hand (pass --repo)", repo)
 		return ""
 	}
 	v.repoOK = true
@@ -464,6 +486,66 @@ func (v *verifier) commitsCheck() string {
 			return fmt.Sprintf("commit %s recorded by %s: its %s trailer is %q, not %q", sha, at, gitws.TrailerStage, tr[gitws.TrailerStage], e.Stage)
 		}
 		v.commits++
+	}
+	return v.walkRefs(ctx, repo)
+}
+
+// walkRefs is the second half of commitsCheck: the commits on the run's
+// branch, and on --ref, that claim the run.
+func (v *verifier) walkRefs(ctx context.Context, repo string) string {
+	requested := map[string]string{} // effect.requested hash -> effect
+	for _, r := range v.recs {
+		if r.Type == engine.EventEffectRequested {
+			requested[r.Hash] = r.Effect
+		}
+	}
+	base := v.state.Created.BaseCommit
+	var refs []string
+	if b := v.state.Created.Branch; b != "" {
+		ref := "refs/heads/" + b
+		if _, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+			refs = append(refs, ref)
+		} else {
+			v.note("branch %s not found in %s: its commits were not walked", b, repo)
+		}
+	}
+	if v.refFlag != "" {
+		if strings.HasPrefix(v.refFlag, "-") {
+			return fmt.Sprintf("--ref %q: not a ref", v.refFlag)
+		}
+		if _, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", v.refFlag+"^{commit}"); err != nil {
+			return fmt.Sprintf("--ref %s: no such commit in %s", v.refFlag, repo)
+		}
+		refs = append(refs, v.refFlag)
+	}
+	for _, ref := range refs {
+		rng := ref
+		if base != "" {
+			rng = base + ".." + ref
+		}
+		out, err := gitRead(ctx, repo, "rev-list", rng, "--")
+		if err != nil {
+			return fmt.Sprintf("walking %s: %v", ref, err)
+		}
+		for _, sha := range strings.Fields(out) {
+			tr, err := readTrailers(ctx, repo, sha)
+			if err != nil {
+				return fmt.Sprintf("commit %s on %s: %v", sha, ref, err)
+			}
+			if tr[gitws.TrailerRun] != v.run {
+				continue
+			}
+			h := tr[gitws.TrailerJournal]
+			eff, ok := requested[h]
+			switch {
+			case !ok:
+				return fmt.Sprintf("commit %s on %s claims run %s, but its %s trailer %q is not in the journal: the journal and the branch disagree",
+					sha, ref, v.run, gitws.TrailerJournal, h)
+			case tr[gitws.TrailerEffect] != eff:
+				return fmt.Sprintf("commit %s on %s: its %s trailer is %q, but the journal record it names requested %s",
+					sha, ref, gitws.TrailerEffect, tr[gitws.TrailerEffect], eff)
+			}
+		}
 	}
 	return ""
 }

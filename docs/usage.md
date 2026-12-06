@@ -796,6 +796,7 @@ per attempt, with the prompt on stdin:
   --disable skill_search --disable shell_snapshot
   -c skills.include_instructions=false -c skills.bundled.enabled=false
   -c allow_login_shell=false -c shell_environment_policy.inherit="core"
+  -c shell_environment_policy.set.JACKSTAY_AGENT="1"
   -C <worktree> <sandbox for the stage's access>
   [-m <model>] [-c model_reasoning_effort="<effort>"]
   -c mcp_servers.jackstay.command="<jackstay>"
@@ -829,7 +830,9 @@ turn would. It does not load your `~/.codex/config.toml`
 your plugins, apps, hooks, memories and skills are turned off one by one,
 since `--ignore-user-config` alone leaves them on. Its shell is not a
 login shell (your dotfiles are not sourced), takes no shell snapshot, and
-inherits only the core environment variables. No `CODEX_*`, `OPENAI_*`,
+inherits only the core environment variables, plus `JACKSTAY_AGENT=1`,
+set for it so that the CLI's refusal of decisions works in its shell too.
+No `CODEX_*`, `OPENAI_*`,
 `CLAUDE_*` or `ANTHROPIC_*` variable of the shell that ran `jackstay run`
 reaches it (the run's environment is the allow-list of [run](#run)). Its
 only MCP server is jackstay's tool server, with every tool approved
@@ -913,8 +916,10 @@ refuses what its own agent reads.)
   the tool server works.
 - *Untested live:* that `exec resume` applies the profile; that
   `:workspace` (`access: write`) keeps `.git` read-only; that
-  `network.enabled` opens and closes the network; and where
-  `-s danger-full-access` must stand on a resume.
+  `network.enabled` opens and closes the network; where
+  `-s danger-full-access` must stand on a resume; and that
+  `shell_environment_policy.set` puts `JACKSTAY_AGENT=1` in the agent's
+  shell.
 
 **Threads and resumes.** Codex names its own thread: jackstay learns the
 thread ID from the first line of the turn's output (`thread.started`) and

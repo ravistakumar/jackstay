@@ -29,13 +29,16 @@ func codexTurn() Turn {
 // codexIsolation is what every invocation passes to keep the user's
 // personal Codex setup out: no user config, no rules, no plugins, apps,
 // hooks, memories or skills, no login shell, no shell snapshot, and the
-// core environment only.
+// core environment only, plus JACKSTAY_AGENT=1, which the shim's sets but
+// "core" drops, so that the CLI's refusal of decisions reaches the agent's
+// shell.
 var codexIsolation = []string{"--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
 	"--disable", "plugins", "--disable", "apps", "--disable", "hooks", "--disable", "memories",
 	"--disable", "remote_plugin", "--disable", "plugin_discovery_prefetch", "--disable", "skill_search",
 	"--disable", "shell_snapshot",
 	"-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
-	"-c", "allow_login_shell=false", "-c", `shell_environment_policy.inherit="core"`}
+	"-c", "allow_login_shell=false", "-c", `shell_environment_policy.inherit="core"`,
+	"-c", `shell_environment_policy.set.JACKSTAY_AGENT="1"`}
 
 // codexMCP is the tool server's configuration, last before the prompt.
 var codexMCP = []string{

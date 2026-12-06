@@ -19,6 +19,11 @@ once it does, and the journal format is versioned on its own
   turn. Writes there were refused only because nothing allowed them; a
   data directory inside Claude's own temp directory would have been
   writable, inbox included (final M2 review, m2).
+- A Codex agent's shell gets `JACKSTAY_AGENT=1`
+  (`-c shell_environment_policy.set.JACKSTAY_AGENT="1"`):
+  `inherit="core"` had dropped it, so the CLI's advisory refusal of
+  `approve`, `reject` and `decide` never fired there (final M2 review,
+  m1).
 - Ready to release: `make dist VERSION=vX.Y.Z` (`scripts/dist.sh`)
   builds `jackstay_<version>_<os>_<arch>.tar.gz` for Linux and macOS on
   amd64 and arm64, each with `jackstay`, `LICENSE`, `README.md` and

@@ -57,7 +57,9 @@ func (c *Codex) Capabilities() Capabilities {
 // none of them); no login shell, which would source the user's dotfiles;
 // no shell snapshot, which is taken from the user's login shell and kept
 // under ~/.codex, which the sandboxed shell may not read; and only the
-// core variables in the shell's environment.
+// core variables in the shell's environment, plus JACKSTAY_AGENT=1, which
+// the shim sets for Codex but "core" would drop, so that the CLI refuses
+// decisions in the agent's shell too (advisory: the trust model).
 var codexIsolationFlags = []string{
 	"--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
 	"--disable", "plugins", "--disable", "apps", "--disable", "hooks", "--disable", "memories",
@@ -65,6 +67,7 @@ var codexIsolationFlags = []string{
 	"--disable", "shell_snapshot",
 	"-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
 	"-c", "allow_login_shell=false", "-c", "shell_environment_policy.inherit=" + tomlString("core"),
+	"-c", "shell_environment_policy.set.JACKSTAY_AGENT=" + tomlString("1"),
 }
 
 // codexWorktreeConfig are the worktree entries Codex reads configuration

@@ -64,9 +64,15 @@ func TestApproveAndReject(t *testing.T) {
 	if got.Choice != "approve" || got.Seen != g.Subject.Digest || got.Comment != "looks good" {
 		t.Fatalf("gate %+v", got)
 	}
-	// The gate is no longer open: nothing is sent.
-	if r := cliRun(t, f.env, "approve", g.ID, "--run", f.run); r.code != 1 || !strings.Contains(r.errOut, "no open gate") {
+	// The gate is no longer open: nothing is sent, and the message says
+	// what closed it rather than that it does not exist.
+	if r := cliRun(t, f.env, "approve", g.ID, "--run", f.run); r.code != 1 ||
+		!strings.Contains(r.errOut, "no longer open") || !strings.Contains(r.errOut, "decided (approve)") {
 		t.Fatalf("second approve: %+v", r)
+	}
+	// Without --run only unsealed runs are read, and this one is sealed.
+	if r := cliRun(t, f.env, "approve", g.ID); r.code != 1 || !strings.Contains(r.errOut, "no open gate") {
+		t.Fatalf("second approve without --run: %+v", r)
 	}
 }
 
@@ -92,6 +98,10 @@ func TestReject(t *testing.T) {
 	waitStatus(t, f.home, f.run, engine.StatusFailed)
 	if c := state(t, f.home, f.run).Gates[g.ID].Comment; c != "not like this" {
 		t.Fatalf("comment %q", c)
+	}
+	// The failed run rests unsealed; a late decision is told what closed it.
+	if r := cliRun(t, f.env, "approve", g.ID, "--run", f.run); r.code != 1 || !strings.Contains(r.errOut, "decided (reject)") {
+		t.Fatalf("approve after reject: %+v", r)
 	}
 }
 

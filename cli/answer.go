@@ -111,6 +111,9 @@ func findGate(c *cmd, id, run string) (g gateJSON, code int) {
 	}
 	switch len(found) {
 	case 0:
+		if why := closedGate(c.env.Home, l, run, id); why != "" {
+			return g, c.fail("%s", why)
+		}
 		if run != "" {
 			return g, c.fail("no open gate %q in run %s", id, run)
 		}
@@ -119,6 +122,42 @@ func findGate(c *cmd, id, run string) (g gateJSON, code int) {
 		return found[0], ExitOK
 	}
 	return g, c.usage("gate %s is open in %d runs (%s): say which with --run", id, len(found), strings.Join(runs, ", "))
+}
+
+// closedGate says why gate id is not open, if a run (run, or else any
+// unsealed run) has a gate of that id that was open once: decided,
+// superseded (the engine closed it, as a straggler gate is closed when the
+// process holding the worktree exits) or expired. It returns "" when no
+// run has such a gate. A decision racing the engine's own close is
+// therefore told what happened, not that the gate does not exist.
+func closedGate(home string, l *ledgerView, run, id string) string {
+	runs := l.Runs
+	if run != "" {
+		lr, err := l.resolve(run)
+		if err != nil {
+			return ""
+		}
+		runs = []*ledgerRun{lr}
+	}
+	for _, lr := range runs {
+		if lr.Sealed && run == "" {
+			continue
+		}
+		v, err := lr.open(home)
+		if err != nil {
+			continue
+		}
+		g, ok := v.State.Gates[id]
+		if !ok || g.Status == engine.GateStatusOpen {
+			continue
+		}
+		how := string(g.Status)
+		if g.Status == engine.GateStatusDecided {
+			how = fmt.Sprintf("decided (%s)", g.Choice)
+		}
+		return fmt.Sprintf("gate %q in run %s is no longer open: %s (see: jackstay status %s)", id, lr.ID, how, lr.ID)
+	}
+	return ""
 }
 
 // gateCommand is the command that answers open gate id of kind with

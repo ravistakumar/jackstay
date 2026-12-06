@@ -106,11 +106,21 @@ func CheckCancel(s RunState) error {
 // over) and stage exists (ErrNotFound) and is not later than the stage the
 // run failed in (ErrIllegal).
 func CheckRetry(s RunState, stage string) error {
+	return CheckRetryArgs(s, RetryArgs{Stage: stage})
+}
+
+// CheckRetryArgs is CheckRetry for a retry's arguments: a fresh retry also
+// needs a stage to have been entered (before one there is no tree to
+// reset; ErrIllegal).
+func CheckRetryArgs(s RunState, args RetryArgs) error {
 	if err := checkRun(s); err != nil {
 		return err
 	}
 	if s.Status != StatusFailed {
 		return fmt.Errorf("%w: the run is %s, not failed", ErrIllegal, s.Status)
 	}
-	return checkRetryStage(s, stage)
+	if err := checkRetryFresh(s, args.Fresh); err != nil {
+		return err
+	}
+	return checkRetryStage(s, args.Stage)
 }

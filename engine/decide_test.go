@@ -106,6 +106,10 @@ func (m *sim) effects() {
 			res = EffectResult{SHA: in.Effect.Params.Head}
 		case EffectFeedback:
 			res = EffectResult{Digest: "fb-" + in.ID, Prompt: "fbp-" + in.ID}
+		case EffectSnapshot:
+			res = EffectResult{SHA: "snap-" + in.ID, Ref: "refs/jackstay/" + m.s.Run + "/failed/" + in.Effect.Params.Attempt}
+		case EffectReset:
+			res = EffectResult{SHA: in.Effect.Params.Head}
 		default:
 			m.t.Fatalf("unknown effect kind %q", in.Effect.Kind)
 		}

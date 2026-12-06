@@ -11,7 +11,7 @@ import (
 // expiry of the open gate, the end of a lost attempt's backoff, the time
 // an agent attempt's retry is scheduled for (attempt.retry_scheduled)
 // unless the visit waits on a gate, or the end of a failed effect's retry
-// backoff. It returns false if there is none.
+// backoff (a fresh retry's snapshot and reset included). It returns false if there is none.
 // Each is a journaled timestamp plus a duration, so after a restart the same
 // wake comes back, and one already past fires at once.
 func NextWake(s RunState) (time.Time, bool) {
@@ -20,6 +20,12 @@ func NextWake(s RunState) (time.Time, bool) {
 	case s.Status == StatusPreparing:
 		if e, ok := s.Effects[WorktreeEffectID]; ok && e.OutcomeSeq >= s.RetriedSeq {
 			if at, ok := effectRetryAt(e); ok {
+				wakes = append(wakes, at)
+			}
+		}
+	case s.Status == StatusRunning && s.RetryStage != "" && s.RetryFresh:
+		for _, id := range []string{RetrySnapshotEffectID(s.RetriedSeq), RetryResetEffectID(s.RetriedSeq)} {
+			if at, ok := effectRetryAt(s.Effects[id]); ok {
 				wakes = append(wakes, at)
 			}
 		}

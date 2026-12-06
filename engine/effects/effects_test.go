@@ -521,3 +521,55 @@ func TestWorktreeWaitsForTheRepositoryLock(t *testing.T) {
 	unlock()
 	wantSucceeded(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, f.worktreeSpec()))
 }
+
+// A fresh retry's snapshot keeps the failed tree under the run's failed
+// ref and is safe to repeat (the ref is kept, even after the reset); the
+// reset then brings the worktree and branch back to Head.
+func TestSnapshotThenReset(t *testing.T) {
+	f := newFixture(t)
+	f.makeWorktree(t)
+	f.s.Status = engine.StatusRunning
+	writeFile(t, f.wt, "half.txt", "half done\n")
+	snapID, resetID := engine.RetrySnapshotEffectID(9), engine.RetryResetEffectID(9)
+	snap := engine.EffectSpec{Kind: engine.EffectSnapshot, Try: 1,
+		Params: engine.EffectParams{Path: f.wt, Branch: f.branch, Attempt: "build.1.a1"}}
+	got := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, snapID, snap))
+	ref := "refs/jackstay/" + testRun + "/failed/build.1.a1"
+	if got.Result.Ref != ref || len(got.Result.SHA) != 40 {
+		t.Fatalf("snapshot = %+v", got)
+	}
+	if b := gitT(t, f.repo, "show", got.Result.SHA+":half.txt"); b != "half done" {
+		t.Fatalf("snapshot's half.txt = %q", b)
+	}
+	reset := engine.EffectSpec{Kind: engine.EffectReset, Try: 1,
+		Params: engine.EffectParams{Path: f.wt, Branch: f.branch, Head: f.base}}
+	if r := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, resetID, reset)); r.Result.SHA != f.base {
+		t.Fatalf("reset = %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.wt, "half.txt")); !os.IsNotExist(err) {
+		t.Fatalf("half.txt after the reset: %v", err)
+	}
+	// Done again (an outcome lost to a crash): the same snapshot, the
+	// same reset.
+	if again := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, snapID, snap)); again.Result.SHA != got.Result.SHA {
+		t.Fatalf("snapshot again = %+v, want %s", again, got.Result.SHA)
+	}
+	wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, resetID, reset))
+	if b := gitT(t, f.repo, "rev-parse", "refs/heads/"+f.branch); b != f.base {
+		t.Fatalf("branch at %s, want %s", b, f.base)
+	}
+}
+
+// A snapshot or reset that names another worktree or branch than the
+// run's is refused.
+func TestSnapshotOfAnotherWorktreeIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.makeWorktree(t)
+	f.s.Status = engine.StatusRunning
+	for _, spec := range []engine.EffectSpec{
+		{Kind: engine.EffectSnapshot, Try: 1, Params: engine.EffectParams{Path: f.repo, Branch: f.branch, Attempt: "a"}},
+		{Kind: engine.EffectReset, Try: 1, Params: engine.EffectParams{Path: f.wt, Branch: "main", Head: f.base}},
+	} {
+		wantFailed(t, f.x.Do(context.Background(), testRun, f.s, "retry.1."+spec.Kind, spec), false)
+	}
+}

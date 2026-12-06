@@ -39,6 +39,10 @@ func feedbackParams(s RunState, st workflow.Stage) Feedback {
 	switch {
 	case from.Reason == FromRetried:
 		f.Origin = FeedbackRetry
+		if from.Fresh {
+			f.Reason = from.Failure
+			f.Head = s.Head
+		}
 	case from.Reason == FromResult:
 		f.Origin = FeedbackResult
 		if a, ok := s.LatestAttempt(from.Stage, from.Visit); ok && a.Completion != nil {
@@ -97,7 +101,18 @@ func FeedbackText(f Feedback, tail []byte) string {
 	}
 	switch f.Origin {
 	case FeedbackRetry:
-		fmt.Fprintf(&b, "A person ran jackstay retry, which started this stage again (from %s).\n", from)
+		if f.From == nil || !f.From.Fresh {
+			fmt.Fprintf(&b, "A person ran jackstay retry, which started this stage again (from %s).\n", from)
+			break
+		}
+		fmt.Fprintf(&b, "A person ran jackstay retry --fresh, which started this stage again (from %s) in a new session.\n", from)
+		if f.Reason != "" {
+			fmt.Fprintf(&b, "\nThe run had failed: %s\n", f.Reason)
+		}
+		fmt.Fprintf(&b, "\nThe worktree was reset to %s, where this stage starts; untracked files were removed.\n", f.Head)
+		if f.From.Snapshot != "" {
+			fmt.Fprintf(&b, "The tree the failed attempt left is kept as the commit %s; read it with git (git show, git diff %s).\n", f.From.Snapshot, f.From.Snapshot)
+		}
 	case FeedbackResult:
 		fmt.Fprintf(&b, "Stage visit %s sent the run back here with its result: %s.\n", from, resultWords(f.Result))
 		if f.Summary != "" {

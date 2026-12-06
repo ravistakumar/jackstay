@@ -17,6 +17,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/id"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
 // Tuning of the inbox's housekeeping. Variables, so tests can change them;
@@ -370,6 +371,10 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 		}
 	}
 
+	if c.Type == engine.CmdRunRetry && invalid == nil {
+		invalid = stragglerRefusal(in.home, c.Run)
+	}
+
 	var reply engine.Reply
 	var err error
 	if invalid != nil {
@@ -557,4 +562,22 @@ func (in *inbox) removeSealedEnv() {
 			in.logf("daemon: removing %s: %v", p, err)
 		}
 	}
+}
+
+// stragglerRefusal refuses a retry of run while a process one of its
+// attempts started still holds the attempt's child.lock: it may still
+// change the worktree that the retry, fresh or not, would work in. A run
+// with a live attempt is not failed, so the engine refuses it anyway.
+func stragglerRefusal(home, run string) error {
+	if run == "" || run != filepath.Base(run) || strings.ContainsAny(run, `*?[\`) || strings.HasPrefix(run, ".") {
+		return nil // not a run's name: the engine rejects it as unknown
+	}
+	held, err := supervisor.HeldChildLocks(home, run)
+	switch {
+	case err != nil:
+		return fmt.Errorf("cannot check the run's attempts for processes still running: %v", err)
+	case len(held) > 0:
+		return fmt.Errorf("a process the run started still holds %s and may still change its worktree; stop it first (find it with: lsof %s)", held[0], held[0])
+	}
+	return nil
 }

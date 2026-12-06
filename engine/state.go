@@ -291,6 +291,11 @@ type RunState struct {
 	// entered. RetriedSeq is the seq of the latest run.retried.
 	RetryStage string
 	RetriedSeq uint64
+	// RetryFresh says the pending retry is fresh (RunRetried.Fresh), and
+	// RetryFailure is the reason the run had failed, for its feedback;
+	// both until the visit is entered.
+	RetryFresh   bool
+	RetryFailure string
 
 	// Artifacts maps artifact names to their latest blob.
 	Artifacts map[string]blob.Ref

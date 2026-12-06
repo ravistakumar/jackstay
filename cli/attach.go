@@ -380,10 +380,14 @@ func describe(r journal.Record) string {
 	case engine.EventRunRetried:
 		var d engine.RunRetried
 		json.Unmarshal(r.Data, &d)
-		if d.Stage != "" {
-			return "run retried from stage " + d.Stage
+		line := "run retried"
+		if d.Fresh {
+			line = "run retried fresh"
 		}
-		return "run retried"
+		if d.Stage != "" {
+			line += " from stage " + d.Stage
+		}
+		return line
 	case engine.EventRunCancelRequested:
 		return "run cancel requested by " + actorName(r.Actor)
 	case engine.EventRunCancelled:

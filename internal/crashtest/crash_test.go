@@ -540,3 +540,82 @@ func TestCrashLedgerWriteFailure(t *testing.T) {
 		})
 	}
 }
+
+// A daemon killed during jackstay retry --fresh, once the snapshot is made
+// but not journaled (effect.after_do of the snapshot), or once it is
+// journaled and the reset is about to run (effect.before_do of the reset),
+// loses nothing: the snapshot ref keeps the failed tree, the next daemon
+// does what is not journaled as done, and the run converges with the tree
+// reset (the failed attempt's file is in no commit).
+func TestCrashRetryFresh(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the crash suite runs real processes; skipped with -short")
+	}
+	for _, spec := range []string{"effect.after_do@1", "effect.before_do@2"} {
+		t.Run(spec, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			mark := filepath.Join(t.TempDir(), "failed-once")
+			wf := strings.Replace(fixtureWorkflow, `"echo x >> build.txt"`,
+				`"if [ -f `+mark+` ]; then echo x >> build.txt; else touch `+mark+`; echo half > half.txt; exit 3; fi"`, 1)
+			w.waitStarted(w.startDaemon())
+			d := w.driver()
+			c, run := w.sendCreateWorkflow("fresh retry", wf, nil)
+			d.cmds[run] = []string{c.ID}
+			w.eventually(driveTimeout, "the run to fail", func() bool { return w.state(run).Status == engine.StatusFailed })
+			s := w.state(run)
+			if _, err := os.Stat(filepath.Join(s.Worktree, "half.txt")); err != nil {
+				t.Fatalf("the failed attempt left no half.txt: %v", err)
+			}
+			if !w.killDaemon() {
+				t.Fatal("no daemon to kill")
+			}
+
+			log := filepath.Join(t.TempDir(), "failpoints.log")
+			p := w.startDaemon("JACKSTAY_FAILPOINT="+spec, "JACKSTAY_FAILPOINT_LOG="+log)
+			w.waitStarted(p)
+			r := w.send(engine.CmdRunRetry, run, engine.RetryArgs{Fresh: true})
+			d.cmds[run] = append(d.cmds[run], r.ID)
+			w.eventually(driveTimeout, "the failpoint to fire", p.exited)
+			if !p.killedBySIGKILL() {
+				t.Fatalf("the daemon ended with %v, want SIGKILL at %s\n%s", p.cmd.ProcessState, spec, w.diag(run))
+			}
+			s = w.state(run)
+			seq := s.RetriedSeq
+			snap := s.Effects[engine.RetrySnapshotEffectID(seq)]
+			ref := "refs/jackstay/" + run + "/failed/build.1.a1"
+			if got := w.git("show", ref+":half.txt"); got != "half" {
+				t.Fatalf("the snapshot's half.txt = %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(s.Worktree, "half.txt")); err != nil {
+				t.Fatalf("the worktree was reset before the kill: %v", err)
+			}
+			switch spec {
+			case "effect.after_do@1":
+				if snap.Status != engine.EffectStatusRequested {
+					t.Fatalf("snapshot %s, want requested (its outcome lost)", snap.Status)
+				}
+			default:
+				if e := s.Effects[engine.RetryResetEffectID(seq)]; snap.Status != engine.EffectStatusSucceeded || e.Status != engine.EffectStatusRequested {
+					t.Fatalf("snapshot %s and reset %s, want succeeded and requested", snap.Status, e.Status)
+				}
+			}
+
+			d.finish()
+			w.converged(run, d.cmds[run], expect{})
+			s = w.state(run)
+			if s.Effects[engine.RetrySnapshotEffectID(seq)].Result.Ref != ref || s.Visits["build"] != 2 {
+				t.Fatalf("after the retry: snapshot %+v, visits %v", s.Effects[engine.RetrySnapshotEffectID(seq)], s.Visits)
+			}
+			if _, err := os.Stat(filepath.Join(s.Worktree, "half.txt")); !os.IsNotExist(err) {
+				t.Fatalf("half.txt after the reset: %v", err)
+			}
+			if out := w.git("log", "--format=%H", s.Created.BaseCommit+".."+s.Created.Branch, "--", "half.txt"); out != "" {
+				t.Fatalf("half.txt was committed: %s", out)
+			}
+			if got := w.git("show", ref+":half.txt"); got != "half" {
+				t.Fatalf("the snapshot's half.txt after the retry = %q", got)
+			}
+		})
+	}
+}

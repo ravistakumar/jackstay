@@ -123,7 +123,15 @@ func decideRunning(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 			return ds
 		}
 		st, _, _ := s.Workflow.Stage(s.RetryStage)
-		return enter(s, st, &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: FromRetried})
+		from := &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: FromRetried}
+		if s.RetryFresh {
+			ds, ref, done := freshStep(s, now)
+			if !done {
+				return ds
+			}
+			from.Fresh, from.Failure, from.Snapshot = true, s.RetryFailure, ref
+		}
+		return enter(s, st, from)
 	}
 	switch s.Phase {
 	case PhaseSucceeded:
@@ -405,6 +413,28 @@ func commitStep(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 		out = s.Head
 	}
 	return []journal.Draft{stageDraft(EventStageSucceeded, st.ID, s.Visit, StageSucceeded{OutputCommit: out})}
+}
+
+// freshStep drives a fresh retry's effects: the snapshot of the failed
+// tree, then the reset to the run's head. Each is journaled before it is
+// done and named by the retry's seq, so a crash between them keeps the
+// snapshot and redoes only what is not journaled as done; the reset is not
+// requested until the snapshot has succeeded. done reports both have, with
+// the snapshot's ref.
+func freshStep(s RunState, now time.Time) (ds []journal.Draft, ref string, done bool) {
+	cur := s.Workflow.Stages[s.Stage]
+	att := VisitID(cur.ID, s.Visit)
+	if a, ok := s.LatestAttempt(cur.ID, s.Visit); ok {
+		att = a.ID
+	}
+	ds, res, done := effectStep(s, now, RetrySnapshotEffectID(s.RetriedSeq), EffectSpec{Kind: EffectSnapshot,
+		Params: EffectParams{Path: s.Worktree, Branch: s.Created.Branch, Attempt: att}}, "", 0)
+	if !done {
+		return ds, "", false
+	}
+	ds, _, done = effectStep(s, now, RetryResetEffectID(s.RetriedSeq), EffectSpec{Kind: EffectReset,
+		Params: EffectParams{Path: s.Worktree, Branch: s.Created.Branch, Head: s.Head}}, "", 0)
+	return ds, res.Ref, done
 }
 
 // effectStep drives an effect the visit needs before it can go on. It

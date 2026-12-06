@@ -86,6 +86,12 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 	}()
 	switch spec.Kind {
 	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial, engine.EffectGateCheck:
+	case engine.EffectSnapshot, engine.EffectReset:
+		// The run's own worktree and branch only.
+		if p := spec.Params; p.Path != s.Worktree || p.Branch != s.Created.Branch {
+			return failed(fmt.Sprintf("effects: the %s effect names %s on %s, not the run's worktree %s on %s",
+				spec.Kind, p.Path, p.Branch, s.Worktree, s.Created.Branch), false)
+		}
 	case engine.EffectFeedback:
 		// No git: it reads blobs and stores two more.
 		res, err := x.feedback(run, spec)
@@ -119,6 +125,12 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 			res, err = x.material(ctx, repo, spec)
 		case engine.EffectGateCheck:
 			res, err = gateCheck(ctx, x.opt.GitTemp, repo, s, spec)
+		case engine.EffectSnapshot:
+			res, err = snapshotFailed(ctx, x.opt.GitTemp, repo, run, spec)
+		case engine.EffectReset:
+			p := spec.Params
+			err = gitws.ResetHard(ctx, x.opt.GitTemp, repo, p.Path, p.Branch, p.Head)
+			res = engine.EffectResult{SHA: p.Head}
 		}
 		if err == nil {
 			fpAfterDo.Hit()
@@ -249,6 +261,18 @@ func gateCheck(ctx context.Context, tmp, repo string, s engine.RunState, spec en
 		return engine.EffectResult{}, err
 	}
 	return engine.EffectResult{SHA: tip}, nil
+}
+
+// snapshotFailed keeps the failed tree before a fresh retry's reset
+// (gitws.SnapshotFailed: create-only, so a repeat after a crash, or after
+// the reset, returns the first snapshot).
+func snapshotFailed(ctx context.Context, tmp, repo, run string, spec engine.EffectSpec) (engine.EffectResult, error) {
+	p := spec.Params
+	sha, err := gitws.SnapshotFailed(ctx, tmp, repo, p.Path, p.Branch, run, p.Attempt)
+	if err != nil {
+		return engine.EffectResult{}, err
+	}
+	return engine.EffectResult{SHA: sha, Ref: "refs/jackstay/" + run + "/failed/" + p.Attempt}, nil
 }
 
 // commit makes the stage's harness commit, or finds it made under any of

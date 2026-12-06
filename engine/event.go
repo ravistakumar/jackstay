@@ -90,6 +90,17 @@ const (
 	// Feedback. Result: Digest (the feedback's blob), Prompt (the visit
 	// prompt's blob).
 	EffectFeedback = "feedback"
+	// EffectSnapshot keeps the worktree of a failed run, before a fresh
+	// retry resets it, as a commit on the branch tip under
+	// refs/jackstay/<run>/failed/<attempt> (create-only: a ref already there
+	// is kept). Run-level. Params: Path, Branch, Attempt (the failed
+	// attempt, or the visit with none). Result: SHA, Ref.
+	EffectSnapshot = "snapshot"
+	// EffectReset resets the worktree and the run branch to Head (the run's
+	// head, the fresh visit's input commit) and removes untracked files.
+	// Run-level; requested once the snapshot succeeded. Params: Path,
+	// Branch, Head. Result: SHA (Head).
+	EffectReset = "reset"
 )
 
 // Gate kinds: the Kind of a [GateOpened].
@@ -207,6 +218,13 @@ func AttemptID(stage string, visit, n int) string {
 // WorktreeEffectID is the ID of the effect that creates the run's worktree.
 const WorktreeEffectID = "run.worktree"
 
+// RetrySnapshotEffectID and RetryResetEffectID name the effects of the fresh
+// retry journaled at seq: "retry.12.snapshot", "retry.12.reset".
+func RetrySnapshotEffectID(seq uint64) string { return fmt.Sprintf("retry.%d.snapshot", seq) }
+
+// RetryResetEffectID: see RetrySnapshotEffectID.
+func RetryResetEffectID(seq uint64) string { return fmt.Sprintf("retry.%d.reset", seq) }
+
 // CommitEffectID names the commit effect of a command stage visit:
 // "verify.2.commit".
 func CommitEffectID(stage string, visit int) string { return VisitID(stage, visit) + ".commit" }
@@ -289,8 +307,15 @@ type RunFailed struct {
 // RunRetried is appended by the command handler for "jackstay retry". It
 // re-enters Stage with a new visit; an empty Stage means the stage the run
 // failed in. If the worktree was never made, the run goes back to preparing.
+//
+// Fresh ("jackstay retry --fresh") first keeps the failed tree as a
+// snapshot (EffectSnapshot, under refs/jackstay/<run>/failed/<attempt>) and
+// then resets the worktree to the run's head, the new visit's input commit
+// (EffectReset); the visit's StageFrom says so, and an agent stage starts a
+// new session. A fresh retry needs a stage to have been entered.
 type RunRetried struct {
 	Stage string `json:"stage,omitempty"`
+	Fresh bool   `json:"fresh,omitempty"`
 }
 
 // RunCancelRequested is appended by the command handler for "jackstay
@@ -336,11 +361,17 @@ type StageEntered struct {
 // Reason is the failure's reason for an on_fail or on_reject loop (with
 // Class its failure class), FromResult for an on_result loop, and
 // FromRetried for a retry.
+//
+// A fresh retry's StageFrom has Fresh, Failure (why the run had failed)
+// and Snapshot (the ref that keeps the failed tree).
 type StageFrom struct {
-	Stage  string `json:"stage"`
-	Visit  int    `json:"visit"`
-	Reason string `json:"reason,omitempty"`
-	Class  string `json:"class,omitempty"`
+	Stage    string `json:"stage"`
+	Visit    int    `json:"visit"`
+	Reason   string `json:"reason,omitempty"`
+	Class    string `json:"class,omitempty"`
+	Fresh    bool   `json:"fresh,omitempty"`
+	Failure  string `json:"failure,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // The Reason of a StageFrom that is not a failure.
@@ -718,6 +749,8 @@ type EffectParams struct {
 	Missing []string `json:"missing,omitempty"`
 	// Feedback: why an agent stage visit after the first started.
 	Feedback *Feedback `json:"feedback,omitempty"`
+	// Snapshot: the attempt whose tree it keeps.
+	Attempt string `json:"attempt,omitempty"`
 }
 
 // StageResult is the latest result of a command stage, as a gate shows it.
@@ -756,6 +789,8 @@ type EffectResult struct {
 	// Feedback: the digest of the visit prompt (VisitPrompt), which
 	// continues the stage's earlier session.
 	Prompt string `json:"prompt,omitempty"`
+	// Snapshot: the ref that keeps the failed tree.
+	Ref string `json:"ref,omitempty"`
 }
 
 // EffectSucceeded records an effect's success.
@@ -861,4 +896,7 @@ type Feedback struct {
 	Result    map[string]string `json:"result,omitempty"`
 	Summary   string            `json:"summary,omitempty"`
 	Artifacts []string          `json:"artifacts,omitempty"`
+	// A fresh retry (From.Fresh): the commit the worktree was reset to.
+	// Reason is why the run had failed.
+	Head string `json:"head,omitempty"`
 }

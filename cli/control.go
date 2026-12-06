@@ -32,23 +32,36 @@ func cancelCmd(c *cmd, args []string) int {
 	return ExitOK
 }
 
-// retryCmd is `jackstay retry`.
+// retryCmd is `jackstay retry [--fresh] <run> [stage]`. The stage may also
+// be given as --stage. --fresh keeps the failed tree under
+// refs/jackstay/<run>/failed/<attempt>, resets the worktree to where the
+// stage starts, and starts an agent stage in a new session.
 func retryCmd(c *cmd, args []string) int {
 	fs := c.flags()
 	stage := fs.String("stage", "", "")
+	fresh := fs.Bool("fresh", false, "")
 	pos, err := c.parse(fs, args)
-	if err != nil || len(pos) != 1 {
-		return c.usage("name one run")
+	switch {
+	case err != nil:
+		return c.usage("%v", err)
+	case len(pos) == 2 && *stage == "":
+		*stage = pos[1]
+	case len(pos) != 1:
+		return c.usage("name one run, and at most one stage")
 	}
 	run := c.runID(pos[0])
-	_, reply, code := c.send(engine.CmdRunRetry, run, engine.RetryArgs{Stage: *stage})
+	_, reply, code := c.send(engine.CmdRunRetry, run, engine.RetryArgs{Stage: *stage, Fresh: *fresh})
 	if reply == nil {
 		return code
 	}
 	if !reply.OK {
 		return c.rejected(reply)
 	}
-	c.out("retried %s", run)
+	if *fresh {
+		c.out("retried %s (fresh)", run)
+	} else {
+		c.out("retried %s", run)
+	}
 	return ExitOK
 }
 

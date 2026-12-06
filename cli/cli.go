@@ -220,7 +220,7 @@ func init() {
 		"log":     {logCmd, "jackstay log [--raw] <run>", "print a run's journal"},
 		"verify":  {verifyCmd, "jackstay verify [--repo DIR] [--ref REF] [run]", "check the journals, blobs and commits"},
 		"cancel":  {cancelCmd, "jackstay cancel <run> [--reason TEXT]", "cancel a run"},
-		"retry":   {retryCmd, "jackstay retry <run> [--stage STAGE]", "retry a failed run"},
+		"retry":   {retryCmd, "jackstay retry [--fresh] <run> [stage]", "retry a failed run"},
 		"up":      {upCmd, "jackstay up", "start the daemon"},
 		"down":    {downCmd, "jackstay down", "stop the daemon and keep it stopped"},
 		"clean":   {cleanCmd, "jackstay clean [--all] [--force] [--dry-run] [run...]", "remove the worktrees, refs and merged branches of runs that have ended"},

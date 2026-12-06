@@ -226,7 +226,9 @@ func firstAttempt(s RunState, st workflow.Stage, now time.Time) []journal.Draft 
 		return ds
 	}
 	spec.Feedback = res.Digest
-	if st.Session == workflow.SessionFresh {
+	if st.Session == workflow.SessionFresh || s.From != nil && s.From.Fresh {
+		// A fresh retry starts a new session too: the old one remembers a
+		// tree the reset has thrown away.
 		return requestAgent(st, s.Visit, 1, spec, "")
 	}
 	prev, ok := s.LatestAttempt(st.ID, s.Visit-1)

@@ -106,9 +106,11 @@ type CancelArgs struct {
 }
 
 // RetryArgs are the arguments of run.retry; an empty Stage means the stage
-// the run failed in.
+// the run failed in. Fresh resets the worktree before the visit (see
+// RunRetried).
 type RetryArgs struct {
 	Stage string `json:"stage,omitempty"`
+	Fresh bool   `json:"fresh,omitempty"`
 }
 
 // Reply answers a command. It is built from the command's journaled
@@ -370,10 +372,10 @@ func (a *actor) commandDraft(c Command, now time.Time) (journal.Draft, error) {
 		if err := decodeArgs(c.Args, &args); err != nil {
 			return d, err
 		}
-		if err := CheckRetry(a.s, args.Stage); err != nil {
+		if err := CheckRetryArgs(a.s, args); err != nil {
 			return d, err
 		}
-		d.Type, d.Data = EventRunRetried, RunRetried{Stage: args.Stage}
+		d.Type, d.Data = EventRunRetried, RunRetried{Stage: args.Stage, Fresh: args.Fresh}
 	default:
 		return d, fmt.Errorf("%w: unknown command type %q", ErrBadCommand, c.Type)
 	}

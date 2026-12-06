@@ -285,6 +285,13 @@ func applyRunRetried(s *RunState, r journal.Record, d RunRetried) error {
 	if err := checkRetryStage(*s, d.Stage); err != nil {
 		return illegal(r, "%v", err)
 	}
+	if err := checkRetryFresh(*s, d.Fresh); err != nil {
+		return illegal(r, "%v", err)
+	}
+	s.RetryFresh, s.RetryFailure = d.Fresh, ""
+	if d.Fresh {
+		s.RetryFailure = s.Reason
+	}
 	s.Reason = ""
 	s.RetriedSeq = r.Seq
 	s.Loops = map[string]int{}
@@ -297,6 +304,15 @@ func applyRunRetried(s *RunState, r journal.Record, d RunRetried) error {
 	s.RetryStage = d.Stage
 	if s.RetryStage == "" {
 		s.RetryStage = s.Workflow.Stages[s.Stage].ID
+	}
+	return nil
+}
+
+// checkRetryFresh checks that a fresh retry has a tree to reset: a stage
+// was entered.
+func checkRetryFresh(s RunState, fresh bool) error {
+	if fresh && s.Stage < 0 {
+		return fmt.Errorf("%w: no stage was entered, so there is no worktree to reset; retry without --fresh", ErrIllegal)
 	}
 	return nil
 }
@@ -437,6 +453,17 @@ func applyStageEntered(s *RunState, r journal.Record, d StageEntered) error {
 	if open := s.OpenGates(); len(open) > 0 {
 		return illegal(r, "gate %s is still open", open[0])
 	}
+	fresh := d.From != nil && d.From.Fresh
+	switch {
+	case fresh && !s.RetryFresh:
+		return illegal(r, "the visit says it is a fresh retry's, but no fresh retry is pending")
+	case s.RetryFresh && !fresh:
+		return illegal(r, "a fresh retry is pending, but the visit does not say it is fresh")
+	case s.RetryFresh:
+		if e := s.Effects[RetryResetEffectID(s.RetriedSeq)]; e.Status != EffectStatusSucceeded {
+			return illegal(r, "the fresh retry's reset %s has not succeeded", RetryResetEffectID(s.RetriedSeq))
+		}
+	}
 	// An automatic loop back, from a failed stage or on a result, counts
 	// against its cap; a rejection (a person's choice) and a retry do not.
 	automatic := s.Phase == PhaseFailed && s.FailClass != ClassRejected ||
@@ -453,6 +480,7 @@ func applyStageEntered(s *RunState, r journal.Record, d StageEntered) error {
 		s.From, s.Back = &from, &from
 	}
 	s.RetryStage = ""
+	s.RetryFresh, s.RetryFailure = false, ""
 	s.Visits[st.ID] = r.Visit
 	return nil
 }
@@ -989,6 +1017,9 @@ func applyEffectRequested(s *RunState, r journal.Record, d EffectRequested) erro
 			return err
 		}
 	}
+	if err := checkRetryEffect(s, r, d); err != nil {
+		return err
+	}
 	prev, exists := s.Effects[r.Effect]
 	switch {
 	case !exists && d.Try != 1:
@@ -1002,6 +1033,30 @@ func applyEffectRequested(s *RunState, r journal.Record, d EffectRequested) erro
 	hashes := append(slices.Clip(prev.RequestedHashes), r.Hash)
 	s.Effects[r.Effect] = Effect{ID: r.Effect, Stage: r.Stage, Visit: r.Visit, Spec: d, Status: EffectStatusRequested,
 		RequestedHashes: hashes}
+	return nil
+}
+
+// checkRetryEffect checks a fresh retry's effects: run-level, while that
+// retry is pending, under its IDs, and the reset only once the snapshot
+// succeeded.
+func checkRetryEffect(s *RunState, r journal.Record, d EffectRequested) error {
+	if d.Kind != EffectSnapshot && d.Kind != EffectReset {
+		return nil
+	}
+	want := RetrySnapshotEffectID(s.RetriedSeq)
+	if d.Kind == EffectReset {
+		want = RetryResetEffectID(s.RetriedSeq)
+	}
+	switch {
+	case r.Stage != "":
+		return illegal(r, "a %s effect is run-level, not of a stage", d.Kind)
+	case s.Status != StatusRunning || !s.RetryFresh:
+		return illegal(r, "a %s effect needs a pending fresh retry", d.Kind)
+	case r.Effect != want:
+		return illegal(r, "the pending fresh retry's %s effect is %s, not %s", d.Kind, want, r.Effect)
+	case d.Kind == EffectReset && s.Effects[RetrySnapshotEffectID(s.RetriedSeq)].Status != EffectStatusSucceeded:
+		return illegal(r, "the reset comes after the snapshot %s succeeded", RetrySnapshotEffectID(s.RetriedSeq))
+	}
 	return nil
 }
 

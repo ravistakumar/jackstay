@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ravistakumar/jackstay/daemon"
@@ -57,44 +59,122 @@ func cleanCmd(c *cmd, args []string) int {
 	}
 	code := ExitOK
 	for _, lr := range runs {
-		v, err := lr.open(c.env.Home)
-		if err != nil {
-			code = max(code, c.fail("%v", err))
-			continue
-		}
-		if why := notCleanable(c.env.Home, v.State); why != "" {
-			if *all {
-				c.out("skipped %s: it %s", lr.ID, why)
-				continue
-			}
-			code = max(code, c.refuse("%s %s; clean only takes what a run that has ended (completed or cancelled) or failed left behind", lr.ID, why))
-			continue
-		}
-		code = max(code, cleanRun(c, v.State, *force, *dry))
+		code = max(code, cleanOne(c, lr, *all, *force, *dry))
 	}
 	return code
 }
 
-// notCleanable says why the run in state s cannot be cleaned, or "". A
-// failed run whose attempt directories have a held child.lock is in use:
-// a process it started may still change its worktree.
+// cleanOne cleans the run lr. Unless dry, it first takes the repository's
+// lock, which the daemon also holds while it decides a retry of the run and
+// while it makes a worktree, and only then reads the run's state and checks
+// that it may be cleaned: a retry is either journaled before the check (the
+// run is then running, and refused) or decided after the removal (and
+// refused, the worktree being gone).
+func cleanOne(c *cmd, lr *ledgerRun, all, force, dry bool) int {
+	v, err := lr.open(c.env.Home)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	s := v.State
+	if s.Status == engine.StatusNone {
+		return cleanRefused(c, lr.ID, "has no journal yet", all)
+	}
+	if err := cleanTarget(c.env.Home, s); err != nil {
+		return c.fail("%s: %v; not cleaned", lr.ID, err)
+	}
+	gone, err := repoGone(s.Created.Repo)
+	if err != nil {
+		return c.fail("%s: %v; not cleaned", lr.ID, err)
+	}
+	if !gone && !dry {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanTimeout)
+		defer cancel()
+		unlock, err := gitws.LockRepo(ctx, daemon.LocksDir(c.env.Home), s.Created.Repo)
+		if err != nil {
+			return c.fail("%s: %v", lr.ID, err)
+		}
+		defer unlock()
+		if v, err = lr.open(c.env.Home); err != nil {
+			return c.fail("%v", err)
+		}
+		s = v.State
+	}
+	if why := notCleanable(c.env.Home, s); why != "" {
+		return cleanRefused(c, lr.ID, why, all)
+	}
+	if gone {
+		return cleanOrphan(c, s, force, dry)
+	}
+	return cleanRun(c, s, force, dry)
+}
+
+// cleanRefused says why run is not cleaned: --all skips it, naming a run
+// refuses it.
+func cleanRefused(c *cmd, run, why string, all bool) int {
+	if all {
+		c.out("skipped %s: it %s", run, why)
+		return ExitOK
+	}
+	return c.refuse("%s %s; clean only takes what a run that has ended (completed or cancelled) or failed left behind", run, why)
+}
+
+// cleanTarget checks what the journal says clean would remove before
+// anything is: the run's branch must be one jackstay makes (jackstay/…) and
+// its worktree jackstay's own directory, <home>/worktrees/<run>, the rule
+// the effects layer holds the worktree effect to. --force does not lift it.
+func cleanTarget(home string, s engine.RunState) error {
+	b := s.Created.Branch
+	rest, ok := strings.CutPrefix(b, "jackstay/")
+	switch {
+	case !ok || rest == "" || strings.Contains(b, "..") || strings.ContainsAny(b, " ~^:?*[\\") || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".lock"):
+		return fmt.Errorf("its branch %q is not one jackstay makes (jackstay/…)", b)
+	case s.Run == "" || s.Run != filepath.Base(s.Run) || strings.HasPrefix(s.Run, "."):
+		return fmt.Errorf("invalid run %q", s.Run)
+	case !inWorktrees(home, s.Run, s.Worktree):
+		return fmt.Errorf("its worktree %s is not jackstay's own directory for it (%s)", s.Worktree, filepath.Join(home, "worktrees", s.Run))
+	}
+	return nil
+}
+
+// repoGone reports whether the run's repository is gone: git says the
+// directory is not a repository, or it does not exist. Any other failure
+// (git missing, safe.directory, permissions) is an error, so the run is not
+// cleaned as an orphan on the strength of it.
+func repoGone(repo string) (bool, error) {
+	_, err := gitws.RepoRoot(repo)
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, gitws.ErrNotRepo):
+		return true, nil
+	}
+	if _, serr := os.Stat(repo); errors.Is(serr, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, fmt.Errorf("cannot read its repository %s: %v", repo, err)
+}
+
+// notCleanable says why the run in state s cannot be cleaned, or "". A run
+// that has ended, however it ended, whose attempt directories have a held
+// child.lock is in use: a process it started may still change its worktree
+// (a cancel that gave up a straggler ends the run with it still running).
 func notCleanable(home string, s engine.RunState) string {
 	switch {
-	case s.Status == engine.StatusCompleted, s.Status == engine.StatusCancelled:
-		return ""
-	case s.Status == engine.StatusFailed && len(s.LiveAttempts()) == 0:
-		held, err := supervisor.HeldChildLocks(home, s.Run)
-		if err != nil {
-			return fmt.Sprintf("failed, and cannot be checked for processes still running: %v", err)
-		}
-		if len(held) > 0 {
-			return fmt.Sprintf("failed, but a process it started still holds %s (find it with: lsof %s)", held[0], shellWord(held[0]))
-		}
-		return ""
+	case s.Status == engine.StatusCompleted, s.Status == engine.StatusCancelled,
+		s.Status == engine.StatusFailed && len(s.LiveAttempts()) == 0:
 	case s.Status == engine.StatusNone:
 		return "has no journal yet"
+	default:
+		return "is " + string(s.Status)
 	}
-	return "is " + string(s.Status)
+	held, err := supervisor.HeldChildLocks(home, s.Run)
+	if err != nil {
+		return fmt.Sprintf("is %s, and cannot be checked for processes still running: %v", s.Status, err)
+	}
+	if len(held) > 0 {
+		return fmt.Sprintf("is %s, but a process it started still holds %s (find it with: lsof %s)", s.Status, held[0], shellWord(held[0]))
+	}
+	return ""
 }
 
 // cleanRun cleans one run, or with dry says what it would do.
@@ -102,9 +182,6 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 	run, repo, wt, branch := s.Run, s.Created.Repo, s.Worktree, s.Created.Branch
 	ctx, cancel := context.WithTimeout(context.Background(), cleanTimeout)
 	defer cancel()
-	if _, err := gitws.RepoRoot(repo); err != nil {
-		return cleanOrphan(c, s, force, dry)
-	}
 	plan, err := gitws.PlanClean(ctx, repo, wt, run, branch)
 	if err != nil {
 		return c.fail("%s: %v", run, err)
@@ -133,20 +210,19 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 		cleanBranchLine(c, run, repo, branch, plan, force, verb)
 		return ExitOK
 	}
-	unlock, err := gitws.LockRepo(ctx, daemon.LocksDir(c.env.Home), repo)
-	if err != nil {
-		return c.fail("%s: %v", run, err)
-	}
-	defer unlock()
 	err = gitws.RemoveWorktree(ctx, repo, wt, run, true, branch, force)
 	if errors.Is(err, gitws.ErrDiverged) && force && inWorktrees(c.env.Home, run, wt) {
 		// The registration was rewritten, so git cannot remove the
 		// worktree. --force removes the directory (it is jackstay's own,
-		// <home>/worktrees/<run>; links in it are removed, not followed),
-		// and the clean goes on: the registration, its directory now gone,
-		// is pruned.
+		// <home>/worktrees/<run>; links in it are removed, not followed)
+		// and the run's registration (its admin dir, found by HEAD on the
+		// run's branch), never the directory the registration now names;
+		// then the clean goes on.
 		if rerr := os.RemoveAll(wt); rerr != nil {
 			return c.fail("%s: removing %s: %v", run, wt, rerr)
+		}
+		if _, ferr := gitws.ForgetRegistrations(ctx, repo, branch); ferr != nil {
+			return c.fail("%s: %v", run, ferr)
 		}
 		err = gitws.RemoveWorktree(ctx, repo, wt, run, true, branch, force)
 	}
@@ -186,7 +262,7 @@ func cleanOrphan(c *cmd, s engine.RunState, force, dry bool) int {
 		c.out("%s: nothing to clean (its repository %s is gone)", s.Run, s.Created.Repo)
 		return ExitOK
 	}
-	if !force || !inWorktrees(c.env.Home, s.Run, wt) {
+	if !force {
 		return c.fail("%s: its repository %s is gone; jackstay clean --force removes the worktree directory %s", s.Run, s.Created.Repo, wt)
 	}
 	if dry {

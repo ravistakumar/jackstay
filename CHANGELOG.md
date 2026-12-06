@@ -24,7 +24,10 @@ once it does, and the journal format is versioned on its own
   and `verify` still passes once git has dropped the branch's commits. A
   per-repository lock keeps it from racing a worktree being added. Safe to
   run twice; a clean killed midway is finished by the next (new failpoint
-  `clean.before_branch_delete`).
+  `clean.before_branch_delete`). It refuses any run a process still holds,
+  however the run ended, never runs `git worktree prune` (your own stale
+  worktrees stay registered), and checks the run under the repository's
+  lock; the daemon refuses to retry a cleaned run.
 - `jackstay retry --fresh <run> [stage]`: keeps the failed tree as
   `refs/jackstay/<run>/failed/<attempt>`, resets the worktree and branch to
   where the stage starts, and enters it with a new agent session whose
@@ -36,6 +39,9 @@ once it does, and the journal format is versioned on its own
   attempt up and the run is cancelled. A shim that dies while a process
   its step started still holds the attempt is reported as held too
   (`attempt.held` `shim_died`), so the straggler gate covers it.
+- Fixed: `jackstay run` could prune the registrations of your own
+  worktrees whose directories are missing when it recovered a stale
+  registration of its own; it now removes its own alone.
 - Fixed: `jackstay attach` panicked when the journal it followed was
   removed or replaced; it now says so and exits.
 - Fixed: a Codex usage limit's reset time (`Try again at …`) is read in

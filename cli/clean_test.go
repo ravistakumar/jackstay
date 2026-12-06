@@ -150,6 +150,115 @@ func TestCleanTamperedRegistration(t *testing.T) {
 	}
 }
 
+// The registration rewritten to name another directory that exists (one
+// of the user's, with a .git in it): clean leaves both alone; --force
+// removes jackstay's own worktree directory and nothing at the other path,
+// and the registration naming it stays for the user to look at.
+func TestCleanRegistrationPointsAtAnExistingDirectory(t *testing.T) {
+	f := newFixture(t, true)
+	wt := state(t, f.home, f.run).Worktree
+	gitfile := strings.TrimPrefix(strings.TrimSpace(string(fileBytes(filepath.Join(wt, ".git")))), "gitdir: ")
+	other := filepath.Join(t.TempDir(), "users")
+	if err := os.MkdirAll(filepath.Join(other, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(other, "keep.txt"), []byte("mine\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(gitfile, "gitdir"), []byte(filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := cliRun(t, f.env, "clean", f.run)
+	if r.code != ExitError || !strings.Contains(r.errOut, "is still there") {
+		t.Fatalf("clean: %+v", r)
+	}
+	r = cliRun(t, f.env, "clean", "--force", f.run)
+	if r.code != ExitOK {
+		t.Fatalf("clean --force: %+v", r)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("jackstay's worktree is still there: %v", err)
+	}
+	if b := fileBytes(filepath.Join(other, "keep.txt")); string(b) != "mine\n" {
+		t.Fatalf("the directory the registration named was touched: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(other, ".git")); err != nil {
+		t.Fatalf("the other directory's .git: %v", err)
+	}
+}
+
+// A cancelled run whose cancel gave up a straggler (fail at its gate)
+// may still have the process running in its worktree: clean refuses it
+// while the child.lock is held, as for a failed run. So for a completed
+// run.
+func TestCleanRefusesAnEndedRunWithAStraggler(t *testing.T) {
+	f := newFixture(t, false) // waiting at its gate
+	f.d = startDaemon(t, f.home)
+	if r := cliRun(t, f.env, "cancel", f.run); r.code != ExitOK {
+		t.Fatalf("cancel: %+v", r)
+	}
+	waitStatus(t, f.home, f.run, engine.StatusCancelled)
+	f.d.stop(t)
+	atts, _ := filepath.Glob(filepath.Join(f.home, "runs", f.run, "attempts", "*"))
+	if len(atts) == 0 {
+		t.Fatal("no attempt directory")
+	}
+	lock := holdChildLock(t, f, filepath.Base(atts[0]))
+	r := cliRun(t, f.env, "clean", f.run)
+	if r.code != ExitRefused || !strings.Contains(r.errOut, "still holds "+lock) {
+		t.Fatalf("clean of a cancelled run beside a straggler: %+v", r)
+	}
+	if r := cliRun(t, f.env, "clean", "--force", f.run); r.code != ExitRefused {
+		t.Fatalf("clean --force beside a straggler: %+v", r)
+	}
+	if _, err := os.Stat(state(t, f.home, f.run).Worktree); err != nil {
+		t.Fatalf("the worktree was removed: %v", err)
+	}
+}
+
+// A repository git cannot read for another reason than not being one (here
+// a directory it may not enter) is reported, not taken for gone: --force
+// does not remove the worktree as an orphan's.
+func TestCleanUnreadableRepoIsNotAnOrphan(t *testing.T) {
+	f := newFixture(t, true)
+	wt := state(t, f.home, f.run).Worktree
+	if err := os.Chmod(f.repo, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(f.repo, 0o755) })
+	r := cliRun(t, f.env, "clean", "--force", f.run)
+	if r.code == ExitOK || strings.Contains(r.out, "is gone") {
+		t.Fatalf("clean --force of a run whose repository git cannot read: %+v", r)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("the worktree was removed: %v", err)
+	}
+}
+
+// What clean removes comes from the journal: a branch outside jackstay/ or
+// a worktree outside <home>/worktrees/<run> is refused before anything is
+// removed, --force or not.
+func TestCleanTargetMustBeJackstays(t *testing.T) {
+	home := t.TempDir()
+	ok := engine.RunState{Run: "run_01", Worktree: filepath.Join(home, "worktrees", "run_01"),
+		Created: engine.RunCreated{Branch: "jackstay/x-ab12"}}
+	if err := cleanTarget(home, ok); err != nil {
+		t.Fatalf("jackstay's own: %v", err)
+	}
+	for name, mut := range map[string]func(*engine.RunState){
+		"branch main":        func(s *engine.RunState) { s.Created.Branch = "main" },
+		"branch prefixed":    func(s *engine.RunState) { s.Created.Branch = "jackstayx/y" },
+		"branch dotdot":      func(s *engine.RunState) { s.Created.Branch = "jackstay/../main" },
+		"worktree elsewhere": func(s *engine.RunState) { s.Worktree = t.TempDir() },
+		"another run's":      func(s *engine.RunState) { s.Worktree = filepath.Join(home, "worktrees", "run_02") },
+		"worktrees itself":   func(s *engine.RunState) { s.Worktree = filepath.Join(home, "worktrees") },
+	} {
+		s := ok
+		mut(&s)
+		if err := cleanTarget(home, s); err == nil {
+			t.Errorf("%s: accepted %+v", name, s)
+		}
+	}
+}
+
 // heldLock reports whether a daemon holds home's lock.
 func heldLock(home string) bool {
 	held, _, _ := journal.ProbeLock(home)

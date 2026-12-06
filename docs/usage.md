@@ -1737,6 +1737,14 @@ holds one of its attempts open. `--all` takes every run in the data
 directory and skips, saying so, those it may not touch. `--dry-run` says
 what would be done and does nothing.
 
+A run that has ended, however it ended, is refused while a process it
+started still holds one of its attempts open: a cancel whose straggler
+gate you answered `fail` ends the run with the process possibly still
+running in the worktree. Stop it (the refusal names the `lsof` command)
+and clean again. Clean also refuses a run whose journal names a branch
+outside `jackstay/` or a worktree other than
+`<data dir>/worktrees/<run>`; `--force` does not lift that.
+
 ```
 $ jackstay clean --dry-run 35m1
 run_01m96d0zxatnmd7pyk89qa35m1: would remove the worktree /Users/you/.jackstay/worktrees/run_01m96d0zxatnmd7pyk89qa35m1
@@ -1765,13 +1773,26 @@ run_01m96d0zxatnmd7pyk89qa35m1 note branch jackstay/build-it-35m1 not found in /
 run_01m96d0zxatnmd7pyk89qa35m1 ok  22 records, 0 anchors, sealed, 4 blobs, 1 commit
 ```
 
-A worktree whose git registration was changed by hand (it now points
-elsewhere) is reported and left alone; `--force` removes the directory,
-since it is jackstay's own (`<data dir>/worktrees/<run>`), and prunes the
-registration. If the repository itself is gone, only `--force` removes the
-worktree directory. Clean takes a lock per repository, which the daemon
-also takes to make a worktree, so the two never change the repository's
-worktrees at once.
+A worktree whose git registration was changed (it now names another
+directory, whether or not that exists) is reported and left alone.
+`--force` then removes jackstay's own directory
+(`<data dir>/worktrees/<run>`, without following links in it) and the
+run's registration (its entry under `.git/worktrees`, the one on the run's
+branch), and goes on with the refs and the branch. It never touches the
+directory the registration names, and it leaves the registrations of your
+own worktrees, including those whose directories are missing: clean never
+runs `git worktree prune`. If the repository itself is gone (git says it
+is not a repository, or the directory does not exist), only `--force`
+removes the worktree directory; a repository git cannot read for another
+reason (permissions, `safe.directory`) is reported and nothing is
+removed.
+
+A cleaned run cannot be retried: the daemon refuses `jackstay retry` of a
+run whose worktree is gone, naming clean; start a new run instead. Clean
+takes a lock per repository, which the daemon also takes to make a
+worktree and while it decides a retry, and checks the run only once it
+holds it, so a clean and a retry never interleave (a retry sent while a
+clean runs waits for it, then is refused).
 
 ### up, down
 

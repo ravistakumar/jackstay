@@ -495,6 +495,41 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	return err
 }
 
+// ForgetRegistrations removes, from repo's <common>/worktrees, the admin
+// dirs of registrations whose HEAD names branch, which must be a run's
+// (jackstay/…). It is `jackstay clean --force` for a worktree whose
+// registration was rewritten to name another directory: once jackstay's own
+// directory is removed, the registration is the run's leftover (git would
+// keep the branch checked out there), and the directory it now names is
+// left as it is. Each admin dir is a real directory under
+// <common>/worktrees, removed without following links. It returns how many
+// it removed.
+func ForgetRegistrations(ctx context.Context, repo, branch string) (int, error) {
+	if !strings.HasPrefix(branch, "jackstay/") {
+		return 0, fmt.Errorf("gitws: %q is not a run's branch", branch)
+	}
+	common, _, err := readRepo(ctx, repo)
+	if err != nil {
+		return 0, err
+	}
+	regs, err := readRegistrations(common)
+	if err != nil {
+		return 0, err
+	}
+	root := filepath.Join(common, "worktrees")
+	n := 0
+	for _, r := range regs {
+		if headRef(r.head) != "refs/heads/"+branch || filepath.Dir(r.admin) != root {
+			continue
+		}
+		if err := os.RemoveAll(r.admin); err != nil {
+			return n, fmt.Errorf("gitws: %w", err)
+		}
+		n++
+	}
+	return n, nil
+}
+
 // fpBeforeBranchDelete is hit by RemoveWorktree once the worktree and the
 // run's refs are gone, before the branch is looked at: a `jackstay clean`
 // killed there is finished by the next.

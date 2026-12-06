@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -148,5 +150,52 @@ func TestRetryRefusedBesideAStraggler(t *testing.T) {
 	os.Remove(lock)
 	if r := cliRun(t, f.env, "retry", f.run); r.code != ExitOK {
 		t.Fatalf("retry once the lock is free: %+v", r)
+	}
+}
+
+// A run that was cleaned has no worktree: a retry is refused, naming clean,
+// rather than entering a stage on a removed worktree.
+func TestRetryRefusedAfterClean(t *testing.T) {
+	f := failedRun(t)
+	if r := cliRun(t, f.env, "clean", f.run); r.code != ExitOK {
+		t.Fatalf("clean: %+v", r)
+	}
+	f.d = startDaemon(t, f.home)
+	for _, args := range [][]string{{"retry", f.run}, {"retry", "--fresh", f.run}} {
+		r := cliRun(t, f.env, args...)
+		if r.code == ExitOK || !strings.Contains(r.errOut, "jackstay clean") {
+			t.Fatalf("%v after clean: %+v", args, r)
+		}
+	}
+	if st := state(t, f.home, f.run).Status; st != engine.StatusFailed {
+		t.Fatalf("status %s after the refusals", st)
+	}
+}
+
+// The retry is decided under the repository's lock, the one clean holds
+// while it checks and removes: a retry sent while clean holds it waits for
+// it, so the two never interleave.
+func TestRetryWaitsForTheRepositoryLock(t *testing.T) {
+	f := failedRun(t)
+	unlock, err := gitws.LockRepo(t.Context(), daemon.LocksDir(f.home), f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.d = startDaemon(t, f.home)
+	done := make(chan result, 1)
+	go func() { done <- cliRun(t, f.env, "retry", f.run) }()
+	time.Sleep(1500 * time.Millisecond)
+	if s := state(t, f.home, f.run); s.RetriedSeq != 0 || s.Visits["build"] != 1 {
+		unlock()
+		t.Fatalf("the retry went ahead while the repository was locked: %s, visits %v", s.Status, s.Visits)
+	}
+	unlock()
+	select {
+	case r := <-done:
+		if r.code != ExitOK {
+			t.Fatalf("retry once the lock is free: %+v", r)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("retry did not finish once the lock was free")
 	}
 }

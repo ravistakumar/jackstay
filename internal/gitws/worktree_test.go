@@ -938,3 +938,23 @@ func TestEnsureWorktreeLosesARaceToAnotherAdd(t *testing.T) {
 		t.Errorf("%d worktrees listed, want 2", n)
 	}
 }
+
+// ForgetRegistrations removes only registrations on the run's branch, and
+// only for a run's branch.
+func TestForgetRegistrations(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	mine := filepath.Join(t.TempDir(), "mine")
+	gitT(t, r.repo, "worktree", "add", "-q", "-b", "users-branch", mine)
+	if _, err := ForgetRegistrations(t.Context(), r.repo, "users-branch"); err == nil {
+		t.Fatal("a branch outside jackstay/ was accepted")
+	}
+	n, err := ForgetRegistrations(t.Context(), r.repo, r.wt.Branch)
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	out := gitT(t, r.repo, "worktree", "list", "--porcelain")
+	if strings.Contains(out, r.wt.Branch) || !strings.Contains(out, "users-branch") {
+		t.Fatalf("after forgetting the run's registration:\n%s", out)
+	}
+}

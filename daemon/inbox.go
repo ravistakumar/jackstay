@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/id"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
@@ -374,6 +375,20 @@ func (in *inbox) submit(name string, c mailbox.Command, uid uint32) (kept, stop 
 	if c.Type == engine.CmdRunRetry && invalid == nil {
 		invalid = stragglerRefusal(in.home, c.Run)
 	}
+	if c.Type == engine.CmdRunRetry && invalid == nil {
+		// Held until the retry is journaled (or refused) and answered:
+		// jackstay clean takes the same lock before it checks the run and
+		// removes its worktree, so the two never interleave.
+		unlock, refusal, err := in.retryGuard(c.Run)
+		if err != nil {
+			in.retryLater(name, c.ID, err)
+			return true, false
+		}
+		if unlock != nil {
+			defer unlock()
+		}
+		invalid = refusal
+	}
 
 	var reply engine.Reply
 	var err error
@@ -562,6 +577,51 @@ func (in *inbox) removeSealedEnv() {
 			in.logf("daemon: removing %s: %v", p, err)
 		}
 	}
+}
+
+// retryLockWait bounds how long a retry waits for its repository's lock,
+// which jackstay clean holds while it cleans; past it the command is tried
+// again later.
+var retryLockWait = 10 * time.Second
+
+// retryGuard takes the lock of the failed run's repository (the lock
+// jackstay clean takes) and refuses the retry if the run's worktree, made
+// before it failed, is gone: jackstay clean removed it (and perhaps the
+// branch), and a retry would enter a stage on nothing. The caller holds the
+// returned unlock until the retry is journaled. A run that is not failed,
+// or failed before its worktree was made, is left to the engine.
+func (in *inbox) retryGuard(run string) (unlock func(), refusal, err error) {
+	s, ok := in.eng.State(run)
+	if !ok || s.Status != engine.StatusFailed {
+		return nil, nil, nil
+	}
+	if e, ok := s.Effects[engine.WorktreeEffectID]; !ok || e.Status != engine.EffectStatusSucceeded {
+		return nil, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(in.ctx, retryLockWait)
+	defer cancel()
+	unlock, err = gitws.LockRepo(ctx, LocksDir(in.home), s.Created.Repo)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return nil, nil, fmt.Errorf("daemon: waiting for the lock of %s (is jackstay clean running?): %w", s.Created.Repo, err)
+	case err != nil:
+		// The repository cannot be read (gone, say): nothing can clean it
+		// either, and the retry fails on its own if the worktree is gone.
+		return nil, worktreeGone(s), nil
+	}
+	if r := worktreeGone(s); r != nil {
+		unlock()
+		return nil, r, nil
+	}
+	return unlock, nil, nil
+}
+
+// worktreeGone refuses a retry of s if its worktree directory is gone.
+func worktreeGone(s engine.RunState) error {
+	if _, err := os.Lstat(s.Worktree); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("its worktree %s is gone (jackstay clean removes it): a cleaned run cannot be retried; start a new run", s.Worktree)
+	}
+	return nil
 }
 
 // stragglerRefusal refuses a retry of run while a process one of its

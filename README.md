@@ -17,19 +17,21 @@ goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
 library only, no server, no database. Today a stage is a shell command, a
 human gate, or an agent stage run by Claude Code, by Codex or by a
-scripted test agent; a first live run of either agent is the milestone in
-progress.
+scripted test agent.
 
-> **Status: early, not yet released. The Claude Code and Codex runners are
-> built and tested against recorded transcripts and stand-in programs;
-> neither has yet been run live.** Milestone 1, the durable core, works end
-> to end: command stages, human gates, commits, crash recovery and
-> `verify`. Milestone 2, which runs Claude Code and Codex as stages, is in
-> progress: agent stages run end to end through the tool server,
-> artifacts, notes and gates, an agent that crashes or stops early is
-> resumed in its session, and both runners (`runner: claude`, `runner:
-> codex`, sandboxed per the stage's access) are tested against stand-in
-> programs; live runs come next. See
+> **Status: early, not yet released. The Claude Code and Codex runners
+> are tested on every commit against recorded transcripts and stand-in
+> programs, and have each run live only in a short smoke test.**
+> Milestone 1, the durable core, works end to end: command stages, human
+> gates, commits, crash recovery and `verify`. Milestone 2, which runs
+> Claude Code and Codex as stages, is nearly done: agent stages run end to
+> end through the tool server, artifacts, notes and gates, an agent that
+> crashes or stops early is resumed in its session, and both runners
+> (`runner: claude`, `runner: codex`) are sandboxed per the stage's
+> access. In a throwaway repository, the default pipeline ran live from
+> spec to ship (Claude Code writing, Codex reviewing) through a `kill -9`
+> of the daemon, and a probe confirmed that both sandboxes deny your
+> home's secrets and jackstay's data. See
 > [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`
@@ -132,9 +134,9 @@ from `go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`,
 `pytest.ini` or a `Makefile`; `--check CMD` names them instead. Its
 builder uses Claude Code, so `jackstay run` needs `claude` on your `PATH`;
 its reviewer runs on Codex when `codex` is on your `PATH` too, and on
-`claude` when it is not. Neither runner has yet been run against a live
-session: read "Claude Code" and "Codex" in
-[docs/usage.md](docs/usage.md) first.
+`claude` when it is not. Each runner has run live only in a short smoke
+test: read "Claude Code" and "Codex" in [docs/usage.md](docs/usage.md)
+first.
 
 **[Read the usage guide](docs/usage.md)** for every command with real
 output, the workflow reference, recovery and troubleshooting.
@@ -233,19 +235,19 @@ written so that others can build independent verifiers.
 - `jackstay retry --fresh`, which keeps the failed tree under a ref and
   starts the stage again from a clean one.
 - The Claude Code runner (`runner: claude`): command line, sandbox
-  settings per `access`, and decoding of its output. It is tested against
-  recorded transcripts and a stand-in program only.
+  settings per `access`, and decoding of its output, tested against
+  recorded transcripts and a stand-in program, and run live in a smoke
+  test (Claude Code 2.1.326).
 - The Codex runner (`runner: codex`): command line, a permissions profile
-  per `access`, resume of the same thread, and decoding of its output. It
-  is built and tested against recorded transcripts and a stand-in; not
-  yet run live.
+  per `access`, resume of the same thread, and decoding of its output,
+  tested the same way, and run live as a read-only reviewer in a smoke
+  test (Codex 0.167.0).
 
 **Not yet:**
 
-- A run with a live Claude Code or Codex session. Until then, what the
-  Codex sandbox profile denies (your home's secrets, jackstay's data
-  directory) is checked only as far as Codex loading the profile, not by
-  a real agent trying to read them.
+- Much live use: each runner has run only a short smoke test. What it
+  did not exercise (network on, Codex with write access or resuming a
+  thread, usage limits) is listed in [docs/usage.md](docs/usage.md).
 - A budget for a Codex stage: Codex reports tokens but no cost, so
   `budget_usd` is not enforced there (the run says so).
 - Release binaries.

@@ -10,6 +10,15 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- First live runs (M2 task 9), in a throwaway repository: the default
+  pipeline from spec to ship with Claude Code 2.1.326 (`haiku`) writing and
+  Codex 0.167.0 (effort `low`) reviewing, through a `kill -9` of the daemon
+  during implement (one attempt, one session, one commit) and a `retry`
+  that resumed the same Claude session; and a sandbox probe in which both
+  agents, with `access: read`, were denied `~/.ssh`, jackstay's data
+  directory and writes to the worktree, and could write the run's
+  `TMPDIR` and run `git`. Claude reported about $0.01 for the full
+  pipeline. The fixes below came out of them.
 - Found by the first live run: Claude Code makes `.claude/.cc-writes` (its
   staging directory for file writes) at the top of the worktree during a
   turn, and the check before every Claude launch refused the resumed turn

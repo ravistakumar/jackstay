@@ -531,11 +531,14 @@ attempt:
   [--max-budget-usd <left>] [--model <model>] [--effort <effort>] < prompt.md
 ```
 
-> **Not yet run live.** Everything here is built from recorded transcripts
-> of Claude Code 2.1.326 and from what its binary says, and is tested
-> against a stand-in program. No live Claude Code session has run under
-> jackstay yet; the items marked *untested live* below are where that
-> could still differ.
+> **Run live, briefly.** Everything here is built from recorded
+> transcripts of Claude Code 2.1.326 and from what its binary says, and is
+> tested against a stand-in program on every commit. It has also run live
+> (Claude Code 2.1.326, `haiku`) in a throwaway repository: spec, implement
+> and a sandbox probe, including a resume of the same session and a
+> `kill -9` of the daemon mid-stage. The problems it found are fixed
+> (see the changelog). The items marked *untested live* below
+> were not exercised by it.
 
 **Which claude.** `jackstay run` looks `claude` up once, when it creates
 the run: the first regular executable file named `claude` in an absolute
@@ -700,12 +703,15 @@ macOS and Linux.
   (it may not write `.git`).
 - Files outside the denied paths listed above, including credentials kept
   elsewhere.
+- *Seen live:* `--setting-sources=` keeps the login; the sandboxed shell
+  runs with `~/.claude` denied; under `access: read` the shell can run
+  `git` and read the worktree but not write it, cannot list `~/.ssh` or
+  the data directory, and can write the run's `TMPDIR`; `--model` and the
+  budget reach Claude; `--resume` continues the session.
 - *Untested live:* that `network: on` (`allowedDomains: ["*"]`) opens the
-  network; that the read-only worktree denial holds for `access: read`;
-  that `autoMemoryEnabled` from a `--settings` file is honoured; that the
-  `Edit(...)` deny rule covers Write and NotebookEdit; that the sandboxed
-  shell still runs with `~/.claude` denied; and that `--setting-sources=`
-  keeps the login and skips the repository's `CLAUDE.md`.
+  network; that `autoMemoryEnabled` from a `--settings` file is honoured;
+  that the `Edit(...)` deny rule covers Write and NotebookEdit; and that
+  the repository's `CLAUDE.md` is skipped.
 
 **Sessions and resumes.** jackstay chooses the session ID before launch
 and journals it; a crash, an interrupt or a clean stop without
@@ -750,14 +756,14 @@ per attempt, with the prompt on stdin:
 A resumed turn is `codex exec -C <worktree> resume <the same flags>
 <thread> -`.
 
-> **Not yet run live.** Everything here is built from recorded
-> transcripts of Codex CLI 0.167.0 (a short spike), from what its binary
-> says, and from `codex features list` loading the configuration jackstay
-> writes; it is tested against a stand-in program. No live Codex session
-> has run under jackstay yet. **In particular the sandbox profile below
-> has only been checked as far as Codex accepting it**: that it denies
-> what it says has not been watched happening. The items marked *untested
-> live* are where a live run could still differ.
+> **Run live, briefly.** Everything here is built from recorded
+> transcripts of Codex CLI 0.167.0, from what its binary says, and from
+> `codex features list` loading the configuration jackstay writes, and is
+> tested against a stand-in program on every commit. It has also run live
+> (Codex 0.167.0, effort `low`) in a throwaway repository, as the
+> reviewer of the default pipeline and in a sandbox probe, both with
+> `access: read`. The items marked *untested live* below were not
+> exercised by those runs.
 
 **Which codex.** As for `claude`: `jackstay run` looks `codex` up once,
 when it creates the run (the first regular executable file of that name in
@@ -848,14 +854,16 @@ refuses what its own agent reads.)
   `jackstay run`) is writable too, so a reviewer can build and test; the
   same rules as for Claude decide whether it can be (see "Claude Code").
 - The agent can read any file of the repository's history that git can.
-- *Untested live:* that `codex exec` and `exec resume` apply the profile
-  when no `-s` is given; that a denied path cannot be read, and that the
-  worktree stays usable inside the denied data directory (the more
-  specific entry must win); that `:workspace` keeps `.git` read-only and
-  temporary space writable; that `network.enabled` opens and closes the
-  network; that `--disable shell_snapshot` and the denied `~/.codex` do
-  not break the agent's shell; and where `-s danger-full-access` must
-  stand on a resume.
+- *Seen live* (`access: read`, a new thread): `codex exec` applies the
+  profile with no `-s`; the agent's shell cannot list `~/.ssh` or the data
+  directory, cannot write the worktree, can write the run's `TMPDIR`, and
+  can run `git` and read the worktree inside the denied data directory;
+  the shell works with `--disable shell_snapshot` and `~/.codex` denied;
+  the tool server works.
+- *Untested live:* that `exec resume` applies the profile; that
+  `:workspace` (`access: write`) keeps `.git` read-only; that
+  `network.enabled` opens and closes the network; and where
+  `-s danger-full-access` must stand on a resume.
 
 **Threads and resumes.** Codex names its own thread: jackstay learns the
 thread ID from the first line of the turn's output (`thread.started`) and
@@ -2049,11 +2057,10 @@ such processes in the step itself.
 
 Stated plainly, so you do not go looking:
 
-- **A live Claude Code or Codex run.** Both runners are built and tested
-  against recorded transcripts and stand-in programs, not yet against a
-  live session (see [Claude Code](#claude-code) and [Codex](#codex),
-  which list what could still differ). Live runs are milestone 2, in
-  progress. The design is in [design.md](design.md).
+- **Much live use.** Both runners are tested on every commit against
+  recorded transcripts and stand-in programs; live, each has run only a
+  short smoke test in a throwaway repository (see [Claude Code](#claude-code)
+  and [Codex](#codex), which list what was and was not exercised).
 - **A budget for a Codex stage.** Codex reports no cost, so `budget_usd`
   is not enforced for a stage it runs; budgets the harness enforces by
   itself are milestone 3.

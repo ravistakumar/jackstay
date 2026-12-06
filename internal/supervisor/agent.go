@@ -131,6 +131,20 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) (warnings 
 		}
 	}
 	turn.GitCommonDir, turn.DataDir, turn.HomeDir, turn.HomeLinks = common, data, home, links
+	// The run's TMPDIR is temp space the sandbox lets the agent write,
+	// resolved like the rest; one that is missing, or would open the data
+	// or home directory to writes, is left out, and the launch says so.
+	if tmp := env["TMPDIR"]; tmp != "" && turn.Policy.Access != workflow.AccessFull {
+		real, err := filepath.EvalSymlinks(tmp)
+		if err == nil {
+			err = runner.CheckTempDir(real, data, home)
+		}
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("the run's TMPDIR is not writable in the agent's sandbox: %v", err))
+		} else {
+			turn.TempDir = real
+		}
+	}
 	return warnings, nil
 }
 

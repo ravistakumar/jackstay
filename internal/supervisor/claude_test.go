@@ -355,3 +355,82 @@ func TestClaudeHomeSecretWalkCutShortWarns(t *testing.T) {
 	}
 	check("reattach", &k2)
 }
+
+// setRunEnv adds kv to the run's captured environment.
+func setRunEnv(t *testing.T, home string, kv map[string]string) {
+	t.Helper()
+	env := map[string]string{}
+	readJSONFile(t, envFile(home, agentRef.Run), &env)
+	for k, v := range kv {
+		env[k] = v
+	}
+	b, _ := json.Marshal(env)
+	if err := os.WriteFile(envFile(home, agentRef.Run), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The run's captured TMPDIR, resolved, is temp space the agent's sandbox
+// lets it write (a GOCACHE the workflow passes may point there); one that
+// holds the data directory is left out, with a launch warning.
+func TestClaudeTempDir(t *testing.T) {
+	t.Run("writable", func(t *testing.T) {
+		s, home := newSupervisor(t)
+		spec, _, _, _ := claudeSetup(t, s, home)
+		tmp := filepath.Join(t.TempDir(), "tmp-link")
+		if err := os.Symlink(t.TempDir(), tmp); err != nil {
+			t.Fatal(err)
+		}
+		setRunEnv(t, home, map[string]string{"TMPDIR": tmp + "/"})
+		var k sink
+		if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		var settings struct{ Sandbox struct{ Filesystem struct{ AllowWrite []string } } }
+		readJSONFile(t, filepath.Join(AttemptDir(home, agentRef), runner.ClaudeSettingsFile), &settings)
+		real, _ := filepath.EvalSymlinks(tmp)
+		if got := settings.Sandbox.Filesystem.AllowWrite; !slices.Equal(got, []string{real}) {
+			t.Fatalf("allowWrite %q, want [%s]", got, real)
+		}
+		if o := k.all()[0]; len(o.Warnings) != 0 {
+			t.Fatalf("warnings %q", o.Warnings)
+		}
+	})
+	t.Run("holds the data directory", func(t *testing.T) {
+		s, home := newSupervisor(t)
+		spec, _, _, _ := claudeSetup(t, s, home)
+		setRunEnv(t, home, map[string]string{"TMPDIR": filepath.Dir(home)})
+		var k sink
+		if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if b := readFile(t, filepath.Join(AttemptDir(home, agentRef), runner.ClaudeSettingsFile)); strings.Contains(b, "allowWrite") {
+			t.Fatalf("settings allow writing TMPDIR:\n%s", b)
+		}
+		if o := k.all()[0]; o.Kind != engine.ObsStarted || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], "TMPDIR") {
+			t.Fatalf("started %+v, want one warning about TMPDIR", o)
+		}
+	})
+}
+
+// Claude Code's own .claude/.cc-writes, made during a turn, does not keep
+// the resume from starting.
+func TestClaudeAttemptResumesWithOwnDir(t *testing.T) {
+	s, home := newSupervisor(t)
+	spec, work, _, _ := claudeSetup(t, s, home)
+	if err := os.MkdirAll(filepath.Join(work, runner.ClaudeOwnDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.opt.Blobs.PutBytes([]byte(engine.ResumeText(engine.ResumeInterrupted, agentRef.Run, agentRef.Stage, agentRef.Visit)), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Resume, spec.ResumePrompt = true, r.SHA256
+	var k sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if end := k.last(t); end.Kind != engine.ObsExited || end.TurnEnded != runner.ReasonOK {
+		t.Fatalf("observations %+v", k.all())
+	}
+}

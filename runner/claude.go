@@ -77,9 +77,10 @@ type claudeSandbox struct {
 }
 
 type claudeFilesystem struct {
-	DenyWrite []string `json:"denyWrite"`
-	DenyRead  []string `json:"denyRead"`
-	AllowRead []string `json:"allowRead"`
+	AllowWrite []string `json:"allowWrite,omitempty"`
+	DenyWrite  []string `json:"denyWrite"`
+	DenyRead   []string `json:"denyRead"`
+	AllowRead  []string `json:"allowRead"`
 }
 
 type claudeNetwork struct {
@@ -181,6 +182,11 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		// the agent cannot put a directory of its own in its place; git
 		// in the worktree only reads it.
 		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir, filepath.Join(t.Workdir, ".git"), dotClaude}}
+		// The run's temp space, beside the worktree (and Claude's own temp
+		// directory, which its sandbox always allows).
+		if t.TempDir != "" {
+			fs.AllowWrite = []string{t.TempDir}
+		}
 		if access == workflow.AccessRead {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
@@ -255,6 +261,11 @@ func checkClaudeTurn(t Turn) error {
 	}
 	if strings.ContainsAny(t.Workdir, "()*?[]{}\\\x00") {
 		return fmt.Errorf("runner: claude: the working directory %q cannot be named in a permission rule", t.Workdir)
+	}
+	if t.TempDir != "" {
+		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir); err != nil {
+			return fmt.Errorf("runner: claude: %w", err)
+		}
 	}
 	if t.Policy.ShellAllowList {
 		return errors.New("runner: claude: the shell allow-list mode is not supported: Claude's own sandbox holds its shell")

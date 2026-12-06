@@ -27,6 +27,8 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -83,6 +85,12 @@ type Turn struct {
 	// HomeDir is the home directory the agent runs with, under which its
 	// sandbox denies reading the usual secrets (~/.ssh and the like).
 	HomeDir string
+	// TempDir is the run's temporary directory (TMPDIR as captured when
+	// the run was created, resolved), which an agent's sandbox lets it
+	// write as temp space: a GOCACHE passed under it, say. Empty when there
+	// is none, or when it holds the data or home directory (the supervisor
+	// leaves it out then, with a warning).
+	TempDir string
 	// HomeLinks maps each of those secrets (and each path read back
 	// inside them), as a path relative to HomeDir, to its real path when
 	// that differs, as a dotfile manager's link makes it: the sandbox
@@ -221,4 +229,23 @@ func Replay(d Decoder, data []byte, upTo int64) {
 		d.Decode(data[start:end-1], end)
 		start = end
 	}
+}
+
+// CheckTempDir reports why tmp cannot be an agent's writable temp space
+// (Turn.TempDir) beside the data directory data and the home directory
+// home: it must be an absolute path that holds neither and does not lie
+// inside the data directory, or the sandbox would let the agent write the
+// journal, the inbox or the home's files. All three are compared as given,
+// without letter case (refusing more on a case-sensitive file system); the
+// supervisor passes them resolved.
+func CheckTempDir(tmp, data, home string) error {
+	switch {
+	case !filepath.IsAbs(tmp):
+		return fmt.Errorf("the temporary directory %q is not an absolute path", tmp)
+	case withinFold(data, tmp) || withinFold(tmp, data):
+		return fmt.Errorf("the temporary directory %s holds or lies in the data directory %s", tmp, data)
+	case withinFold(home, tmp):
+		return fmt.Errorf("the temporary directory %s holds the home directory %s", tmp, home)
+	}
+	return nil
 }

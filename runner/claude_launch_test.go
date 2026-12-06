@@ -536,3 +536,38 @@ func TestResolveHomeLinksStoppedBehindLink(t *testing.T) {
 		t.Fatalf("a plain mode-000 secret directory: %v", err)
 	}
 }
+
+// The run's temporary directory (its captured TMPDIR) is temp space the
+// sandbox lets the agent write, in either sandboxed access; full access has
+// no sandbox.
+func TestClaudeLaunchTempDir(t *testing.T) {
+	for _, access := range []string{workflow.AccessWrite, workflow.AccessRead} {
+		turn := claudeTurn()
+		turn.Policy.Access, turn.TempDir = access, "/var/tmp/user-T"
+		if fs := launchFilesystem(t, turn); !reflect.DeepEqual(fs.AllowWrite, []string{"/var/tmp/user-T"}) {
+			t.Errorf("%s: allowWrite %q", access, fs.AllowWrite)
+		}
+	}
+	turn := claudeTurn()
+	if fs := launchFilesystem(t, turn); fs.AllowWrite != nil {
+		t.Errorf("no TempDir: allowWrite %q", fs.AllowWrite)
+	}
+	turn.Policy.Access, turn.TempDir = workflow.AccessFull, "/var/tmp/user-T"
+	l, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn)
+	if err != nil || strings.Contains(string(l.Files[ClaudeSettingsFile]), "allowWrite") {
+		t.Errorf("full: %v\n%s", err, l.Files[ClaudeSettingsFile])
+	}
+}
+
+// A temporary directory that would open the data directory or the home to
+// writes is refused: the supervisor never passes one, and Launch does not
+// rely on that.
+func TestClaudeLaunchRefusesTempDir(t *testing.T) {
+	for _, tmp := range []string{"tmp", "/home", tHome, tData, "/"} {
+		turn := claudeTurn()
+		turn.TempDir = tmp
+		if _, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+			t.Errorf("TempDir %s: Launch: %v", tmp, err)
+		}
+	}
+}

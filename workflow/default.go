@@ -82,6 +82,28 @@ func DefaultWorkflow(c Checks) []byte {
 	return []byte(strings.Replace(defaultTemplate, "{{run}}", run.String(), 1))
 }
 
+// builtinHeader replaces the first two lines of the default workflow in
+// [BuiltinWorkflow].
+const builtinHeader = `# The built-in default pipeline, which jackstay run uses when the repository has no workflow file.
+# Its prompts are the built-in ones; jackstay init writes it out, with them, for you to edit.
+`
+
+// BuiltinWorkflow returns the workflow `jackstay run` uses when the
+// repository has no workflow file: [DefaultWorkflow] with checks c, its
+// agent stages' prompts the built-in ones (builtin:spec, builtin:implement,
+// builtin:review) instead of files under .jackstay/, and a first comment
+// saying why it is used. The run stores these bytes as its workflow.
+func BuiltinWorkflow(c Checks) []byte {
+	src := string(DefaultWorkflow(c))
+	_, rest, _ := strings.Cut(src, "\n")
+	_, rest, _ = strings.Cut(rest, "\n")
+	src = builtinHeader + rest
+	for _, n := range builtins {
+		src = strings.Replace(src, "prompt: prompts/"+n+".md", "prompt: "+BuiltinPrefix+n, 1)
+	}
+	return []byte(src)
+}
+
 // quote writes s as a double-quoted YAML scalar, escaping what
 // internal/yamlite would refuse to read raw: control characters and U+FEFF.
 // An invalid UTF-8 byte cannot be written and becomes U+FFFD.

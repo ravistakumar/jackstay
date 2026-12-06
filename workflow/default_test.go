@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +59,38 @@ func TestDefaultWorkflow(t *testing.T) {
 		}
 		if files := got.PromptFiles(); !reflect.DeepEqual(files, []string{"prompts/spec.md", "prompts/implement.md", "prompts/review.md"}) {
 			t.Errorf("DefaultWorkflow(%q): PromptFiles = %q", c.Run, files)
+		}
+	}
+}
+
+// The workflow a run uses when the repository has no workflow file is the
+// default with the checks in its verify stage and the built-in prompts in
+// place of the prompt files: it names no file, so it needs none.
+func TestBuiltinWorkflow(t *testing.T) {
+	for _, c := range []Checks{
+		{Kind: "go", Run: []string{"go build ./...", "go test ./..."}},
+		{Kind: "make", Run: []string{"make test"}},
+		{Run: []string{`echo "a: b" # c`, "tab\there"}},
+	} {
+		src := BuiltinWorkflow(c)
+		got, err := Parse("workflow.yaml", src)
+		if err != nil {
+			t.Fatalf("BuiltinWorkflow(%q) does not parse: %v\n%s", c.Run, err, src)
+		}
+		want := designWithRun(t, slices.Clone(c.Run))
+		for i, st := range want.Stages {
+			if st.Type == TypeAgent {
+				want.Stages[i].Prompt = BuiltinPrefix + st.ID
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("BuiltinWorkflow(%q) =\n%+v\nwant\n%+v\n%s", c.Run, got, want, src)
+		}
+		if files := got.PromptFiles(); len(files) != 0 {
+			t.Errorf("BuiltinWorkflow(%q): PromptFiles = %q", c.Run, files)
+		}
+		if first, _, _ := strings.Cut(string(src), "\n"); !strings.Contains(first, "no workflow file") {
+			t.Errorf("BuiltinWorkflow's first line does not say why it is used: %q", first)
 		}
 	}
 }

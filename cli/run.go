@@ -67,17 +67,21 @@ func runCmd(c *cmd, args []string) int {
 	// name is the workflow as you named it: it chooses YAML or JSON and
 	// names the file in messages. path is the file read.
 	var name string
+	var src []byte
 	path := *wfPath
 	if path == "" {
 		// .jackstay/workflow.yaml or .jackstay/workflow.json, not both.
 		path, err = workflow.Find(root)
 		if errors.Is(err, workflow.ErrNoWorkflow) {
-			return c.fail("no workflow: neither %s nor %s exists (run jackstay init to write the default one, write one yourself, or pass --workflow FILE)",
-				filepath.Join(root, ".jackstay", "workflow.yaml"), filepath.Join(root, ".jackstay", "workflow.json"))
+			if src, code = builtinWorkflow(c, root); code != ExitOK {
+				return code
+			}
+			name = "workflow.yaml"
 		} else if err != nil {
 			return c.fail("%v", err)
+		} else {
+			name = path
 		}
-		name = path
 	} else {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(c.env.Dir, path)
@@ -90,11 +94,13 @@ func runCmd(c *cmd, args []string) int {
 			path = p
 		}
 	}
-	src, err := fsread.Read(path, maxWorkflow)
-	if errors.Is(err, fs.ErrNotExist) && *wfPath == "" {
-		return c.fail("no workflow: %s does not exist (run jackstay init to write the default one, write one yourself, or pass --workflow FILE)", path)
-	} else if err != nil {
-		return c.fail("reading the workflow: %v", err)
+	if src == nil {
+		src, err = fsread.Read(path, maxWorkflow)
+		if errors.Is(err, fs.ErrNotExist) && *wfPath == "" {
+			return c.fail("no workflow: %s does not exist (run jackstay init to write the default one, write one yourself, or pass --workflow FILE)", path)
+		} else if err != nil {
+			return c.fail("reading the workflow: %v", err)
+		}
 	}
 	wf, err := workflow.Parse(name, src)
 	if err != nil {
@@ -131,6 +137,25 @@ func runCmd(c *cmd, args []string) int {
 		return ExitOK
 	}
 	return attachRun(c, run)
+}
+
+// builtinWorkflow returns the workflow a run in the repository at root
+// uses when it has no workflow file: the built-in default with the checks
+// detected from the repository, which it names on stderr. With no checks
+// detected it refuses, saying how to set them, and returns the exit code.
+func builtinWorkflow(c *cmd, root string) ([]byte, int) {
+	checks, err := workflow.DetectChecks(root)
+	if errors.Is(err, workflow.ErrNoChecks) {
+		return nil, c.fail("no workflow file and no checks detected in %s: neither .jackstay/workflow.yaml or .jackstay/workflow.json "+
+			"exists, and the repository has no go.mod, package.json with a test script, Cargo.toml, pyproject.toml, pytest.ini "+
+			"or Makefile with a test target. Name the checks with jackstay init --check CMD (once per command), which writes "+
+			"the default workflow to edit, or write a workflow file yourself, or pass --workflow FILE", root)
+	} else if err != nil {
+		return nil, c.fail("%v", err)
+	}
+	c.note("no workflow file: using the built-in default pipeline, with the checks detected from the repository (%s): %s",
+		checks.Kind, strings.Join(checks.Run, ", "))
+	return workflow.BuiltinWorkflow(checks), ExitOK
 }
 
 // repoRoot returns the root of the git repository the command runs in, which

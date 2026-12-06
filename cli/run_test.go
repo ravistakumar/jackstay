@@ -77,9 +77,9 @@ func TestRunRefusals(t *testing.T) {
 	}{
 		{"outside a repo", noRepo, []string{"run", "x"}, 1, "not inside a git repository"},
 		{"no commits", empty, []string{"run", "x"}, 1, "no commits"},
-		{"no workflow", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.json"},
-		{"no workflow names YAML too", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.yaml"},
-		{"no workflow suggests init", noWF, []string{"run", "x"}, 1, "jackstay init"},
+		{"no workflow and no checks", noWF, []string{"run", "x"}, 1, "no workflow file and no checks detected in " + noWF},
+		{"no workflow names the files", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.yaml or .jackstay/workflow.json"},
+		{"no workflow suggests init --check", noWF, []string{"run", "x"}, 1, "jackstay init --check CMD"},
 		{"two workflows", bothWF, []string{"run", "x"}, 1, "keep one"},
 		{"bad YAML workflow", badYAML, []string{"run", "x"}, 1, "workflow.yaml:5:17: stage \"a\": idempotent must be true or false"},
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},
@@ -399,5 +399,25 @@ func TestRunSendsFiles(t *testing.T) {
 	}
 	if _, ok := s.Created.Files["builtin:spec"]; !ok {
 		t.Fatalf("no built-in prompt in %v", s.Created.Files)
+	}
+}
+
+// With no workflow file, run uses the built-in default with the checks
+// detected from the repository, and says so; its agents are claude and
+// codex, so with neither installed the daemon refuses the run, naming the
+// runner.
+func TestRunWithoutWorkflowFile(t *testing.T) {
+	home := newHome(t)
+	repo := initRepo(t, "")
+	os.WriteFile(filepath.Join(repo, "Makefile"), []byte("test:\n\ttrue\n"), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "make")
+	env, _, _ := testEnv(t, home, repo)
+	r := cliRun(t, env, "run", "x")
+	if r.code != ExitRefused || !strings.Contains(r.errOut, `runner "claude" is not installed (no claude on the PATH jackstay run captured)`) {
+		t.Fatalf("%+v, want the claude runner refused", r)
+	}
+	if !strings.Contains(r.errOut, "no workflow file: using the built-in default pipeline, with the checks detected from the repository (make): make test") {
+		t.Fatalf("run does not say it uses the built-in default:\n%s", r.errOut)
 	}
 }

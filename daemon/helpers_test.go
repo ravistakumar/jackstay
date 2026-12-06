@@ -22,6 +22,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 )
 
 // envTestMain makes the test binary act as `jackstay daemon` or `jackstay
@@ -319,7 +320,7 @@ func wfCommand(cmd string) string {
 
 // testVars is the environment a test's run is created with.
 func testVars(extra map[string]string) map[string]string {
-	v := map[string]string{"PATH": os.Getenv("PATH")}
+	v := map[string]string{"PATH": standin.PathWithoutAgents()}
 	for k, x := range extra {
 		v[k] = x
 	}

@@ -21,24 +21,25 @@ const (
 	MaxCreateFiles = 512 << 10
 )
 
-// supportedRunners are the runners a run can use now. Codex comes with its
-// adapter.
-var supportedRunners = []string{workflow.RunnerFake, workflow.RunnerClaude}
+// runnerBins names the CLI each runner starts: the runners a run can use
+// besides the fake one, which jackstay itself runs.
+var runnerBins = map[string]string{workflow.RunnerClaude: "claude", workflow.RunnerCodex: "codex"}
 
 // runnerProblem says why runner cannot run, or "" when it can, with the
-// executable it runs ("" for the fake runner, which jackstay itself runs).
-// path is the run's PATH and home the data directory.
+// executable it runs ("" for the fake runner). path is the run's PATH and
+// home the data directory.
 func runnerProblem(runner, path, home string) (problem, exe string) {
-	switch {
-	case !slices.Contains(supportedRunners, runner):
-		return "is not supported yet", ""
-	case runner == workflow.RunnerClaude:
-		if exe = findExecutable(workflow.RunnerClaude, path, home); exe == "" {
-			return "is not installed (no claude on the PATH jackstay run captured)", ""
-		}
-		return "", exe
+	if runner == workflow.RunnerFake {
+		return "", ""
 	}
-	return "", ""
+	bin, ok := runnerBins[runner]
+	if !ok {
+		return "is not supported", ""
+	}
+	if exe = findExecutable(bin, path, home); exe == "" {
+		return "is not installed (no " + bin + " on the PATH jackstay run captured)", ""
+	}
+	return "", exe
 }
 
 // findExecutable returns the first regular executable file named name in

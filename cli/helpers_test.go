@@ -18,6 +18,7 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 	"github.com/ravistakumar/jackstay/mcp"
 	"github.com/ravistakumar/jackstay/runner"
 )
@@ -288,7 +289,7 @@ func testEnv(t *testing.T, home, dir string) (Env, *bytes.Buffer, *bytes.Buffer)
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	vars := map[string]string{"PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"), "EXTRA": "x1", "TOKEN": "s3cret-token", "OTHER": "no"}
+	vars := map[string]string{"PATH": standin.PathWithoutAgents(), "HOME": os.Getenv("HOME"), "EXTRA": "x1", "TOKEN": "s3cret-token", "OTHER": "no"}
 	env := Env{
 		Home: home, Exe: exe, Dir: dir, Stdout: &out, Stderr: &errb,
 		Getenv:  func(k string) string { return vars[k] },

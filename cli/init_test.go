@@ -125,12 +125,15 @@ func TestInit(t *testing.T) {
 		filepath.Join(root, ".jackstay", "prompts", "implement.md"),
 		filepath.Join(root, ".jackstay", "prompts", "review.md"),
 		"go", "go build ./...", "go test ./...",
-		"Claude Code (claude) must be on your PATH", "Codex's runner is not supported yet",
-		"the reviewer falls back to claude", "next:",
+		"Claude Code (claude) must be on your PATH", "The reviewer runs on Codex (codex) when codex is on your PATH",
+		"and on claude when it is not", "next:",
 	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output does not mention %q:\n%s", want, r.out)
 		}
+	}
+	if strings.Contains(r.out, "not supported") {
+		t.Errorf("init says a runner is not supported:\n%s", r.out)
 	}
 	if strings.Contains(r.out, "cannot run agent stages") {
 		t.Errorf("init says agent stages cannot run:\n%s", r.out)

@@ -21,6 +21,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 )
 
 // fixtureWorkflow is the brief's workflow: build appends a line to
@@ -209,7 +210,7 @@ func (w *world) sendCreate(intent string) (mailbox.Command, string) {
 func (w *world) sendCreateWorkflow(intent, wf string) (mailbox.Command, string) {
 	w.t.Helper()
 	args := daemon.CreateArgs{Repo: w.repo, Intent: intent, Workflow: []byte(wf),
-		Env: daemon.CreateEnv{Vars: map[string]string{"PATH": os.Getenv("PATH")}}}
+		Env: daemon.CreateEnv{Vars: map[string]string{"PATH": standin.PathWithoutAgents()}}}
 	c := w.send(engine.CmdRunCreate, "", args)
 	run, err := engine.RunIDFor(c.ID)
 	if err != nil {

@@ -29,10 +29,12 @@ func binWith(t *testing.T, name string) (exe, plain string) {
 	return exe, plain
 }
 
-// A run uses Claude Code when claude is on the PATH it captured, else the
-// agent's fallback if that can run; Codex is not supported yet.
+// A run uses an agent's runner when its CLI (claude, codex) is on the PATH
+// it captured, else the agent's fallback if that can run.
 func TestChooseRunners(t *testing.T) {
 	withClaude, plainClaude := binWith(t, "claude")
+	withCodex, plainCodex := binWith(t, "codex")
+	both := withCodex + string(os.PathListSeparator) + withClaude
 	empty, home := t.TempDir(), t.TempDir()
 	inData := filepath.Join(home, "worktrees", "run_x")
 	mustMkdirT(t, inData)
@@ -67,10 +69,17 @@ func TestChooseRunners(t *testing.T) {
 		{"claude only on a relative PATH entry", "claude", "", ".", `runner "claude" is not installed`},
 		{"no PATH", "claude", "", "", `runner "claude" is not installed`},
 		{"claude missing, fake fallback", "claude", "fake", empty, "fake"},
-		{"claude missing, codex fallback", "claude", "codex", empty,
-			`agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not supported yet`},
-		{"codex", "codex", "", withClaude, `agent "rev": runner "codex" is not supported yet`},
-		{"codex, claude fallback", "codex", "claude", withClaude, "claude"},
+		{"claude missing, codex fallback missing", "claude", "codex", empty,
+			`agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not installed (no codex on the PATH jackstay run captured)`},
+		{"claude missing, codex fallback", "claude", "codex", withCodex, "codex"},
+		{"codex installed", "codex", "", withCodex, "codex"},
+		{"codex installed, claude too", "codex", "claude", both, "codex"},
+		{"codex not installed", "codex", "", withClaude, `agent "rev": runner "codex" is not installed (no codex on the PATH jackstay run captured)`},
+		{"codex not executable", "codex", "", plainCodex, `runner "codex" is not installed`},
+		{"codex missing, claude fallback", "codex", "claude", withClaude, "claude"},
+		{"codex not executable, claude fallback", "codex", "claude", plainCodex + string(os.PathListSeparator) + withClaude, "claude"},
+		{"codex missing, claude fallback missing", "codex", "claude", empty,
+			`agent "rev": runner "codex" is not installed (no codex on the PATH jackstay run captured), and its fallback "claude" is not installed (no claude on the PATH jackstay run captured)`},
 		{"claude in the data directory skipped", "claude", "", inData + ":" + withClaude, "claude"},
 		{"claude only in the data directory", "claude", "", inData, `runner "claude" is not installed`},
 		{"claude a link into the data directory", "claude", "", linkDir, `runner "claude" is not installed`},
@@ -92,8 +101,11 @@ func TestChooseRunners(t *testing.T) {
 			// The executable is resolved once, to the first absolute
 			// match outside the data directory; the fake runner has none.
 			wantPaths := map[string]string(nil)
-			if tc.want == "claude" {
+			switch tc.want {
+			case "claude":
 				wantPaths = map[string]string{"claude": filepath.Join(withClaude, "claude")}
+			case "codex":
+				wantPaths = map[string]string{"codex": filepath.Join(withCodex, "codex")}
 			}
 			if !reflect.DeepEqual(paths, wantPaths) {
 				t.Fatalf("paths %v, want %v", paths, wantPaths)
@@ -140,5 +152,27 @@ func TestPrepareCreateClaude(t *testing.T) {
 	}
 	if err := json.Unmarshal(b, &env); err != nil || env["PATH"] != bin+string(os.PathListSeparator)+"/usr/bin" {
 		t.Fatalf("env.json PATH %q, %v", env["PATH"], err)
+	}
+}
+
+// The codex a run resolved is journaled in run.created runner_paths, as
+// claude is.
+func TestPrepareCreateCodex(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	bin, _ := binWith(t, "codex")
+	path := strings.Join([]string{".", bin, "/usr/bin"}, string(os.PathListSeparator))
+	args := CreateArgs{Repo: repo, Intent: "x", Workflow: []byte(wfAgent), Env: CreateEnv{Vars: map[string]string{"PATH": path}}}
+	out, err := prepareCreate(home, blob.New(home), id.New("cmd"), mustJSON(args), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rc engine.RunCreated
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rc.Runners, map[string]string{"rev": "codex"}) ||
+		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"codex": filepath.Join(bin, "codex")}) {
+		t.Fatalf("runners %v, paths %v", rc.Runners, rc.RunnerPaths)
 	}
 }

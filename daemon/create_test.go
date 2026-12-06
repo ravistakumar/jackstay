@@ -157,13 +157,14 @@ func TestPrepareCreateInvalid(t *testing.T) {
 		"unknown field":  {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
 		"unknown format": {func() []byte { a := ok; a.Format = "toml"; return mustJSON(a) }, "format"},
 		"not JSON":       {func() []byte { return []byte(`[`) }, "arguments"},
-		"codex agent":    {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) }, `agent "rev": runner "codex" is not supported yet`},
+		"codex agent, not installed": {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) },
+			`agent "rev": runner "codex" is not installed (no codex on the PATH jackstay run captured)`},
 		"claude agent, not installed": {func() []byte {
 			a := ok
 			a.Workflow = []byte(strings.Replace(wfAgent, `"codex"`, `"claude", "fallback": "codex"`, 1))
 			a.Env.Vars = map[string]string{"PATH": notRepo}
 			return mustJSON(a)
-		}, `agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not supported yet`},
+		}, `agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not installed (no codex on the PATH jackstay run captured)`},
 		"prompt not sent": {func() []byte { a := fakeArgs(ok); delete(a.Files, "prompts/spec.md"); return mustJSON(a) }, `stage "spec": prompt file prompts/spec.md was not sent`},
 		"file not named":  {func() []byte { a := fakeArgs(ok); a.Files["prompts/other.md"] = []byte("x"); return mustJSON(a) }, `file prompts/other.md is neither a prompt nor a script the workflow names`},
 		"not a script":    {func() []byte { a := fakeArgs(ok); a.Files["fake/notes.md"] = []byte("x"); return mustJSON(a) }, `file fake/notes.md is neither a prompt nor a script the workflow names`},
@@ -193,23 +194,24 @@ func TestPrepareCreateInvalid(t *testing.T) {
 	}
 }
 
-// wfAgent is a valid workflow with an agent stage whose runner is not
-// supported yet.
+// wfAgent is a valid workflow with an agent stage whose runner is Codex,
+// which no test's PATH holds unless the test puts a stand-in there.
 const wfAgent = `{"version": 1, "agents": {"rev": {"runner": "codex"}}, "stages": [
   {"id": "build", "type": "command", "run": ["true"]},
   {"id": "review", "type": "agent", "agent": "rev", "access": "read", "prompt": "builtin:review"}
 ]}`
 
-// A run.create whose workflow has an agent that cannot run yet is refused
-// with a reply that names it, and no run is created.
-func TestCreateRefusesUnsupportedRunners(t *testing.T) {
+// A run.create whose workflow has an agent whose runner is not installed
+// (and has no fallback) is refused with a reply that names it, and no run
+// is created.
+func TestCreateRefusesMissingRunners(t *testing.T) {
 	home := newHome(t, true)
 	repo, _ := initRepo(t)
 	startInProc(t, home, nil)
 	c := sendCreate(t, home, repo, "x", wfAgent, testVars(nil), nil)
 	r := waitReply(t, home, c.ID, 10*time.Second)
 	if r.OK || r.Error == nil || r.Error.Code != "bad_command" || !strings.Contains(r.Error.Message, `agent "rev"`) ||
-		!strings.Contains(r.Error.Message, `runner "codex" is not supported yet`) {
+		!strings.Contains(r.Error.Message, `runner "codex" is not installed (no codex on the PATH`) {
 		t.Fatalf("reply %+v %+v", r, r.Error)
 	}
 	run, _ := engine.RunIDFor(c.ID)
@@ -271,7 +273,7 @@ func TestCreateRejectedThroughTheLedger(t *testing.T) {
 }
 
 // wfFake has a fake agent with a prompt file and a built-in prompt, and an
-// agent whose unsupported runner falls back to fake.
+// agent whose runner, not installed, falls back to fake.
 const wfFake = `{"version": 1,
   "agents": {"bot": {"runner": "fake", "scripts": "fake"}, "alt": {"runner": "codex", "fallback": "fake", "scripts": "fake"}},
   "stages": [

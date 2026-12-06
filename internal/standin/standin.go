@@ -1,6 +1,7 @@
 // Package standin holds what the stand-ins for the agents' binaries
 // (claudestandin, codexstandin) share: a one-call MCP client for the tool
-// server a launch names, and a JSON file writer. Tests only.
+// server a launch names, and a JSON file writer; and, for the tests that
+// start runs, a PATH that holds no agent CLI. Tests only.
 package standin
 
 import (
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -102,4 +104,24 @@ func CallTool(command string, args []string, client string, meta map[string]any,
 		text = append(text, c.Text)
 	}
 	return strings.Join(text, "\n"), nil
+}
+
+// PathWithoutAgents is this process's PATH without the directories that
+// hold a claude or a codex: no test's run may find, let alone start, an
+// agent CLI installed on the machine. A test that wants one puts a
+// stand-in on a PATH of its own.
+func PathWithoutAgents() string {
+	var keep []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		agent := false
+		for _, name := range []string{"claude", "codex"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				agent = true
+			}
+		}
+		if !agent {
+			keep = append(keep, dir)
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
 }

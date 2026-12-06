@@ -114,8 +114,8 @@ func initCmd(c *cmd, args []string) int {
 	for _, r := range checks.Run {
 		c.out("  %s", r)
 	}
-	c.out("The workflow's agents use Claude Code: Claude Code (claude) must be on your PATH when you run")
-	c.out("jackstay run. Codex's runner is not supported yet, so the reviewer falls back to claude.")
+	c.out("The workflow's builder uses Claude Code: Claude Code (claude) must be on your PATH when you run")
+	c.out("jackstay run. The reviewer runs on Codex (codex) when codex is on your PATH, and on claude when it is not.")
 	c.out("next: read and edit %s and the prompts, then commit .jackstay/.", files[0].path)
 	return ExitOK
 }

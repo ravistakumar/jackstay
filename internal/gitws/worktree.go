@@ -74,7 +74,7 @@ func Slug(intent string) string {
 // written, so a worktree that has not been created compares equal to the same
 // path spelled through a symlink (macOS's /tmp, for one).
 func canonical(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
+	if r, err := evalSymlinksBounded(p); err == nil {
 		return r
 	}
 	trimmed := strings.TrimRight(p, string(filepath.Separator))
@@ -95,8 +95,8 @@ func samePath(a, b string) bool {
 	if canonical(a) == canonical(b) {
 		return true
 	}
-	ia, errA := os.Stat(a)
-	ib, errB := os.Stat(b)
+	ia, errA := statBounded(a) // a may come from a registration
+	ib, errB := statBounded(b)
 	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 

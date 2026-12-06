@@ -74,7 +74,10 @@ func readRegistrations(common string) ([]registration, error) {
 		if !filepath.IsAbs(text) {
 			dotGit = r.admin + string(filepath.Separator) + text
 		}
-		if _, err := os.Stat(dotGit); err != nil { // git's file_exists; Stat does not open
+		// git's file_exists; Stat does not open. Bounded: the agent chose
+		// the path. One that does not answer is not called prunable, so
+		// nothing prunes on the strength of a hung mount.
+		if _, err := statBounded(dotGit); err != nil && !errors.Is(err, errFSTimeout) {
 			r.prunable = !r.locked
 		}
 		if parent, ok := strings.CutSuffix(text, "/.git"); ok {

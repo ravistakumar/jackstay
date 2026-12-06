@@ -269,7 +269,7 @@ func resolveLink(text, base string) (string, error) {
 	if !abs {
 		full = base + string(filepath.Separator) + text
 	}
-	return filepath.EvalSymlinks(full)
+	return evalSymlinksBounded(full) // full is agent-written: see fsTimeout
 }
 
 // sameDir reports whether a and b, which have both been resolved, are the same
@@ -279,8 +279,8 @@ func sameDir(a, b string) bool {
 	if a == b {
 		return true
 	}
-	ia, errA := os.Stat(a)
-	ib, errB := os.Stat(b)
+	ia, errA := statBounded(a) // one side may come from a registration
+	ib, errB := statBounded(b)
 	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 

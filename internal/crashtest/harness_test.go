@@ -265,7 +265,8 @@ func (w *world) send(typ, run string, args any) mailbox.Command {
 }
 
 // driver drives runs to completion: it approves each open gate once, with
-// the digest its journal records (answering a question with answer), and
+// the digest its journal records (answering a question with answer, once
+// the attempt that asked is parked on it), and
 // restarts the daemon (without any
 // failpoint) whenever none holds the lock.
 type driver struct {
@@ -318,6 +319,13 @@ func (d *driver) step(restart bool) bool {
 			}
 			choice := engine.ChoiceApprove
 			if g.Kind == engine.GateQuestion {
+				// Answered only once the attempt that asked is parked on
+				// it, so the turn always ends unanswered and parks, however
+				// slow the machine: an answer that reached the asking turn
+				// would leave no attempt.parked to crash at.
+				if s.Attempts[engine.AttemptID(g.Stage, g.Visit, g.Attempt)].Gate != id {
+					continue
+				}
 				choice = answer
 			}
 			c := w.send(engine.CmdGateDecide, run, engine.GateDecideArgs{Gate: id, Choice: choice, Seen: g.Subject.Digest})

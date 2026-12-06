@@ -78,7 +78,8 @@ func TestStatusAndGatesWithoutDaemon(t *testing.T) {
 func TestStatusCompletedAndEmpty(t *testing.T) {
 	home := newHome(t)
 	env, _, _ := testEnv(t, home, t.TempDir())
-	if r := cliRun(t, env, "status"); r.code != 0 || r.out != "" {
+	// stdout stays empty for scripts; stderr says how to start.
+	if r := cliRun(t, env, "status"); r.code != 0 || r.out != "" || !strings.Contains(r.errOut, `no runs yet; start one with: jackstay run "<intent>"`) {
 		t.Fatalf("%+v", r)
 	}
 	if r := cliRun(t, env, "status", "--json"); r.code != 0 || strings.TrimSpace(r.out) != "[]" {

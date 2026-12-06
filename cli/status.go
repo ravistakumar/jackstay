@@ -239,6 +239,12 @@ func statusCmd(c *cmd, args []string) int {
 	if *asJSON {
 		return c.printJSON(list)
 	}
+	switch {
+	case len(l.Runs) == 0:
+		c.note(`no runs yet; start one with: jackstay run "<intent>"`)
+	case len(list) == 0:
+		c.note("no runs in progress or ended in the last day; jackstay status --all lists every run")
+	}
 	for _, j := range list {
 		stage, gate := "-", "-"
 		if j.Stage != "" {

@@ -26,7 +26,8 @@ once it does, and the journal format is versioned on its own
   engine's error chain.
 - `jackstay version` (and `--version`) prints the version, from the build's
   module and VCS information when no release version was set.
-- `diff` with no changes says "no changes" on stderr.
+- `diff` with no changes says "no changes" on stderr, and so does
+  attach's gate view; `status` with nothing to list says how to start.
 
 ### M1: the durable core
 

@@ -83,7 +83,7 @@ func compactJSON(t *testing.T, s string) string {
 func TestClaudeLaunchGolden(t *testing.T) {
 	writeTail := []string{"--permission-mode", "acceptEdits", "--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}
 	sandboxed := func(denyWrite, network string) string {
-		s := tSettingsHead + `"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,` +
+		s := tSettingsHead + `"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,` +
 			`"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":` + denyWrite + `,"denyRead":` + tDenyRead +
 			`,"allowRead":` + tAllowRead + `}`
 		if network != "" {
@@ -190,6 +190,7 @@ func TestClaudeSettingsBytes(t *testing.T) {
   },
   "sandbox": {
     "enabled": true,
+    "failIfUnavailable": true,
     "autoAllowBashIfSandboxed": true,
     "allowUnsandboxedCommands": false,
     "filesystem": {

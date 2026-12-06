@@ -94,7 +94,8 @@ var codexWorktreeConfig = []string{".codex", ".agents"}
 // over any profile. The profile ("jackstay") extends the built-in
 // :workspace (the worktree and temporary space writable, the rest
 // read-only) or, for read, :read-only, and adds a filesystem table that
-// keeps read-only the repository's common git directory, the worktree's
+// makes the run's temporary directory (Turn.TempDir) writable, keeps
+// read-only the repository's common git directory, the worktree's
 // .git (its gitfile) and its .codex and .agents; denies reading the home
 // secrets (homeSecrets, each where it is named and where its links lead)
 // and the whole data directory; and gives the worktree back when it lies
@@ -211,6 +212,11 @@ func (c *Codex) check(t Turn) error {
 	if err := codexText("effort", t.Effort); err != nil {
 		return err
 	}
+	if t.TempDir != "" {
+		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir, t.GitCommonDir); err != nil {
+			return fmt.Errorf("runner: codex: %w", err)
+		}
+	}
 	if t.Policy.ShellAllowList {
 		return errors.New("runner: codex: the shell allow-list mode is not supported: Codex's own sandbox holds its shell")
 	}
@@ -269,6 +275,11 @@ func codexFilesystem(t Turn) (string, error) {
 		if !ok || old == codexWrite || old == codexRead && a == codexDeny {
 			access[p] = a
 		}
+	}
+	// The run's temp space, writable in both profiles: :read-only has
+	// none (a read-only reviewer could not run go test, seen live).
+	if t.TempDir != "" {
+		add(t.TempDir, codexWrite)
 	}
 	add(t.GitCommonDir, codexRead)
 	add(filepath.Join(t.Workdir, ".git"), codexRead)

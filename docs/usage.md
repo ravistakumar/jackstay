@@ -572,6 +572,10 @@ refused, and Claude is told so):
 | `write` | `acceptEdits` | On |
 | `full` | `--dangerously-skip-permissions` | **Off** |
 
+If the sandbox cannot start on your machine (on Linux it needs
+`bubblewrap` and `socat`), Claude exits at once and the stage fails,
+rather than run commands unsandboxed (`failIfUnavailable`).
+
 A sandboxed shell may write the worktree and temporary space but not the
 repository's `.git` directory or the worktree's own `.git` file. Temporary
 space is Claude's own temporary directory and the `TMPDIR` of the shell
@@ -788,7 +792,7 @@ overrides, and selects it (`default_permissions="jackstay"`).
 
 | `access` | Sandbox |
 |---|---|
-| `read` | The profile, extending Codex's built-in `:read-only`: nothing is writable |
+| `read` | The profile, extending Codex's built-in `:read-only`: nothing is writable but the run's `TMPDIR` |
 | `write` | The profile, extending `:workspace`: the worktree and temporary space are writable |
 | `full` | `-s danger-full-access`: **no sandbox** |
 
@@ -840,7 +844,9 @@ refuses what its own agent reads.)
   list.
 - Temporary space (`$TMPDIR`, `/tmp`) is writable under `access: write`:
   builds and tests need it, and Claude Code's sandbox leaves it writable
-  too.
+  too. Under `access: read` the run's `TMPDIR` (that of the shell that ran
+  `jackstay run`) is writable too, so a reviewer can build and test; the
+  same rules as for Claude decide whether it can be (see "Claude Code").
 - The agent can read any file of the repository's history that git can.
 - *Untested live:* that `codex exec` and `exec resume` apply the profile
   when no `-s` is given; that a denied path cannot be read, and that the

@@ -30,6 +30,11 @@ once it does, and the journal format is versioned on its own
   shell command (`dontAsk` denied even sandboxed ones). Bash is now
   allowed by name there; it still runs in the sandbox, which lets it
   write nothing but temporary space.
+- Claude's sandbox settings now set `failIfUnavailable`: if the sandbox
+  cannot start, Claude exits instead of running commands unsandboxed.
+- Also found live: a Codex stage with `access: read` had no temporary
+  space, so a reviewer could not run `go test`. The run's `TMPDIR` is now
+  writable in Codex's profile too, by the same rules as for Claude.
 - Workflow agents take `model` and `effort`, passed to Claude Code as
   `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
   Both are checked when the workflow is read (a plain model name; an

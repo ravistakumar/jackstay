@@ -286,3 +286,26 @@ func TestCodexCapabilities(t *testing.T) {
 		t.Fatalf("%s: %+v, want %+v", c.Name(), got, want)
 	}
 }
+
+// The run's temporary directory is writable in the profile, for read
+// access too, where :read-only gives no temp space (seen live: a read-only
+// reviewer could not run go test); one Launch cannot make safe is refused.
+func TestCodexLaunchTempDir(t *testing.T) {
+	for _, access := range []string{workflow.AccessRead, workflow.AccessWrite} {
+		turn := codexTurn()
+		turn.Policy.Access, turn.TempDir = access, "/var/tmp/user-T"
+		if fs := launchTable(t, turn); !strings.Contains(fs, `"/var/tmp/user-T"="write"`) {
+			t.Errorf("%s: filesystem table %s", access, fs)
+		}
+	}
+	if fs := launchTable(t, codexTurn()); strings.Contains(fs, `"write"`) && !strings.Contains(fs, tWork) {
+		t.Errorf("no TempDir: filesystem table %s", fs)
+	}
+	for _, tmp := range []string{"tmp", tHome, tData, "/var/tmp/x*"} {
+		turn := codexTurn()
+		turn.TempDir = tmp
+		if _, err := NewCodex("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+			t.Errorf("TempDir %s: Launch: %v", tmp, err)
+		}
+	}
+}

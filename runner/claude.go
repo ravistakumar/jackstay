@@ -70,6 +70,7 @@ type claudePermissions struct {
 
 type claudeSandbox struct {
 	Enabled                  bool              `json:"enabled"`
+	FailIfUnavailable        *bool             `json:"failIfUnavailable,omitempty"`
 	AutoAllowBashIfSandboxed *bool             `json:"autoAllowBashIfSandboxed,omitempty"`
 	AllowUnsandboxedCommands *bool             `json:"allowUnsandboxedCommands,omitempty"`
 	Filesystem               *claudeFilesystem `json:"filesystem,omitempty"`
@@ -162,7 +163,8 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		// auto-allow is consulted (seen live: a read stage's `git
 		// ls-files` was denied). Bash is allowed by name: it still runs in
 		// the sandbox, which here lets it write nothing but temp space, and
-		// never outside it (allowUnsandboxedCommands false).
+		// never outside it (allowUnsandboxedCommands false), and Claude does
+		// not start at all when the sandbox cannot (failIfUnavailable).
 		argv = append(argv, "Bash")
 		argv = append(argv, "--disallowedTools")
 		argv = append(argv, claudeDisallowedRead...)
@@ -212,7 +214,10 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		if t.Workdir != t.DataDir && within(t.Workdir, t.DataDir) {
 			fs.AllowRead = append(fs.AllowRead, t.Workdir)
 		}
-		settings.Sandbox = claudeSandbox{Enabled: true, AutoAllowBashIfSandboxed: &yes,
+		// failIfUnavailable: Claude exits at startup rather than run
+		// commands unsandboxed (its default, with a warning) when the
+		// sandbox cannot start, so no allow rule is ever applied outside it.
+		settings.Sandbox = claudeSandbox{Enabled: true, FailIfUnavailable: &yes, AutoAllowBashIfSandboxed: &yes,
 			AllowUnsandboxedCommands: &no, Filesystem: fs}
 		if t.Policy.Network == workflow.NetworkOn {
 			settings.Sandbox.Network = &claudeNetwork{AllowedDomains: []string{"*"}}

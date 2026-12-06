@@ -113,7 +113,15 @@ func jackstay(t *testing.T, home, dir string, extraEnv []string, args ...string)
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), envE2E+"=1", "JACKSTAY_HOME="+home)
+	// The run's own TMPDIR, beside the data directory: the test's would hold
+	// the temporary HOME and data directory, and an agent's sandbox does
+	// not make such a TMPDIR writable (it warns instead). extraEnv may
+	// override it.
+	tmp := home + "-tmp"
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), envE2E+"=1", "JACKSTAY_HOME="+home, "TMPDIR="+tmp)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

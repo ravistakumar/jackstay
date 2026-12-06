@@ -30,8 +30,8 @@ scripted test agent.
 > (`runner: claude`, `runner: codex`) are sandboxed per the stage's
 > access. In a throwaway repository, the default pipeline ran live from
 > spec to ship (Claude Code writing, Codex reviewing) through a `kill -9`
-> of the daemon, and a probe confirmed that both sandboxes deny your
-> home's secrets and jackstay's data. See
+> of the daemon, and a probe with `access: read` confirmed that both
+> sandboxes deny `~/.ssh` and jackstay's data directory. See
 > [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`

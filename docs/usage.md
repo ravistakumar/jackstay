@@ -713,12 +713,13 @@ macOS and Linux.
 - *Seen live:* `--setting-sources=` keeps the login; the sandboxed shell
   runs with `~/.claude` denied; under `access: read` the shell can run
   `git` and read the worktree but not write it, cannot list `~/.ssh` or
-  the data directory, and can write the run's `TMPDIR`; `--model` and the
-  budget reach Claude; `--resume` continues the session.
+  the data directory, and can write the run's `TMPDIR`; `--model` reaches
+  Claude; `--resume` continues the session.
 - *Untested live:* that `network: on` (`allowedDomains: ["*"]`) opens the
-  network; that `autoMemoryEnabled` from a `--settings` file is honoured;
-  that `failIfUnavailable` from a `--settings` file makes Claude exit when
-  its sandbox cannot start; that the `Edit(...)` deny rule covers Write and
+  network; that a stage's budget reaches Claude (`--max-budget-usd`);
+  that `autoMemoryEnabled` from a `--settings` file is honoured; that
+  `failIfUnavailable` from a `--settings` file makes Claude exit when its
+  sandbox cannot start; that the `Edit(...)` deny rule covers Write and
   NotebookEdit; and that the repository's `CLAUDE.md` is skipped.
 
 **Sessions and resumes.** jackstay chooses the session ID before launch

@@ -125,11 +125,15 @@ func TestInit(t *testing.T) {
 		filepath.Join(root, ".jackstay", "prompts", "implement.md"),
 		filepath.Join(root, ".jackstay", "prompts", "review.md"),
 		"go", "go build ./...", "go test ./...",
-		"jackstay run refuses", "next:",
+		"agents use claude and codex, whose runners are not supported yet",
+		"jackstay run refuses this workflow", "with the fake runner (runner: fake)", "next:",
 	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output does not mention %q:\n%s", want, r.out)
 		}
+	}
+	if strings.Contains(r.out, "cannot run agent stages") {
+		t.Errorf("init says agent stages cannot run:\n%s", r.out)
 	}
 	if _, err := os.Lstat(filepath.Join(sub, ".jackstay")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("init wrote in the working directory, not the repository root")

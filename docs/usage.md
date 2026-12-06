@@ -7,8 +7,9 @@ lines are cut with `…` and marked as abridged.
 
 > **What exists today.** jackstay runs workflows of **command** stages
 > (shell commands it runs and records) and **gate** stages (a person
-> approves or rejects). **It does not run coding agents yet**: the Claude
-> Code and Codex stages and the tool server are milestone 2, in progress.
+> approves or rejects). Agent stages run with a scripted fake agent
+> (`runner: fake`), for trying workflows end to end; **it does not run
+> Claude Code or Codex yet**: those runners are milestone 2, in progress.
 > See [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
@@ -157,8 +158,8 @@ wrote /home/ada/greet/.jackstay/prompts/review.md
 checks (detected: go):
   go build ./...
   go test ./...
-The workflow has agent stages (spec, implement, review). jackstay cannot run agent stages yet:
-until agent support lands, jackstay run refuses this workflow.
+The workflow's agents use claude and codex, whose runners are not supported yet, so
+jackstay run refuses this workflow. Agent stages run today only with the fake runner (runner: fake).
 next: read and edit /home/ada/greet/.jackstay/workflow.yaml and the prompts, then commit .jackstay/.
 ```
 
@@ -179,11 +180,14 @@ repository, first match winning:
 If none matches, name the checks yourself: `jackstay init --check "make
 ci" --check "./lint.sh"`. A file that is a symbolic link is not followed.
 
-**Agent stages do not run yet.** Until agent support lands (milestone 2,
-in progress), `jackstay run` refuses a workflow with agent stages, so the
-workflow `init` writes is a starting point to read and edit, not one to
-run today. To run something now, write a workflow with command and gate
-stages only, as below.
+**The workflow `init` writes does not run yet.** Agent stages run, but
+only with the scripted fake runner (`runner: fake`, see [The fake
+runner](#the-fake-runner)). The workflow `init` writes uses `claude` and
+`codex`, whose runners are not supported yet (milestone 2, in progress),
+so `jackstay run` refuses it: it is a starting point to read and edit, not
+one to run today. To run something now, write a workflow with command and
+gate stages, and agent stages on the fake runner if you want them, as
+below.
 
 ## Writing a workflow
 
@@ -262,7 +266,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). For now `"fake"` is the only runner that runs. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not supported: today only `"fake"` is, so an agent runs with fake when its runner is `"fake"` or its runner is unsupported and its fallback is `"fake"`, and otherwise the run is refused. Checking that a runner is installed comes with the Claude Code and Codex adapters. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). For now `"fake"` is the only runner that runs. |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
@@ -1103,8 +1107,8 @@ Stated plainly, so you do not go looking:
   pipeline: milestone 2, in progress. The design is in
   [design.md](design.md).
 - `doctor`, `clean`, `answer` and `retry --fresh` (M2). `jackstay init`
-  exists, but the workflow it writes uses Claude Code and Codex and so
-  cannot run yet.
+  exists, but the workflow it writes uses `claude` and `codex`, whose
+  runners are not supported yet, so `jackstay run` refuses it.
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can

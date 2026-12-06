@@ -69,8 +69,10 @@ once it does, and the journal format is versioned on its own
   `pytest.ini`, a `Makefile` with a `test` target), or those given with
   `--check`. It refuses, writing nothing, when a file it writes exists
   (unless `--force`), when `.jackstay/workflow.json` exists, or when
-  `.jackstay` or `.jackstay/prompts` is a symbolic link. Agent stages do
-  not run yet, so `jackstay run` still refuses the workflow it writes.
+  `.jackstay` or `.jackstay/prompts` is a symbolic link. Its agents use
+  `claude` and `codex`, whose runners are not supported yet, so `jackstay
+  run` refuses the workflow it writes; agent stages run only with the
+  fake runner.
   `jackstay run` with no workflow file now suggests `jackstay init`.
 - The workflow schema has agents and agent stages: top-level `agents`
   (`runner`: `claude` or `codex`, optional `fallback`), `defaults.agent`,

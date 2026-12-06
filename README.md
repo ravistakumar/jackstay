@@ -121,9 +121,11 @@ shell: `jackstay status`, `jackstay gates`, `jackstay approve review.1`,
 (spec, approve, implement, verify, review, approve, ship), and its three
 prompts in `.jackstay/prompts/`, for you to edit. It detects the checks
 from `go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`,
-`pytest.ini` or a `Makefile`; `--check CMD` names them instead. Agent
-stages do not run yet: until they do, `jackstay run` refuses the workflow
-`init` writes, so use a command-and-gate workflow like the one above to
+`pytest.ini` or a `Makefile`; `--check CMD` names them instead. Its
+agents use `claude` and `codex`, whose runners are not supported yet, so
+`jackstay run` refuses the workflow `init` writes; agent stages run today
+only with the scripted fake runner (`runner: fake`). Use a command-and-gate
+workflow like the one above, or one whose agents use the fake runner, to
 run something today.
 
 **[Read the usage guide](docs/usage.md)** for every command with real

@@ -20,8 +20,12 @@
 // gives prompt.md on stdin. Its stdout is decoded by the runner's decoder,
 // whole lines only: the session it binds is reported at once, and its usage
 // goes with progress and, with why its turn ended (Decoder.Finish), with the
-// exit. A Reattach feeds a new decoder the output up to the journaled offset
-// first (runner.Replay), reporting none of it again. An agent attempt that
+// exit. Each poll reads only the bytes appended since the last one and holds
+// at most mcp.MaxLine (8 MiB) of a line: a longer line is skipped up to its
+// newline, logged once and folded as a raw event, so the cursor still moves
+// past it. A Reattach streams the output up to the journaled offset through
+// the same capped reader into a new decoder first, reporting none of it
+// again. An agent attempt that
 // can never start (a blob missing, an unknown runner) is reported lost.
 //
 // While it follows an attempt it also ingests the attempt's tool-call

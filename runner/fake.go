@@ -42,7 +42,8 @@ func (f *Fake) Name() string { return RunnerFake }
 // Capabilities returns the fake's: it takes a preset session ID and can
 // resume; nothing else.
 func (f *Fake) Capabilities() Capabilities {
-	return Capabilities{PresetSessionID: true, Resume: true}
+	c, _ := CapabilitiesOf(RunnerFake)
+	return c
 }
 
 // Probe reports the fake installed, since it is the jackstay binary itself:

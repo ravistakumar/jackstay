@@ -1,0 +1,215 @@
+package runner
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/ravistakumar/jackstay/workflow"
+)
+
+const (
+	tAtt     = "/home/user/.jackstay/runs/run_1/attempts/implement.1.1"
+	tWork    = "/home/user/.jackstay/worktrees/run_1"
+	tSession = "3f2c1a8e-9b4d-8e7f-a1b2-c3d4e5f60718"
+	tCommon  = "/work/repo/.git"
+	tData    = "/home/user/.jackstay"
+	tHome    = "/home/user"
+)
+
+// claudeTurn is a write-access turn starting a new session, network off,
+// no budget, no model: the base the golden cases change.
+func claudeTurn() Turn {
+	return Turn{
+		AttemptDir: tAtt, Workdir: tWork, PromptFile: "prompt.md", Session: tSession,
+		Policy:       Policy{Access: workflow.AccessWrite, Network: workflow.NetworkOff},
+		GitCommonDir: tCommon, DataDir: tData, HomeDir: tHome,
+	}
+}
+
+// claudeHead is the start of every argv: print mode, the stream, the
+// session flag and the isolation flags.
+func claudeHead(sessionFlag string) []string {
+	return []string{"claude", "-p", "--output-format", "stream-json", "--verbose", sessionFlag, tSession,
+		"--setting-sources", "project", "--strict-mcp-config",
+		"--mcp-config", tAtt + "/claude-mcp.json", "--settings", tAtt + "/claude-settings.json"}
+}
+
+// The secrets every sandboxed turn denies reading, for HOME /home/user and
+// a worktree inside the data directory.
+const tDenyRead = `["/home/user/.ssh","/home/user/.gnupg","/home/user/.aws","/home/user/.azure",
+ "/home/user/.config/gcloud","/home/user/.config/gh","/home/user/.config/git/credentials",
+ "/home/user/.docker/config.json","/home/user/.kube","/home/user/.netrc","/home/user/.git-credentials",
+ "/home/user/.npmrc","/home/user/.pypirc","/home/user/.codex/auth.json",
+ "/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
+ "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
+ "/home/user/.jackstay/daemon.log"]`
+
+func compactJSON(t *testing.T, s string) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := json.Compact(&b, []byte(s)); err != nil {
+		t.Fatalf("compact %s: %v", s, err)
+	}
+	return b.String()
+}
+
+// Launch is golden: the argv and both files for each access, a resume,
+// network on and off, a budget with and without spend, a model and effort,
+// and the shell allow-list mode.
+func TestClaudeLaunchGolden(t *testing.T) {
+	writeTail := []string{"--permission-mode", "acceptEdits", "--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}
+	sandboxed := func(denyWrite, network string) string {
+		s := `{"autoMemoryEnabled":false,"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,` +
+			`"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":` + denyWrite + `,"denyRead":` + tDenyRead + `}`
+		if network != "" {
+			s += `,"network":` + network
+		}
+		return s + `}}`
+	}
+	unsandboxed := `{"autoMemoryEnabled":false,"sandbox":{"enabled":false}}`
+	for _, tc := range []struct {
+		name     string
+		change   func(*Turn)
+		argv     []string
+		settings string
+	}{
+		{"new session, write, network off", func(*Turn) {},
+			slices.Concat(claudeHead("--session-id"), writeTail),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"resume", func(t *Turn) { t.Resume = true },
+			slices.Concat(claudeHead("--resume"), writeTail),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"network on", func(t *Turn) { t.Policy.Network = workflow.NetworkOn },
+			slices.Concat(claudeHead("--session-id"), writeTail),
+			sandboxed(`["/work/repo/.git"]`, `{"allowedDomains":["*"]}`)},
+		{"read", func(t *Turn) { t.Policy.Access = workflow.AccessRead },
+			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "dontAsk",
+				"--allowedTools", "mcp__jackstay__*", "--disallowedTools", "Edit", "Write", "NotebookEdit",
+				"--permission-prompts", "none"}),
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1"]`, "")},
+		{"full", func(t *Turn) { t.Policy.Access = workflow.AccessFull },
+			slices.Concat(claudeHead("--session-id"), []string{"--dangerously-skip-permissions",
+				"--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}),
+			unsandboxed},
+		{"budget", func(t *Turn) { t.Policy.BudgetUSD = 250 },
+			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--max-budget-usd", "2.5"}),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"budget partly spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 250, 0.4801 },
+			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "2.01"}),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"budget spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 100, 1.2 },
+			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "0.01"}),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"model and effort", func(t *Turn) { t.Model, t.Effort = "sonnet", "high" },
+			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--model", "sonnet", "--effort", "high"}),
+			sandboxed(`["/work/repo/.git"]`, "")},
+		{"shell allow-list", func(t *Turn) {
+			t.Policy.ShellAllowList, t.Policy.Shell = true, []string{"go test *", "make check"}
+		},
+			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "acceptEdits",
+				"--allowedTools", "mcp__jackstay__*", "Bash(go test *)", "Bash(make check)", "--permission-prompts", "none"}),
+			unsandboxed},
+		{"worktree outside the data directory", func(t *Turn) { t.Workdir = "/work/wt" },
+			slices.Concat(claudeHead("--session-id"), writeTail),
+			strings.Replace(sandboxed(`["/work/repo/.git"]`, ""), `"/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
+ "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
+ "/home/user/.jackstay/daemon.log"`, `"/home/user/.jackstay"`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := claudeTurn()
+			tc.change(&turn)
+			l, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(l.Argv, tc.argv) {
+				t.Errorf("argv\n got %q\nwant %q", l.Argv, tc.argv)
+			}
+			if got, want := compactJSON(t, string(l.Files[ClaudeSettingsFile])), compactJSON(t, tc.settings); got != want {
+				t.Errorf("settings\n got %s\nwant %s", got, want)
+			}
+			mcpWant := `{"mcpServers":{"jackstay":{"command":"/opt/jackstay/bin/jackstay","args":["mcp","--attempt-dir","` + tAtt + `"]}}}`
+			if got := compactJSON(t, string(l.Files[ClaudeMCPFile])); got != mcpWant {
+				t.Errorf("mcp config\n got %s\nwant %s", got, mcpWant)
+			}
+			if len(l.Files) != 2 {
+				t.Errorf("files %v", slices.Sorted(func(yield func(string) bool) {
+					for k := range l.Files {
+						if !yield(k) {
+							return
+						}
+					}
+				}))
+			}
+			if l.Interrupt != syscall.SIGINT {
+				t.Errorf("interrupt %v", l.Interrupt)
+			}
+			if !reflect.DeepEqual(l.EnvSet, map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}) || l.EnvPass != nil {
+				t.Errorf("env set %v, pass %v", l.EnvSet, l.EnvPass)
+			}
+			// Pure: the same turn gives the same bytes.
+			again, _ := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn)
+			if !reflect.DeepEqual(again, l) {
+				t.Errorf("a second Launch differs")
+			}
+		})
+	}
+}
+
+// The settings file is written exactly so: indented, keys in this order.
+func TestClaudeSettingsBytes(t *testing.T) {
+	l, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(claudeTurn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "autoMemoryEnabled": false,
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyWrite": [
+        "/work/repo/.git"
+      ],
+      "denyRead": [
+        "/home/user/.ssh",`
+	if got := string(l.Files[ClaudeSettingsFile]); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "}\n") {
+		t.Fatalf("settings file:\n%s", got)
+	}
+}
+
+// A turn Launch cannot make safe is refused, never launched loosely.
+func TestClaudeLaunchRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Turn)
+		want   string
+	}{
+		{"no attempt dir", func(t *Turn) { t.AttemptDir = "" }, "attempt directory"},
+		{"relative attempt dir", func(t *Turn) { t.AttemptDir = "att" }, "attempt directory"},
+		{"relative workdir", func(t *Turn) { t.Workdir = "wt" }, "working directory"},
+		{"no session", func(t *Turn) { t.Session = "" }, "session"},
+		{"session not a UUID", func(t *Turn) { t.Session = "--help" }, "UUID"},
+		{"no common dir", func(t *Turn) { t.GitCommonDir = "" }, "git directory"},
+		{"no data dir", func(t *Turn) { t.DataDir = "" }, "data directory"},
+		{"relative home", func(t *Turn) { t.HomeDir = "home" }, "home directory"},
+		{"unknown access", func(t *Turn) { t.Policy.Access = "admin" }, "access"},
+		{"unknown network", func(t *Turn) { t.Policy.Network = "lan" }, "network"},
+		{"option as model", func(t *Turn) { t.Model = "--bare" }, "model"},
+		{"option as effort", func(t *Turn) { t.Effort = "-x" }, "effort"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := claudeTurn()
+			tc.change(&turn)
+			if _, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Launch: %v, want an error about %s", err, tc.want)
+			}
+		})
+	}
+}

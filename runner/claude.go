@@ -1,0 +1,274 @@
+package runner
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+
+	"github.com/ravistakumar/jackstay/workflow"
+)
+
+// RunnerClaude is Claude Code's runner name, as workflow files write it.
+const RunnerClaude = workflow.RunnerClaude
+
+// The files Claude's Launch places in the attempt directory: the tool
+// server's configuration (--mcp-config) and the session's settings
+// (--settings), sandbox included.
+const (
+	ClaudeMCPFile      = "claude-mcp.json"
+	ClaudeSettingsFile = "claude-settings.json"
+)
+
+// ClaudeBin is the name of Claude Code's executable, found on the run's
+// PATH by the shim.
+const ClaudeBin = "claude"
+
+// Claude is the Runner of Claude Code: `claude -p` with the stream-json
+// output, isolated from the user's personal setup and sandboxed per the
+// stage's access (design appendix G).
+type Claude struct {
+	exe string
+}
+
+// NewClaude returns Claude Code's runner. exe is the jackstay executable
+// Claude starts as its tool server (`exe mcp --attempt-dir <attempt>`).
+func NewClaude(exe string) *Claude { return &Claude{exe: exe} }
+
+// Name returns RunnerClaude.
+func (c *Claude) Name() string { return RunnerClaude }
+
+// Capabilities returns Claude Code's row of the capability table: a preset
+// session ID, resume, its own shell sandbox, a cost per invocation and a
+// budget cap. It cannot route permission prompts to jackstay yet (M3).
+func (c *Claude) Capabilities() Capabilities {
+	caps, _ := CapabilitiesOf(RunnerClaude)
+	return caps
+}
+
+// uuidRE is the form --session-id takes.
+var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// claudeDisallowedRead are the tools a read-only turn may not use.
+var claudeDisallowedRead = []string{"Edit", "Write", "NotebookEdit"}
+
+// claudeHomeSecrets are the paths under the home directory a sandboxed
+// shell may not read: keys, cloud and registry credentials, and the other
+// agent's login.
+var claudeHomeSecrets = []string{
+	".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".config/git/credentials",
+	".docker/config.json", ".kube", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".codex/auth.json",
+}
+
+// claudeDataSecrets are the entries of the data directory a sandboxed shell
+// may not read when its worktree is inside it (so the directory as a whole
+// cannot be denied): the journals, captured environments and attempt
+// directories (runs), blobs, the inbox and replies, harness git's private
+// directories, the ledger and the daemon's log. Other runs' worktrees stay
+// readable.
+var claudeDataSecrets = []string{"blobs", "inbox", "replies", "runs", "tmp", "ledger.log", "daemon.log"}
+
+// claudeSettings is claude-settings.json; the field order is the file's.
+type claudeSettings struct {
+	AutoMemoryEnabled bool          `json:"autoMemoryEnabled"`
+	Sandbox           claudeSandbox `json:"sandbox"`
+}
+
+type claudeSandbox struct {
+	Enabled                  bool              `json:"enabled"`
+	AutoAllowBashIfSandboxed *bool             `json:"autoAllowBashIfSandboxed,omitempty"`
+	AllowUnsandboxedCommands *bool             `json:"allowUnsandboxedCommands,omitempty"`
+	Filesystem               *claudeFilesystem `json:"filesystem,omitempty"`
+	Network                  *claudeNetwork    `json:"network,omitempty"`
+}
+
+type claudeFilesystem struct {
+	DenyWrite []string `json:"denyWrite"`
+	DenyRead  []string `json:"denyRead"`
+}
+
+type claudeNetwork struct {
+	AllowedDomains []string `json:"allowedDomains"`
+}
+
+// claudeMCP is claude-mcp.json.
+type claudeMCP struct {
+	MCPServers map[string]claudeMCPServer `json:"mcpServers"`
+}
+
+type claudeMCPServer struct {
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+}
+
+// Launch returns Claude Code's command line for t (design appendix G):
+//
+//	claude -p --output-format stream-json --verbose
+//	  --session-id <uuid> | --resume <uuid>
+//	  --setting-sources project --strict-mcp-config
+//	  --mcp-config <att>/claude-mcp.json --settings <att>/claude-settings.json
+//	  <access> --allowedTools mcp__jackstay__* [Bash(<glob>)...]
+//	  [--disallowedTools Edit Write NotebookEdit] --permission-prompts none
+//	  [--max-budget-usd <left>] [--model <m>] [--effort <e>]
+//
+// with the prompt on stdin. Access write is --permission-mode acceptEdits
+// in the sandbox; read is --permission-mode dontAsk without the edit tools,
+// in a sandbox that also denies writing the worktree; full is
+// --dangerously-skip-permissions with no sandbox. The sandbox denies
+// writing the repository's common git directory and reading the secrets
+// under HomeDir and the data directory, and allows network only with
+// network on. In the shell allow-list mode there is no sandbox and Bash is
+// allowed only for the workflow's shell.allow globs. The budget passed is
+// the visit's budget less what its earlier invocations spent, rounded down
+// to the cent and at least one cent. Auto-memory is turned off both in the
+// settings (autoMemoryEnabled) and by CLAUDE_CODE_DISABLE_AUTO_MEMORY. The
+// interrupt is SIGINT, after which Claude ends its turn with a result.
+//
+// Launch is pure: the same turn gives the same argv and bytes. A turn it
+// cannot make safe (a missing directory, a session that is not a UUID, an
+// unknown access) is an error.
+func (c *Claude) Launch(t Turn) (Launch, error) {
+	if err := checkClaudeTurn(t); err != nil {
+		return Launch{}, err
+	}
+	att := t.AttemptDir
+	argv := []string{ClaudeBin, "-p", "--output-format", "stream-json", "--verbose"}
+	if t.Resume {
+		argv = append(argv, "--resume", t.Session)
+	} else {
+		argv = append(argv, "--session-id", t.Session)
+	}
+	argv = append(argv, "--setting-sources", "project", "--strict-mcp-config",
+		"--mcp-config", filepath.Join(att, ClaudeMCPFile), "--settings", filepath.Join(att, ClaudeSettingsFile))
+
+	access, allowList := t.Policy.Access, t.Policy.ShellAllowList
+	switch access {
+	case workflow.AccessRead:
+		argv = append(argv, "--permission-mode", "dontAsk")
+	case workflow.AccessWrite:
+		argv = append(argv, "--permission-mode", "acceptEdits")
+	case workflow.AccessFull:
+		argv = append(argv, "--dangerously-skip-permissions")
+	}
+	argv = append(argv, "--allowedTools", "mcp__jackstay__*")
+	if allowList && access != workflow.AccessFull {
+		for _, g := range t.Policy.Shell {
+			argv = append(argv, "Bash("+g+")")
+		}
+	}
+	if access == workflow.AccessRead {
+		argv = append(argv, "--disallowedTools")
+		argv = append(argv, claudeDisallowedRead...)
+	}
+	argv = append(argv, "--permission-prompts", "none")
+	if b := t.Policy.BudgetUSD; b > 0 {
+		argv = append(argv, "--max-budget-usd", budgetLeft(b, t.Policy.SpentUSD).String())
+	}
+	if t.Model != "" {
+		argv = append(argv, "--model", t.Model)
+	}
+	if t.Effort != "" {
+		argv = append(argv, "--effort", t.Effort)
+	}
+
+	settings := claudeSettings{}
+	if access != workflow.AccessFull && !allowList {
+		yes, no := true, false
+		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir}}
+		if access == workflow.AccessRead {
+			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
+		}
+		for _, p := range claudeHomeSecrets {
+			fs.DenyRead = append(fs.DenyRead, filepath.Join(t.HomeDir, p))
+		}
+		if within(t.Workdir, t.DataDir) {
+			for _, p := range claudeDataSecrets {
+				fs.DenyRead = append(fs.DenyRead, filepath.Join(t.DataDir, p))
+			}
+		} else {
+			fs.DenyRead = append(fs.DenyRead, t.DataDir)
+		}
+		settings.Sandbox = claudeSandbox{Enabled: true, AutoAllowBashIfSandboxed: &yes,
+			AllowUnsandboxedCommands: &no, Filesystem: fs}
+		if t.Policy.Network == workflow.NetworkOn {
+			settings.Sandbox.Network = &claudeNetwork{AllowedDomains: []string{"*"}}
+		}
+	}
+	sb, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return Launch{}, fmt.Errorf("runner: claude: %w", err)
+	}
+	mb, err := json.MarshalIndent(claudeMCP{MCPServers: map[string]claudeMCPServer{
+		"jackstay": {Command: c.exe, Args: []string{"mcp", "--attempt-dir", att}},
+	}}, "", "  ")
+	if err != nil {
+		return Launch{}, fmt.Errorf("runner: claude: %w", err)
+	}
+	return Launch{
+		Argv:      argv,
+		EnvSet:    map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+		Files:     map[string][]byte{ClaudeSettingsFile: append(sb, '\n'), ClaudeMCPFile: append(mb, '\n')},
+		Interrupt: syscall.SIGINT,
+	}, nil
+}
+
+// checkClaudeTurn refuses a turn Launch cannot make safe.
+func checkClaudeTurn(t Turn) error {
+	abs := func(p, what string) error {
+		if p == "" || !filepath.IsAbs(p) {
+			return fmt.Errorf("runner: claude: the %s %q is not an absolute path", what, p)
+		}
+		return nil
+	}
+	for _, d := range []struct{ p, what string }{
+		{t.AttemptDir, "attempt directory"}, {t.Workdir, "working directory"},
+		{t.GitCommonDir, "repository's git directory"}, {t.DataDir, "data directory"}, {t.HomeDir, "home directory"},
+	} {
+		if err := abs(d.p, d.what); err != nil {
+			return err
+		}
+	}
+	switch {
+	case t.Session == "":
+		return errors.New("runner: claude: the turn has no session ID")
+	case !uuidRE.MatchString(t.Session):
+		return fmt.Errorf("runner: claude: session %q is not a lowercase UUID", t.Session)
+	case t.Policy.Access != workflow.AccessRead && t.Policy.Access != workflow.AccessWrite && t.Policy.Access != workflow.AccessFull:
+		return fmt.Errorf("runner: claude: unknown access %q", t.Policy.Access)
+	case t.Policy.Network != "" && t.Policy.Network != workflow.NetworkOff && t.Policy.Network != workflow.NetworkOn:
+		return fmt.Errorf("runner: claude: unknown network %q", t.Policy.Network)
+	case strings.HasPrefix(t.Model, "-"):
+		return fmt.Errorf("runner: claude: model %q looks like an option", t.Model)
+	case strings.HasPrefix(t.Effort, "-"):
+		return fmt.Errorf("runner: claude: effort %q looks like an option", t.Effort)
+	}
+	for _, g := range t.Policy.Shell {
+		if strings.ContainsAny(g, "()\x00") {
+			return fmt.Errorf("runner: claude: shell.allow entry %q cannot be a Bash rule", g)
+		}
+	}
+	return nil
+}
+
+// budgetLeft is budget less spent, with spent rounded up to the cent, and
+// at least one cent: what an invocation may still spend.
+func budgetLeft(budget workflow.USD, spent float64) workflow.USD {
+	if spent < 0 || math.IsNaN(spent) {
+		spent = 0
+	}
+	cents := math.Ceil(spent*100 - 1e-9)
+	if cents >= float64(budget) {
+		return 1
+	}
+	return max(budget-workflow.USD(cents), 1)
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}

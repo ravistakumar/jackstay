@@ -2,6 +2,8 @@ package runner
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -64,6 +66,62 @@ func FuzzFakeDecoder(f *testing.F) {
 		r := NewFake("jackstay", nil).NewDecoder()
 		Replay(r, data, int64(len(data)))
 		if again := r.Finish(Exit{Code: 1}); !reflect.DeepEqual(again, end) {
+			t.Fatalf("Finish after Replay = %+v, after decoding = %+v", again, end)
+		}
+	})
+}
+
+// FuzzClaudeDecoder feeds Claude's decoder arbitrary streams, seeded with
+// the recorded transcripts. It must not panic; every event's offset ends a
+// whole line, never goes down and stays within the input; a raw event
+// keeps at most MaxRawBytes; every event survives a JSON round trip; and
+// Replay followed by Finish agrees with decoding the same lines.
+func FuzzClaudeDecoder(f *testing.F) {
+	files, _ := filepath.Glob(filepath.Join("testdata", "claude", "*.jsonl"))
+	for _, name := range files {
+		if b, err := os.ReadFile(name); err == nil {
+			f.Add(b)
+		}
+	}
+	for _, s := range []string{
+		"",
+		"{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":1e308,\"usage\":{\"input_tokens\":-1}}\n",
+		"{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":9223372036854775807}}\n",
+		"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"x\",\"input\":{\"a\":\"< >\"}}]}}\n",
+		"{\"type\":\"user\",\"message\":\"text\"}\n{\"type\":\"system\",\"subtype\":\"permission_denied\",\"message\":{}}\n",
+		strings.Repeat("{\xff", MaxRawBytes) + "\n",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		d := NewClaude("jackstay").NewDecoder()
+		events := decodeAll(d, data)
+		exit := Exit{Code: -1, Error: "exec failed"}
+		end := d.Finish(exit)
+		var last int64
+		for _, e := range append(events, end...) {
+			if e.Offset < last || e.Offset < 0 || e.Offset > int64(len(data)) {
+				t.Fatalf("offset %d after %d in %d bytes", e.Offset, last, len(data))
+			}
+			if e.Offset > 0 && data[e.Offset-1] != '\n' {
+				t.Fatalf("offset %d does not end a line", e.Offset)
+			}
+			last = e.Offset
+			if e.Kind == KindRaw && len(e.Raw) > MaxRawBytes+len("�") {
+				t.Fatalf("raw event keeps %d bytes", len(e.Raw))
+			}
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatalf("marshal %+v: %v", e, err)
+			}
+			var back Event
+			if err := json.Unmarshal(b, &back); err != nil || !reflect.DeepEqual(back, e) {
+				t.Fatalf("round trip of %s: %+v, %v", b, back, err)
+			}
+		}
+		r := NewClaude("jackstay").NewDecoder()
+		Replay(r, data, int64(len(data)))
+		if again := r.Finish(exit); !reflect.DeepEqual(again, end) {
 			t.Fatalf("Finish after Replay = %+v, after decoding = %+v", again, end)
 		}
 	})

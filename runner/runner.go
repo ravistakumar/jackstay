@@ -14,6 +14,11 @@
 // new decoder's state from the output already journaled, without emitting
 // anything.
 //
+// NewClaude is Claude Code's runner: `claude -p` with its stream-json
+// output, isolated from the user's personal setup and sandboxed per the
+// stage's access. CapabilitiesOf says what each runner can do, for the
+// engine, which decides without a runner at hand.
+//
 // The fake runner (NewFake, FakeMain) is a scripted stand-in for tests: no
 // model, no network. It runs as `jackstay fake-agent --script FILE` and
 // follows a JSON script of steps (see FakeMain).
@@ -66,6 +71,17 @@ type Turn struct {
 	// Hermetic is reserved for the adapters' isolation mode; nothing reads
 	// it yet.
 	Hermetic string
+
+	// GitCommonDir is the repository's common git directory, which an
+	// agent's sandbox must not write (design, trust model).
+	GitCommonDir string
+	// DataDir is jackstay's data directory (JACKSTAY_HOME), whose journal,
+	// blobs, inbox and captured environments an agent's sandbox must not
+	// read.
+	DataDir string
+	// HomeDir is the home directory the agent runs with, under which its
+	// sandbox denies reading the usual secrets (~/.ssh and the like).
+	HomeDir string
 }
 
 // Policy is what an agent may do in a turn: a stage's access, network,
@@ -78,9 +94,15 @@ type Policy struct {
 	// Shell is the workflow's shell.allow, for agents that cannot sandbox
 	// their shell.
 	Shell []string
-	// BudgetUSD is the stage's budget, for agents that can cap themselves;
-	// zero means none.
+	// BudgetUSD is the budget of the stage's visit, for agents that can cap
+	// themselves; zero means none.
 	BudgetUSD workflow.USD
+	// SpentUSD is what the visit's earlier invocations cost, as they
+	// reported it: an agent that caps itself gets BudgetUSD less this.
+	SpentUSD float64
+	// ShellAllowList holds the agent's shell to Shell instead of its own
+	// sandbox, for where that sandbox cannot run. Nothing sets it yet.
+	ShellAllowList bool
 }
 
 // Launch is how to start an agent: what the engine writes into launch.json

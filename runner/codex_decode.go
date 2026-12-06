@@ -9,8 +9,33 @@ import (
 )
 
 // NewDecoder returns a decoder for the Codex CLI's `exec --json` output.
-// Times Codex prints without a zone are read in this process's local zone.
+// Times Codex prints without a zone are read in this process's local zone;
+// NewDecoderIn names the zone.
 func (c *Codex) NewDecoder() Decoder { return &codexDecoder{loc: time.Local} }
+
+// NewDecoderIn is NewDecoder reading the times Codex prints without a zone
+// in loc: the zone of the run's environment (ZoneOf), so that a daemon in
+// another zone, replaying the stream, reads the same reset time.
+func (c *Codex) NewDecoderIn(loc *time.Location) Decoder { return &codexDecoder{loc: loc} }
+
+// ZoneOf is the zone a program run with the environment variable TZ (set
+// says it is set) prints local times in: the zone TZ names, without
+// POSIX's leading colon; UTC for an empty TZ or one that names no zone, as
+// the C library reads it; the local zone when TZ is unset.
+func ZoneOf(tz string, set bool) *time.Location {
+	if !set {
+		return time.Local
+	}
+	tz = strings.TrimPrefix(tz, ":")
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
 
 // codexDecoder decodes `codex exec --json` (design appendix G). It
 // remembers the end of the last line, whether the thread started, whether

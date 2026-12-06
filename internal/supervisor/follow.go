@@ -34,7 +34,7 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 	var agent *agentStream
 	if spec.Kind == engine.AttemptKindAgent {
 		var err error
-		if agent, err = s.newAgentStream(spec, dir, from.Offset); errors.Is(err, errNoStart) {
+		if agent, err = s.newAgentStream(ref, spec, dir, from.Offset); errors.Is(err, errNoStart) {
 			// Followed without decoding: the end is still reported.
 			s.opt.Logf("supervisor: %s: the output is not decoded: %v", filepath.Base(dir), err)
 		} else if err != nil {

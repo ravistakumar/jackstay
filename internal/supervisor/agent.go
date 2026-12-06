@@ -150,10 +150,15 @@ func writeWarnings(dir string, warnings []string) error {
 }
 
 // started is the observation that the shim with pid claimed the attempt in
-// dir, with the warnings its preparation left there. Warnings that cannot
-// be read are logged and left out: they do not hold up the attempt.
-func (s *Supervisor) started(ref engine.AttemptRef, dir string, pid int) engine.Observation {
+// dir, with the warnings its preparation left there if it is an agent
+// attempt (only those are prepared with warnings; a command's directory is
+// not read for them). Warnings that cannot be read are logged and left
+// out: they do not hold up the attempt.
+func (s *Supervisor) started(ref engine.AttemptRef, spec engine.AttemptSpec, dir string, pid int) engine.Observation {
 	var warnings []string
+	if spec.Kind != engine.AttemptKindAgent {
+		return s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
+	}
 	if err := shim.ReadJSON(filepath.Join(dir, WarningsFile), &warnings); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.opt.Logf("supervisor: %s: its launch warnings cannot be read: %v", filepath.Base(dir), err)
 		warnings = nil
@@ -411,12 +416,20 @@ type agentStream struct {
 // engine has ingested up to from: the decoder is fed that much again, so
 // what it remembers (a session seen, a turn ended) is as before, and none
 // of it is reported again.
-func (s *Supervisor) newAgentStream(spec engine.AttemptSpec, dir string, from int64) (*agentStream, error) {
+//
+// A decoder that reads times printed without a zone (Codex's) reads them in
+// the zone of the run's captured TZ, not the daemon's, so a replay by
+// another daemon decodes the same reset time.
+func (s *Supervisor) newAgentStream(ref engine.AttemptRef, spec engine.AttemptSpec, dir string, from int64) (*agentStream, error) {
 	r, err := s.runnerOf(spec, nil)
 	if err != nil {
 		return nil, err
 	}
-	a := &agentStream{path: filepath.Join(dir, shim.StdoutFile), dec: r.NewDecoder(), maxLine: mcp.MaxLine, logf: s.opt.Logf}
+	dec := r.NewDecoder()
+	if z, ok := r.(zonedRunner); ok {
+		dec = z.NewDecoderIn(runZone(s.opt.Home, ref.Run))
+	}
+	a := &agentStream{path: filepath.Join(dir, shim.StdoutFile), dec: dec, maxLine: mcp.MaxLine, logf: s.opt.Logf}
 	if from > 0 {
 		if err := a.replay(from); err != nil {
 			return nil, err
@@ -620,4 +633,21 @@ func (s *Supervisor) artifactContent(args json.RawMessage) (json.RawMessage, *bl
 		return nil, nil, fmt.Errorf("supervisor: %w", err)
 	}
 	return out, &ref, nil
+}
+
+// zonedRunner is a runner whose decoder reads local times in a given zone.
+type zonedRunner interface {
+	NewDecoderIn(loc *time.Location) runner.Decoder
+}
+
+// runZone is the zone the agents of run print local times in: that of the
+// TZ in its captured environment (runner.ZoneOf), or the local zone when
+// the environment cannot be read or has no TZ.
+func runZone(home, run string) *time.Location {
+	var vars map[string]string
+	if err := shim.ReadJSON(envFile(home, run), &vars); err != nil {
+		return time.Local
+	}
+	tz, set := vars["TZ"]
+	return runner.ZoneOf(tz, set)
 }

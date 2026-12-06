@@ -153,7 +153,7 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 	s.mu.Lock()
 	delete(s.launched, dir)
 	s.mu.Unlock()
-	sink.Observe(s.started(ref, dir, st.ShimPID))
+	sink.Observe(s.started(ref, spec, dir, st.ShimPID))
 	return s.follow(ctx, ref, spec, dir, engine.Cursor{}, sink)
 }
 
@@ -319,7 +319,7 @@ func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, spec e
 	if err != nil {
 		return err
 	}
-	sink.Observe(s.started(ref, dir, st.ShimPID))
+	sink.Observe(s.started(ref, spec, dir, st.ShimPID))
 	return s.follow(ctx, ref, spec, dir, from, sink)
 }
 

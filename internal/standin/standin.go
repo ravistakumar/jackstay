@@ -6,12 +6,18 @@ package standin
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 )
 
 // WriteJSON writes v as JSON to the file name, mode 0600.
@@ -110,18 +116,91 @@ func CallTool(command string, args []string, client string, meta map[string]any,
 // hold a claude or a codex: no test's run may find, let alone start, an
 // agent CLI installed on the machine. A test that wants one puts a
 // stand-in on a PATH of its own.
+//
+// What else such a directory holds (git, often, beside a claude installed
+// by the same package manager) stays reachable: in its place comes a
+// directory of links to each of its entries but the agents' (linksWithout).
 func PathWithoutAgents() string {
 	var keep []string
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		agent := false
-		for _, name := range []string{"claude", "codex"} {
+		for _, name := range agentNames {
 			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 				agent = true
 			}
 		}
 		if !agent {
 			keep = append(keep, dir)
+			continue
+		}
+		if links, err := linksWithout(dir); err == nil {
+			keep = append(keep, links)
 		}
 	}
 	return strings.Join(keep, string(os.PathListSeparator))
+}
+
+// agentNames are the agent CLIs PathWithoutAgents keeps off the PATH.
+var agentNames = []string{"claude", "codex"}
+
+// linksWithout returns a directory of symbolic links to each entry of dir
+// except the agent CLIs, made once per dir and user under the temporary
+// directory: built in a directory of its own, then renamed into place, so
+// processes that race share one and never see it half made.
+func linksWithout(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(abs))
+	final := filepath.Join(os.TempDir(), fmt.Sprintf("jackstay-path-%d-%s", os.Getuid(), hex.EncodeToString(sum[:8])))
+	if ok, err := usableLinks(final); err != nil || ok {
+		return final, err
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(os.TempDir(), "jackstay-path-new-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp) // left only if the rename failed
+	for _, e := range entries {
+		if slices.Contains(agentNames, e.Name()) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(abs, e.Name()), filepath.Join(tmp, e.Name())); err != nil {
+			return "", err
+		}
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		if ok, uerr := usableLinks(final); ok && uerr == nil {
+			return final, nil // another process made it first
+		}
+		return "", err
+	}
+	return final, nil
+}
+
+// usableLinks reports whether the links directory path exists, as a
+// directory of this user's holding no agent CLI; an error means it exists
+// and is not that.
+func usableLinks(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return false, fmt.Errorf("standin: %s is not a directory of this user's", path)
+	}
+	for _, name := range agentNames {
+		if _, err := os.Lstat(filepath.Join(path, name)); err == nil {
+			return false, fmt.Errorf("standin: %s holds %s", path, name)
+		}
+	}
+	return true, nil
 }

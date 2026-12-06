@@ -845,8 +845,9 @@ func applyAttemptLost(s *RunState, r journal.Record, d AttemptLost) error {
 	return nil
 }
 
-// applyAttemptRetryScheduled records the decision taken after the latest
-// attempt of the current visit of an agent stage ended: once per attempt.
+// applyAttemptHeld records that an attempt's child exited while a process
+// of its own still holds its child.lock (the straggler gate's evidence):
+// once per attempt, after it started.
 func applyAttemptHeld(s *RunState, r journal.Record, d AttemptHeld) error {
 	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
 	if err != nil {
@@ -865,6 +866,8 @@ func applyAttemptHeld(s *RunState, r journal.Record, d AttemptHeld) error {
 	return nil
 }
 
+// applyAttemptRetryScheduled records the decision taken after the latest
+// attempt of the current visit of an agent stage ended: once per attempt.
 func applyAttemptRetryScheduled(s *RunState, r journal.Record, d AttemptRetryScheduled) error {
 	a, err := attemptOf(s, r, AttemptStatusExited, AttemptStatusLost)
 	if err != nil {

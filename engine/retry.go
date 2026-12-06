@@ -304,8 +304,9 @@ jackstay_complete with status done, blocked or failed.
 		}
 		return fmt.Sprintf(`You are working in jackstay run %s, stage %q, visit %d.
 
-Your previous turn ended on its budget. %s; continue
-the stage where you left off. When you are finished call
+Your previous turn ended on its budget. %s.
+
+Continue the stage where you left off. When you are finished call
 jackstay_complete with status done, blocked or failed.
 `, s.Run, a.Stage, a.Visit, extended)
 	case r.Class == ClassNoComplete:

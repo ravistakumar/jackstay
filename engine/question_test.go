@@ -358,7 +358,7 @@ func TestBudgetGateExtend(t *testing.T) {
 		a2.Spec.ResumePrompt != digestOf(resumeText(m.s, m.attempt("implement.1.a1"))) {
 		t.Fatalf("a2 %+v", a2.Spec)
 	}
-	if !strings.Contains(resumeText(m.s, m.attempt("implement.1.a1")), "$4;") {
+	if !strings.Contains(resumeText(m.s, m.attempt("implement.1.a1")), "$4.") {
 		t.Fatal("the resume text does not name the new budget")
 	}
 	// A second budget end in the visit doubles again.

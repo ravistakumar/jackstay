@@ -165,8 +165,9 @@ func FeedbackText(f Feedback, tail []byte) string {
 // and the visit's feedback text. The session already holds the preamble
 // and the stage's instructions.
 func VisitPrompt(run string, f Feedback, feedbackText string) string {
-	return fmt.Sprintf(`You are back in jackstay run %s, stage %q, now visit %d. The session
-holds your earlier work on this stage; the worktree may have changed since.
+	return fmt.Sprintf(`You are back in jackstay run %s, stage %q, now visit %d.
+The session holds your earlier work on this stage; the worktree may have
+changed since.
 
 %s
 Do the stage again with this in mind. When you are finished call

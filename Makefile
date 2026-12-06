@@ -1,6 +1,6 @@
 # Set GOCACHE in the environment where Go's default cache directory is not writable.
 
-.PHONY: check fmt fmt-check vet test soak build cross demo
+.PHONY: check fmt fmt-check vet test soak build cross demo e2e vulncheck
 
 check: fmt-check vet test cross
 
@@ -30,6 +30,17 @@ build:
 # everything happens in a temporary directory.
 demo:
 	sh examples/crash-demo/run.sh
+
+# The documented CLI flows end to end, in a temporary directory: gates,
+# loops, reject, failure and retry, cancel, refusals. About 20 seconds.
+e2e:
+	sh scripts/e2e.sh
+
+# Known vulnerabilities reachable from jackstay's code, in the standard
+# library of the Go you build with. Needs network access.
+GOVULNCHECK_VERSION = v1.10.0
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 cross:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./...

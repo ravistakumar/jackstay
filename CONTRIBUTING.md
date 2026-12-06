@@ -25,6 +25,9 @@ the crash tests run real processes. While you work:
 go test -short ./...                                     # skips the crash suite, the soak and the crash demo
 go test -race -count=1 -run TestName ./internal/journal/ # one test
 make soak                                                # the random-kill soak at 100 iterations (the normal suite runs 8)
+make e2e                                                 # the documented CLI flows end to end with a built binary
+make demo                                                # the kill -9 crash demo
+make vulncheck                                           # govulncheck (needs network access)
 sh examples/crash-demo/run.sh                            # the end-to-end demo
 ```
 

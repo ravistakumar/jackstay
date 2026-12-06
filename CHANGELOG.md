@@ -10,6 +10,9 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `make e2e` (`scripts/e2e.sh`) runs the documented CLI flows end to end
+  with a built binary; CI runs it and `make demo` on Linux and macOS, and
+  runs `govulncheck` (`make vulncheck`).
 - The CLI shows an attempt whose agent exited but where a process it
   started still holds the attempt open (`status`, `show`, `attach`, and
   `waiting_on_child_lock` in `--json`), with the `lsof` command that finds

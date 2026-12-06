@@ -17,6 +17,7 @@ correctness under failure matters more than features. Read
 ```bash
 make check    # gofmt check, go vet (macOS and Linux), all tests with -race, cross-builds. Run before finishing.
 make test     # tests only
+make e2e      # the documented CLI flows end to end (scripts/e2e.sh); run it when CLI behaviour changes
 make build    # ./bin/jackstay
 go test -short ./...                                     # fast: skips the crash suite and the demo
 go test -race -count=1 -run TestName ./internal/journal/ # one test

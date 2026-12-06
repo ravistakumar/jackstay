@@ -67,6 +67,13 @@ jobs:
       # skip them; the long soak is `make soak`, not run here.
       - name: Test
         run: go test -race -count=1 ./...
+      # The documented CLI flows, with a built binary (scripts/e2e.sh).
+      - name: End to end
+        run: sh scripts/e2e.sh
+      # The kill -9 demo as a user runs it (the Test step also runs it as a
+      # Go test).
+      - name: Crash demo
+        run: make demo
       - name: Build for other platforms
         if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
         run: |
@@ -74,3 +81,21 @@ jobs:
             echo "building for $target"
             GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -o /dev/null ./...
           done
+
+  # Known vulnerabilities reachable from the code, in the standard library
+  # of the newest Go. govulncheck is pinned by version; the Go checksum
+  # database verifies the module it downloads.
+  vulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: stable
+          cache: false
+      - name: govulncheck
+        run: make vulncheck

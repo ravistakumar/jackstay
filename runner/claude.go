@@ -122,8 +122,10 @@ type claudeMCPServer struct {
 // directory (allowRead gives back the stage's worktree when it lies
 // inside), and allows network only with network on. Every turn's settings turn off
 // all hooks (disableAllHooks) and deny the file tools the worktree's
-// .claude (an Edit(//<worktree>/.claude/**) rule); these are a second
-// layer behind Preflight, which refuses any .claude before every launch.
+// .claude (an Edit(//<worktree>/.claude/**) rule) and its .git gitfile
+// (Edit(//<worktree>/.git)); these are a second layer behind Preflight,
+// which refuses any .claude before every launch, and the supervisor's
+// check of where the gitfile points.
 // The budget passed is the visit's budget less what its earlier
 // invocations spent, rounded down to the cent and at least one cent.
 // Auto-memory is turned off both in the settings (autoMemoryEnabled) and
@@ -181,10 +183,16 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 	}
 
 	// Every turn: no hooks from any settings source, and no file tool
-	// writes to the worktree's .claude, where project settings live.
+	// writes to the worktree's .claude, where project settings live, or
+	// to its .git, the gitfile that says where its git directory is: the
+	// file tools are held by these rules, not by the sandbox, and git that
+	// Claude runs at its next start, outside the sandbox, follows the
+	// gitfile (a git directory of the agent's, with a config that runs a
+	// program). The supervisor also checks where the gitfile points
+	// before every launch.
 	dotClaude := filepath.Join(t.Workdir, ".claude")
 	settings := claudeSettings{DisableAllHooks: true,
-		Permissions: claudePermissions{Deny: []string{"Edit(/" + dotClaude + "/**)"}}}
+		Permissions: claudePermissions{Deny: []string{"Edit(/" + dotClaude + "/**)", "Edit(/" + filepath.Join(t.Workdir, ".git") + ")"}}}
 	if access != workflow.AccessFull {
 		yes, no := true, false
 		// The worktree's own .git (a linked worktree's gitfile) too, so

@@ -70,9 +70,10 @@ const tDataDenyWrite = `"/home/user/.jackstay/inbox","/home/user/.jackstay/repli
 const tAllowRead = `["/home/user/.claude/shell-snapshots","/home/user/.jackstay/worktrees/run_1"]`
 
 // What every turn's settings start with: no auto-memory, no hooks from any
-// settings source, and no file tool writes to the worktree's .claude.
+// settings source, and no file tool writes to the worktree's .claude or
+// its .git gitfile.
 const tSettingsHead = `{"autoMemoryEnabled":false,"disableAllHooks":true,` +
-	`"permissions":{"deny":["Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)"]},`
+	`"permissions":{"deny":["Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)","Edit(//home/user/.jackstay/worktrees/run_1/.git)"]},`
 
 func compactJSON(t *testing.T, s string) string {
 	t.Helper()
@@ -191,7 +192,8 @@ func TestClaudeSettingsBytes(t *testing.T) {
   "disableAllHooks": true,
   "permissions": {
     "deny": [
-      "Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)"
+      "Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)",
+      "Edit(//home/user/.jackstay/worktrees/run_1/.git)"
     ]
   },
   "sandbox": {

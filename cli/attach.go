@@ -44,6 +44,15 @@ func attachRun(c *cmd, arg string) int {
 		if err != nil {
 			return c.fail("%v", err)
 		}
+		if len(v.Records) < printed {
+			// The journal was removed or replaced while attach followed it
+			// (a data directory deleted by hand, say): what it showed no
+			// longer matches, so it stops rather than guess.
+			if len(v.Records) == 0 {
+				return c.fail("run %s: its journal %s is gone", lr.ID, runPath(c.env.Home, lr.ID))
+			}
+			return c.fail("run %s: its journal %s now has %d records, fewer than the %d already shown; it was replaced", lr.ID, runPath(c.env.Home, lr.ID), len(v.Records), printed)
+		}
 		skipped := map[uint64]bool{}
 		for _, r := range v.Skipped {
 			skipped[r.Seq] = true

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -69,5 +70,37 @@ func TestAttachDetachAndReject(t *testing.T) {
 	}
 	if c := state(t, f.home, f.run).Gates[g.ID].Comment; c != "try again" {
 		t.Fatalf("comment %q", c)
+	}
+}
+
+// hookTerm runs hook before giving each answer.
+type hookTerm struct {
+	fakeTerm
+	hook func()
+}
+
+func (h *hookTerm) ReadLine(prompt string) (string, error) {
+	h.hook()
+	return h.fakeTerm.ReadLine(prompt)
+}
+
+// A journal that vanishes (or shrinks) while attach follows it is reported,
+// not sliced past its end.
+func TestAttachJournalVanishes(t *testing.T) {
+	f := newFixture(t, false)
+	waitGate(t, f.home, f.run)
+	startDaemon(t, f.home)
+	path := runPath(f.home, f.run)
+	away := path + ".away"
+	env := f.env
+	env.Term = &hookTerm{fakeTerm: fakeTerm{answers: []string{"a"}}, hook: func() {
+		if err := os.Rename(path, away); err != nil {
+			t.Error(err)
+		}
+	}}
+	t.Cleanup(func() { os.Rename(away, path) })
+	r := cliRun(t, env, "attach", f.run)
+	if r.code != ExitError || !strings.Contains(r.errOut, "journal") {
+		t.Fatalf("%+v", r)
 	}
 }

@@ -1,17 +1,19 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Anything at .claude in the worktree, whatever its case, is refused
-// before every launch: Claude reads project settings, commands, skills,
+// Anything at .claude anywhere in the worktree (outside .git), whatever
+// its case, is refused before every launch: Claude reads project settings, commands, skills,
 // agents and hooks from there, and any of them could change what the next
-// invocation may do. Nothing in it is allowed. A link at the top of the
-// worktree that leads to a .claude is refused too, as is a worktree that
+// invocation may do. Nothing in it is allowed. A link anywhere in the
+// worktree whose target names a .claude is refused too, as is a worktree that
 // is itself a link; CLAUDE.md and other files are fine.
 func TestClaudePreflight(t *testing.T) {
 	link := func(target, name string) func(*testing.T, string) {
@@ -60,6 +62,33 @@ func TestClaudePreflight(t *testing.T) {
 		{"a link to .claude", link(".claude", "x"), "x"},
 		{"a link to .Claude/settings.json", link(".Claude/settings.json", "s.json"), "s.json"},
 		{"a link elsewhere", link("README.md", "x"), ""},
+		{"a nested .claude", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, "src", ".claude", "skills", "x", "SKILL.md"), "x")
+		}, filepath.Join("src", ".claude")},
+		{"a nested case variant", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "pkg", "deep", ".Claude", "commands"))
+		}, filepath.Join("pkg", "deep", ".Claude")},
+		{"a nested link to the top .claude", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "src"))
+			link("../.claude", filepath.Join("src", "x"))(t, wt)
+		}, filepath.Join("src", "x")},
+		{"a nested link into a .CLAUDE elsewhere", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "a", "b"))
+			link("/elsewhere/.CLAUDE/settings.json", filepath.Join("a", "b", "s"))(t, wt)
+		}, filepath.Join("a", "b", "s")},
+		{"a nested link that only resolves to .claude", func(t *testing.T, wt string) {
+			// "c/../.claude" names .claude only once resolved against its
+			// directory; as text its components include .claude too.
+			mustMkdir(t, filepath.Join(wt, "d"))
+			link("c/../.claude", filepath.Join("d", "l"))(t, wt)
+		}, filepath.Join("d", "l")},
+		{"a nested link elsewhere", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "src"))
+			link("../README.md", filepath.Join("src", "r"))(t, wt)
+		}, ""},
+		{".claude inside .git is not Claude's", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".git", "x", ".claude"))
+		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wt := t.TempDir()
@@ -114,5 +143,52 @@ func mustWrite(t *testing.T, name, s string) {
 	mustMkdir(t, filepath.Dir(name))
 	if err := os.WriteFile(name, []byte(s), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The walk is bounded: a worktree with more entries than the bound is
+// refused rather than handed over unchecked.
+func TestClaudePreflightBound(t *testing.T) {
+	wt := t.TempDir()
+	for i := range 20 {
+		mustWrite(t, filepath.Join(wt, "d", fmt.Sprintf("f%02d", i)), "x")
+	}
+	turn := claudeTurn()
+	turn.Workdir = wt
+	old := preflightMaxEntries
+	preflightMaxEntries = 10
+	defer func() { preflightMaxEntries = old }()
+	if err := NewClaude("jackstay").Preflight(turn); err == nil || !strings.Contains(err.Error(), "more than 10") {
+		t.Fatalf("Preflight: %v", err)
+	}
+}
+
+// How long Preflight takes: on a tree of 20000 files in 400 directories,
+// and on the directory JACKSTAY_PREFLIGHT_DIR names, if set (an export of
+// this repository, say). Logged, for the report; -v shows it.
+func TestClaudePreflightTime(t *testing.T) {
+	wt := t.TempDir()
+	for d := range 400 {
+		dir := filepath.Join(wt, fmt.Sprintf("d%03d", d/20), fmt.Sprintf("e%02d", d%20))
+		mustMkdir(t, dir)
+		for f := range 50 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%02d.go", f)), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dirs := []string{wt}
+	if d := os.Getenv("JACKSTAY_PREFLIGHT_DIR"); d != "" {
+		dirs = append(dirs, d)
+	}
+	for _, d := range dirs {
+		turn := claudeTurn()
+		turn.Workdir = d
+		start := time.Now()
+		err := NewClaude("jackstay").Preflight(turn)
+		t.Logf("Preflight of %s: %v in %v", d, err, time.Since(start))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

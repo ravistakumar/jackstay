@@ -51,13 +51,12 @@ const tDenyRead = `["/home/user/.ssh","/home/user/.gnupg","/home/user/.aws","/ho
  "/home/user/.gem/credentials","/home/user/.local/share/keyrings","/home/user/Library/Keychains",
  "/home/user/.bash_history","/home/user/.zsh_history",
  "/home/user/.claude","/home/user/.claude.json","/home/user/.codex",
- "/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
- "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
- "/home/user/.jackstay/daemon.log"]`
+ "/home/user/.jackstay"]`
 
 // What every sandboxed turn allows reading back inside a denied path: the
-// shell snapshot Claude's Bash tool runs before each command.
-const tAllowRead = `["/home/user/.claude/shell-snapshots"]`
+// shell snapshot Claude's Bash tool runs before each command, and the
+// stage's worktree, inside the denied data directory.
+const tAllowRead = `["/home/user/.claude/shell-snapshots","/home/user/.jackstay/worktrees/run_1"]`
 
 // What every turn's settings start with: no auto-memory, no hooks from any
 // settings source, and no file tool writes to the worktree's .claude.
@@ -126,9 +125,8 @@ func TestClaudeLaunchGolden(t *testing.T) {
 			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"worktree outside the data directory", func(t *Turn) { t.Workdir = "/work/wt" },
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, ""), `"/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
- "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
- "/home/user/.jackstay/daemon.log"`, `"/home/user/.jackstay"`, 1), "/home/user/.jackstay/worktrees/run_1", "/work/wt")},
+			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, ""),
+				`,"/home/user/.jackstay/worktrees/run_1"]`, `]`, 1), "/home/user/.jackstay/worktrees/run_1", "/work/wt")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := claudeTurn()

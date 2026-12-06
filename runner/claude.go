@@ -73,14 +73,6 @@ var claudeHomeSecrets = []string{
 // command.
 var claudeHomeReadable = []string{".claude/shell-snapshots"}
 
-// claudeDataSecrets are the entries of the data directory a sandboxed shell
-// may not read when its worktree is inside it (so the directory as a whole
-// cannot be denied): the journals, captured environments and attempt
-// directories (runs), blobs, the inbox and replies, harness git's private
-// directories, the ledger and the daemon's log. Other runs' worktrees stay
-// readable.
-var claudeDataSecrets = []string{"blobs", "inbox", "replies", "runs", "tmp", "ledger.log", "daemon.log"}
-
 // claudeSettings is claude-settings.json; the field order is the file's.
 type claudeSettings struct {
 	AutoMemoryEnabled bool              `json:"autoMemoryEnabled"`
@@ -140,8 +132,9 @@ type claudeMCPServer struct {
 // edit tools, in a sandbox that also denies writing the worktree; full is
 // --dangerously-skip-permissions with no sandbox. The sandbox denies
 // writing the repository's common git directory and the worktree's
-// .claude, and reading the secrets under HomeDir and the data directory,
-// and allows network only with network on. Every turn's settings turn off
+// .claude, and reading the secrets under HomeDir and the whole data
+// directory (allowRead gives back the stage's worktree when it lies
+// inside), and allows network only with network on. Every turn's settings turn off
 // all hooks (disableAllHooks) and deny the file tools the worktree's
 // .claude (an Edit(//<worktree>/.claude/**) rule); these are a second
 // layer behind Preflight, which refuses any .claude before every launch.
@@ -211,12 +204,11 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		for _, p := range claudeHomeReadable {
 			fs.AllowRead = append(fs.AllowRead, filepath.Join(t.HomeDir, p))
 		}
+		// The whole data directory, so that what it gains later is denied
+		// too; the stage's own worktree, when it lies inside, is read back.
+		fs.DenyRead = append(fs.DenyRead, t.DataDir)
 		if within(t.Workdir, t.DataDir) {
-			for _, p := range claudeDataSecrets {
-				fs.DenyRead = append(fs.DenyRead, filepath.Join(t.DataDir, p))
-			}
-		} else {
-			fs.DenyRead = append(fs.DenyRead, t.DataDir)
+			fs.AllowRead = append(fs.AllowRead, t.Workdir)
 		}
 		settings.Sandbox = claudeSandbox{Enabled: true, AutoAllowBashIfSandboxed: &yes,
 			AllowUnsandboxedCommands: &no, Filesystem: fs}

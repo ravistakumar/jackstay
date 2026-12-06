@@ -255,8 +255,8 @@ func TestMarshalKeepsTheKeysThatApplyToTheStageType(t *testing.T) {
 		{2, []string{"id", "type", "run", "max_loops", "idempotent", "timeout"}, []string{"on_fail", "show", "on_reject", "expires"}},
 		{1, []string{"id", "type", "show", "on_reject", "expires"}, []string{"run", "on_fail", "max_loops", "idempotent", "timeout"}},
 		{3, []string{"run", "on_fail", "idempotent"}, agentOnlyKeys},
-		{4, []string{"id", "type", "agent", "access", "prompt", "produces", "session", "network", "budget_usd",
-			"result", "on_result", "max_loops", "timeout"}, []string{"run", "idempotent", "show", "on_reject", "expires", "needs", "on_fail"}},
+		{4, []string{"id", "type", "agent", "access", "prompt", "produces", "needs", "session", "network", "budget_usd",
+			"result", "on_result", "max_loops", "timeout"}, []string{"run", "idempotent", "show", "on_reject", "expires", "on_fail"}},
 		{5, []string{"show", "on_reject"}, append([]string{"run", "on_fail", "max_loops", "idempotent", "timeout"}, agentOnlyKeys...)},
 	} {
 		st := out.Stages[tc.stage]

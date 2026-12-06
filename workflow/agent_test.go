@@ -41,6 +41,7 @@ stages:
     access: read
     session: fresh                     # each pass reads the code cold; other stages continue their session
     prompt: prompts/review.md
+    needs: [spec]
     produces: [review]
     result:
       verdict: [approve, changes_requested]
@@ -71,7 +72,7 @@ const designExample = `{
     {"id": "implement", "type": "agent", "access": "write", "prompt": "prompts/implement.md", "needs": ["spec"]},
     {"id": "verify", "type": "command", "run": ["go build ./...", "go test ./..."], "on_fail": "implement", "max_loops": 3},
     {"id": "review", "type": "agent", "agent": "reviewer", "access": "read", "session": "fresh",
-     "prompt": "prompts/review.md", "produces": ["review"],
+     "prompt": "prompts/review.md", "produces": ["review"], "needs": ["spec"],
      "result": {"verdict": ["approve", "changes_requested"]},
      "on_result": {"changes_requested": "implement"}, "max_loops": 2},
     {"id": "approve-ship", "type": "gate", "show": ["diff", "verify", "review"], "on_reject": "implement"},
@@ -97,7 +98,7 @@ func designExampleWant() *Workflow {
 			{ID: "verify", Type: TypeCommand, Run: []string{"go build ./...", "go test ./..."}, OnFail: "implement",
 				MaxLoops: 3, Idempotent: true, Timeout: m45},
 			{ID: "review", Type: TypeAgent, Agent: "reviewer", Access: AccessRead, Prompt: "prompts/review.md",
-				Produces: []string{"review"}, Session: SessionFresh, Network: NetworkOff, BudgetUSD: 500,
+				Produces: []string{"review"}, Needs: []string{"spec"}, Session: SessionFresh, Network: NetworkOff, BudgetUSD: 500,
 				Result:   map[string][]string{"verdict": {"approve", "changes_requested"}},
 				OnResult: map[string]string{"changes_requested": "implement"}, MaxLoops: 2, Timeout: m45},
 			{ID: "approve-ship", Type: TypeGate, Show: []string{"diff", "verify", "review"}, OnReject: "implement"},

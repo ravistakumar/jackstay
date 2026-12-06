@@ -139,6 +139,7 @@ stages:
     access: read
     session: fresh                     # each pass reads the code cold; other stages continue their session
     prompt: prompts/review.md
+    needs: [spec]
     produces: [review]
     result:
       verdict: [approve, changes_requested]
@@ -574,7 +575,7 @@ resume:  same, with its files written into the new attempt directory and --resum
 - Stream: `system/init` → `SessionBound`; `assistant` → `Message`/`ToolCall` (MCP tools are deferred: a `ToolSearch` call precedes the first use; names are `mcp__jackstay__<tool>`); `user` tool_result → `ToolResult`; `tool_progress` heartbeats every 30 s during a long call; `rate_limit_event.rate_limit_info{status, resetsAt, rateLimitType}`: any status other than `allowed` → `TurnEnded{limit}` with `resetsAt` as the wait; `result` → final `Usage` and `TurnEnded`. Decide from `result.is_error` and `result.terminal_reason` (`completed`, `aborted_tools`, `api_error` with `api_error`), never from the exit code or `subtype` alone: an interrupted run exits 0, and an unreachable API reports subtype `success` with `is_error:true`. Only `exit.json` ends the attempt.
 - Cost: `result.total_cost_usd` is per invocation, not cumulative across resumes; the visit's spend is the sum.
 - Signals: SIGINT exits 0 within a second with a `result` (`terminal_reason:"aborted_tools"`); SIGTERM exits 143 with no `result`. The session resumes after either.
-- `access: read` → `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit`, with `denyWrite` covering the worktree. (`--restricted` is a candidate; not yet tested.)
+- `access: read` → `--permission-mode dontAsk --allowedTools mcp__jackstay__* Bash --disallowedTools Edit Write NotebookEdit`, with `denyWrite` covering the worktree. Bash is allowed by name because the first live run (task 9) showed `dontAsk` denying a sandboxed `git ls-files`: it denies what no rule allows without consulting the sandbox's auto-allow, which `acceptEdits` does. Bash still runs in the sandbox, with no unsandboxed fallback. (`--restricted` is a candidate; not yet tested.)
 - As built (M2 task 5; *not yet run against a live session*, which task 9 does):
   - argv[0] is the absolute path `run.created.runner_paths["claude"]`: at run creation the daemon takes the first regular executable `claude` in an absolute directory of the captured `PATH`, skipping one inside the data directory (or a link into it), and refuses the agent ("not installed") when there is none; this is the "installed" check, made against the `PATH` the agent would run with rather than the daemon's. The captured `PATH` itself keeps only absolute entries, for every stage.
   - `--setting-sources=` (an empty list) replaces `project`: Claude 2.1.326's parser maps `""` to no sources (`if(e==="")return[]`), the enabled set always adds `flagSettings` and `policySettings` (so `--settings` applies), and it emits `--setting-sources=` itself for child sessions. Project `CLAUDE.md`, rules, skills, commands and agents load only when `projectSettings` is enabled, so they are dropped too, ancestor `CLAUDE.md` files included; the repository's own `CLAUDE.md` is no longer read. The login is not a setting source.

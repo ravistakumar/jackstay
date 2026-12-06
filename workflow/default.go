@@ -41,6 +41,7 @@ stages:
     access: read
     session: fresh                     # each pass reads the code cold; other stages continue their session
     prompt: prompts/review.md
+    needs: [spec]
     produces: [review]
     result:
       verdict: [approve, changes_requested]

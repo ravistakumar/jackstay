@@ -103,7 +103,7 @@ type claudeMCPServer struct {
 //	  --session-id <uuid> | --resume <uuid>
 //	  --setting-sources= --strict-mcp-config
 //	  --mcp-config <att>/claude-mcp.json --settings <att>/claude-settings.json
-//	  <access> --allowedTools mcp__jackstay__*
+//	  <access> --allowedTools mcp__jackstay__* [Bash]
 //	  [--disallowedTools Edit Write NotebookEdit] --permission-prompts none
 //	  [--max-budget-usd <left>] [--model <m>] [--effort <e>]
 //
@@ -113,7 +113,8 @@ type claudeMCPServer struct {
 // skills and agents); --settings and managed settings still apply, and
 // the login is not a setting. Access write is --permission-mode
 // acceptEdits in the sandbox; read is --permission-mode dontAsk without the
-// edit tools, in a sandbox that also denies writing the worktree; full is
+// edit tools and with Bash allowed by name (dontAsk does not consult the
+// sandbox's auto-allow), in a sandbox that also denies writing the worktree; full is
 // --dangerously-skip-permissions with no sandbox. The sandbox denies
 // writing the repository's common git directory and the worktree's
 // .claude, and reading the secrets under HomeDir and the whole data
@@ -157,6 +158,12 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 	}
 	argv = append(argv, "--allowedTools", "mcp__jackstay__*")
 	if access == workflow.AccessRead {
+		// dontAsk denies what no rule allows, before the sandbox's
+		// auto-allow is consulted (seen live: a read stage's `git
+		// ls-files` was denied). Bash is allowed by name: it still runs in
+		// the sandbox, which here lets it write nothing but temp space, and
+		// never outside it (allowUnsandboxedCommands false).
+		argv = append(argv, "Bash")
 		argv = append(argv, "--disallowedTools")
 		argv = append(argv, claudeDisallowedRead...)
 	}

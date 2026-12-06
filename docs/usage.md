@@ -568,7 +568,7 @@ refused, and Claude is told so):
 
 | `access` | Permission mode | Sandbox |
 |---|---|---|
-| `read` | `dontAsk`, without the Edit, Write and NotebookEdit tools | On; the worktree is not writable either |
+| `read` | `dontAsk`, without the Edit, Write and NotebookEdit tools; Bash allowed, in the sandbox | On; the worktree is not writable either |
 | `write` | `acceptEdits` | On |
 | `full` | `--dangerously-skip-permissions` | **Off** |
 

@@ -109,7 +109,7 @@ func TestClaudeLaunchGolden(t *testing.T) {
 			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, `{"allowedDomains":["*"]}`)},
 		{"read", func(t *Turn) { t.Policy.Access = workflow.AccessRead },
 			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "dontAsk",
-				"--allowedTools", "mcp__jackstay__*", "--disallowedTools", "Edit", "Write", "NotebookEdit",
+				"--allowedTools", "mcp__jackstay__*", "Bash", "--disallowedTools", "Edit", "Write", "NotebookEdit",
 				"--permission-prompts", "none"}),
 			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude","/home/user/.jackstay/worktrees/run_1"]`, "")},
 		{"full", func(t *Turn) { t.Policy.Access = workflow.AccessFull },

@@ -21,6 +21,15 @@ once it does, and the journal format is versioned on its own
   for `read` and `write` access, unless it holds or lies in the data or
   home directory, holds the repository's `.git`, or has a glob character
   in its path, which the stage's start reports as a warning.
+- Also found live: the default pipeline's `review` stage did not declare
+  `needs: [spec]`, so its agent, told by the built-in review prompt to read
+  the spec, could not, and failed the stage. The default (and what
+  `jackstay init` writes) now has it; a workflow file written by an
+  earlier `jackstay init` needs the line added to its `review` stage.
+- Also found live: a Claude stage with `access: read` could not run any
+  shell command (`dontAsk` denied even sandboxed ones). Bash is now
+  allowed by name there; it still runs in the sandbox, which lets it
+  write nothing but temporary space.
 - Workflow agents take `model` and `effort`, passed to Claude Code as
   `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
   Both are checked when the workflow is read (a plain model name; an

@@ -63,6 +63,22 @@ func TestDefaultWorkflow(t *testing.T) {
 	}
 }
 
+// Each agent stage of the default needs every artifact its built-in prompt
+// tells the agent to read, or the tool server does not offer it: the first
+// live run's review stage failed for want of the spec.
+func TestDefaultStagesNeedWhatTheirPromptsRead(t *testing.T) {
+	wf, err := Parse("workflow.yaml", DefaultWorkflow(Checks{Kind: "go", Run: []string{"go test ./..."}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, needs := range map[string][]string{"implement": {"spec"}, "review": {"spec"}} {
+		st, _, ok := wf.Stage(id)
+		if !ok || !reflect.DeepEqual(st.Needs, needs) {
+			t.Errorf("stage %s needs %q, want %q", id, st.Needs, needs)
+		}
+	}
+}
+
 // The workflow a run uses when the repository has no workflow file is the
 // default with the checks in its verify stage and the built-in prompts in
 // place of the prompt files: it names no file, so it needs none.

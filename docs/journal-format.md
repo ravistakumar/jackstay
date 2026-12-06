@@ -510,5 +510,12 @@ ledger's anchors and seal.
   none of them and verifies as before; the version stays 1 until the
   first release fixes it.
 
-A change to anything above that a verifier would notice needs a new
-version number in `v` and in this document.
+Version 1 is frozen from jackstay's first tagged release. From then on,
+a change that a reader of version 1 would reject or misread (a frame or
+hash computed differently, a member or field whose meaning changes or
+that becomes required, a record type whose effect on the run changes)
+needs a new version number in `v` and in this document. A change that
+only adds stays version 1, under the rules above: a new envelope member
+or payload field a reader may ignore (section 3: a reader SHOULD accept
+members it does not know), or a new record type (section 6: a reader
+MUST NOT fail on one), each listed here when it is added.

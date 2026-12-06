@@ -252,6 +252,14 @@ func describe(r journal.Record) string {
 		var d engine.AttemptLost
 		json.Unmarshal(r.Data, &d)
 		return fmt.Sprintf("attempt %s lost: %s", engine.AttemptID(r.Stage, r.Visit, r.Attempt), oneLine(d.Reason))
+	case engine.EventAttemptRetryScheduled:
+		var d engine.AttemptRetryScheduled
+		json.Unmarshal(r.Data, &d)
+		x := retryJSON{Mode: d.Mode, At: d.At, Count: d.Count, Fresh: d.Fresh}
+		if d.Mode == engine.RetryResume {
+			x.Max = engine.MaxAgentResumes
+		}
+		return fmt.Sprintf("attempt %s ended (%s: %s); %s", engine.AttemptID(r.Stage, r.Visit, r.Attempt), d.Class, oneLine(d.Reason), x.next(r.TS))
 	case engine.EventGateOpened:
 		var d engine.GateOpened
 		json.Unmarshal(r.Data, &d)

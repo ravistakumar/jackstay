@@ -37,6 +37,9 @@ type statusJSON struct {
 	// ChildLock is that file, of the first such attempt.
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
 	ChildLock          string `json:"child_lock,omitempty"`
+	// Retry is the wait before the next attempt of the current stage, an
+	// agent stage whose attempt ended without done.
+	Retry *retryJSON `json:"retry,omitempty"`
 	// Skipped lists the records of a type this version does not know,
 	// which the fold skipped (engine.Skip).
 	Skipped []skippedJSON `json:"skipped,omitempty"`
@@ -75,8 +78,10 @@ type stageJSON struct {
 	// visit's latest attempt.
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
 	ChildLock          string `json:"child_lock,omitempty"`
-	wait               *childLockWait
-	options            []string // the gate's options, for the hint
+	// Retry is as in statusJSON, for this visit.
+	Retry   *retryJSON `json:"retry,omitempty"`
+	wait    *childLockWait
+	options []string // the gate's options, for the hint
 }
 
 // summary describes v for status. home is the data directory, where the
@@ -93,6 +98,7 @@ func summary(home string, v *runView, err error) statusJSON {
 	}
 	if st, ok := s.CurrentStage(); ok {
 		j.Stage, j.Visit = st.ID, s.Visit
+		j.Retry = retryOf(s, st.ID, s.Visit)
 	}
 	for _, r := range v.Skipped {
 		j.Skipped = append(j.Skipped, skippedJSON{Seq: r.Seq, Type: r.Type})
@@ -158,6 +164,7 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 			if w, ok := findWait(waits, a.ID); ok {
 				x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
 			}
+			x.Retry = retryOf(s, x.Stage, x.Visit)
 		}
 		if g, ok := visitGate(s, x.Stage, x.Visit); ok {
 			x.Gate, x.GateStat, x.Choice, x.options = g.ID, string(g.Status), g.Choice, g.Options
@@ -276,6 +283,9 @@ func statusCmd(c *cmd, args []string) int {
 		for _, w := range j.waiting {
 			c.out("%s %s", j.Run, w.line())
 		}
+		if j.Retry != nil {
+			c.out("%s %s %s", j.Run, engine.VisitID(j.Stage, j.Visit), j.Retry.line(time.Now()))
+		}
 	}
 	return ExitOK
 }
@@ -341,6 +351,9 @@ func (c *cmd) printRun(j statusJSON) {
 		c.out(" %s %-14s %-8s %-9s %s", mark, name, kind, x.Result, strings.Join(extra, "  "))
 		if x.wait != nil {
 			c.out("   %s", x.wait.line())
+		}
+		if x.Retry != nil {
+			c.out("   %s", x.Retry.line(time.Now()))
 		}
 	}
 }

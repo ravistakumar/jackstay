@@ -43,6 +43,12 @@ once it does, and the journal format is versioned on its own
   daemon's.
 - Fixed: `warnings.json` was read for command attempts too; only agent
   attempts have one.
+- The walk of your home's secret directories (shared by the Claude Code
+  and Codex runners since the Codex runner) now also walks
+  `~/.claude/shell-snapshots`, which Claude's Bash tool reads back, for
+  links that lead out of it; Claude's sandbox settings still let its
+  shell read that directory, and the walk can take longer where it is
+  large (`doctor` says when the walk was cut short).
 - Tests: the agent stand-ins and the `git` the tests run no longer share
   a `PATH` directory with a real `claude` or `codex`; a test binary
   started with an argument it does not know exits instead of running the

@@ -89,8 +89,8 @@ type Turn struct {
 	// TempDir is the run's temporary directory (TMPDIR as captured when
 	// the run was created, resolved), which an agent's sandbox lets it
 	// write as temp space: a GOCACHE passed under it, say. Empty when there
-	// is none, or when it holds the data or home directory (the supervisor
-	// leaves it out then, with a warning).
+	// is none, or when CheckTempDir refuses it (the supervisor leaves it
+	// out then, with a warning).
 	TempDir string
 	// HomeLinks maps each of those secrets (and each path read back
 	// inside them), as a path relative to HomeDir, to its real path when
@@ -233,16 +233,24 @@ func Replay(d Decoder, data []byte, upTo int64) {
 }
 
 // CheckTempDir reports why tmp cannot be an agent's writable temp space
-// (Turn.TempDir) beside the data directory data, the home directory home
-// and the repository's common git directory common: it must be an absolute
-// path with no character a sandbox path pattern could read as a glob or an
-// escape, and must neither hold nor lie inside the data directory or the
-// home (where the secrets are), nor hold the git directory, or the sandbox
-// would let the agent write the journal, the inbox, the home's files or
-// the repository. They are compared as given, without letter case
-// (refusing more on a case-sensitive file system); the supervisor passes
-// them resolved.
-func CheckTempDir(tmp, data, home, common string) error {
+// (Turn.TempDir) beside the data directory data, the home directory home,
+// the repository's common git directory common and the worktree workdir:
+// it must be an absolute path with no character a sandbox path pattern
+// could read as a glob or an escape, and must neither hold nor lie inside
+// the data directory, the home (where the secrets are), the common git
+// directory or the worktree's own .git, or the sandbox would let the agent
+// write the journal, the inbox, the home's files or the repository (its
+// hooks, say, which the user's git runs outside any sandbox). Lying inside
+// matters as much as holding: a sandbox profile may let the more specific
+// write entry win over a read entry for the directory around it (Codex's
+// does). common and workdir may be empty. They are compared as given,
+// without letter case (refusing more on a case-sensitive file system);
+// the supervisor passes them resolved.
+func CheckTempDir(tmp, data, home, common, workdir string) error {
+	var dotGit string
+	if workdir != "" {
+		dotGit = filepath.Join(workdir, ".git")
+	}
 	switch {
 	case !filepath.IsAbs(tmp):
 		return fmt.Errorf("the temporary directory %q is not an absolute path", tmp)
@@ -252,8 +260,10 @@ func CheckTempDir(tmp, data, home, common string) error {
 		return fmt.Errorf("the temporary directory %s holds or lies in the data directory %s", tmp, data)
 	case withinFold(home, tmp) || withinFold(tmp, home):
 		return fmt.Errorf("the temporary directory %s holds or lies in the home directory %s", tmp, home)
-	case common != "" && withinFold(common, tmp):
-		return fmt.Errorf("the temporary directory %s holds the repository's git directory %s", tmp, common)
+	case common != "" && (withinFold(common, tmp) || withinFold(tmp, common)):
+		return fmt.Errorf("the temporary directory %s holds or lies in the repository's git directory %s", tmp, common)
+	case dotGit != "" && (withinFold(dotGit, tmp) || withinFold(tmp, dotGit)):
+		return fmt.Errorf("the temporary directory %s holds or lies in the worktree's %s", tmp, dotGit)
 	}
 	return nil
 }

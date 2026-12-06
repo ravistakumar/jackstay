@@ -301,11 +301,19 @@ func TestCodexLaunchTempDir(t *testing.T) {
 	if fs := launchTable(t, codexTurn()); strings.Contains(fs, `"write"`) && !strings.Contains(fs, tWork) {
 		t.Errorf("no TempDir: filesystem table %s", fs)
 	}
-	for _, tmp := range []string{"tmp", tHome, tData, "/var/tmp/x*"} {
+	// Inside the common git directory too: the profile's more specific
+	// write entry would win over its read entry, and a read-only reviewer
+	// could write the repository's hooks.
+	for _, tmp := range []string{"tmp", tHome, tData, "/var/tmp/x*", tCommon, tCommon + "/hooks", tCommon + "/objects"} {
 		turn := codexTurn()
 		turn.TempDir = tmp
 		if _, err := NewCodex("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
 			t.Errorf("TempDir %s: Launch: %v", tmp, err)
 		}
+	}
+	turn := codexTurn()
+	turn.Workdir, turn.TempDir = "/src/wt", "/src/wt/.git"
+	if _, err := NewCodex("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+		t.Errorf("TempDir in the worktree's .git: Launch: %v", err)
 	}
 }

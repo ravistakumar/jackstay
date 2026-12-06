@@ -44,6 +44,12 @@ once it does, and the journal format is versioned on its own
 - Also found live: a Codex stage with `access: read` had no temporary
   space, so a reviewer could not run `go test`. The run's `TMPDIR` is now
   writable in Codex's profile too, by the same rules as for Claude.
+- A run's `TMPDIR` that lies inside the repository's `.git` (its `hooks`,
+  say) or the worktree's own `.git` is no longer made writable: in Codex's
+  profile its `write` entry would have won over the git directory's `read`
+  entry, so a read-only agent could have written the repository's hooks.
+  Like the other refused `TMPDIR`s, the stage's start reports it as a
+  warning.
 - Workflow agents take `model` and `effort`, passed to Claude Code as
   `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
   Both are checked when the workflow is read (a plain model name; an

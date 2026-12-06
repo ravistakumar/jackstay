@@ -561,16 +561,61 @@ func TestClaudeLaunchTempDir(t *testing.T) {
 }
 
 // A temporary directory that would open the data directory, the home (or
-// anything in it) or the repository's git directory to writes is refused,
-// as is one a sandbox path pattern could read as a glob: the supervisor
-// never passes one, and Launch does not rely on that.
+// anything in it) or the repository's git directory (or anything in it) to
+// writes is refused, as is one a sandbox path pattern could read as a
+// glob: the supervisor never passes one, and Launch does not rely on that.
 func TestClaudeLaunchRefusesTempDir(t *testing.T) {
 	for _, tmp := range []string{"tmp", "/home", tHome, tData, "/", tData + "/tmp",
-		tHome + "/tmp", tHome + "/.ssh", "/work", "/var/tmp/x*", "/var/tmp/[a]", "/var/tmp/{a,b}", "/var/tmp/a\\b"} {
+		tHome + "/tmp", tHome + "/.ssh", "/work", tCommon, tCommon + "/hooks", "/WORK/repo/.git/objects",
+		"/var/tmp/x*", "/var/tmp/[a]", "/var/tmp/{a,b}", "/var/tmp/a\\b"} {
 		turn := claudeTurn()
 		turn.TempDir = tmp
 		if _, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
 			t.Errorf("TempDir %s: Launch: %v", tmp, err)
 		}
+	}
+	// The worktree's own .git (a file in a linked worktree) is refused too,
+	// wherever the worktree is.
+	for _, tmp := range []string{"/src/wt/.git", "/src/wt/.git/x", "/src"} {
+		turn := claudeTurn()
+		turn.Workdir, turn.TempDir = "/src/wt", tmp
+		if _, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+			t.Errorf("worktree /src/wt, TempDir %s: Launch: %v", tmp, err)
+		}
+	}
+}
+
+// CheckTempDir refuses a directory that holds or lies inside the data
+// directory, the home, the common git directory or the worktree's .git,
+// in any letter case, and allows one beside them all.
+func TestCheckTempDir(t *testing.T) {
+	const wt = "/src/wt"
+	for _, tc := range []struct {
+		tmp string
+		ok  bool
+	}{
+		{"/var/tmp/user-T", true},
+		{"/src/wt/tmp", true},
+		{"/work/repo/tmp", true},
+		{"/work/repo/.github", true},
+		{tCommon, false},
+		{tCommon + "/hooks", false},
+		{"/work/repo/.GIT/objects/pack", false},
+		{"/work", false},
+		{wt + "/.git", false},
+		{wt + "/.git/modules", false},
+		{"/src", false},
+		{tData + "/worktrees", false},
+		{tHome + "/Library/Caches", false},
+		{"relative/tmp", false},
+		{"/var/tmp/x?", false},
+	} {
+		err := CheckTempDir(tc.tmp, tData, tHome, tCommon, wt)
+		if (err == nil) != tc.ok {
+			t.Errorf("CheckTempDir(%s): %v, want ok %v", tc.tmp, err, tc.ok)
+		}
+	}
+	if err := CheckTempDir("/var/tmp/user-T", tData, tHome, "", ""); err != nil {
+		t.Errorf("no git directory, no worktree: %v", err)
 	}
 }

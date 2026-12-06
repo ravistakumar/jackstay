@@ -213,7 +213,7 @@ func (c *Codex) check(t Turn) error {
 		return err
 	}
 	if t.TempDir != "" {
-		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir, t.GitCommonDir); err != nil {
+		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir, t.GitCommonDir, t.Workdir); err != nil {
 			return fmt.Errorf("runner: codex: %w", err)
 		}
 	}

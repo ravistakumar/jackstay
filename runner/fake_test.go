@@ -228,7 +228,7 @@ func TestFakeRunner(t *testing.T) {
 	if r.Name() != "fake" || RunnerFake != workflow.RunnerFake {
 		t.Fatalf("Name = %q", r.Name())
 	}
-	if c := r.Capabilities(); c != (Capabilities{PresetSessionID: true, Resume: true}) {
+	if c := r.Capabilities(); c != (Capabilities{PresetSessionID: true, Resume: true, CostUSD: true}) {
 		t.Fatalf("Capabilities = %+v", c)
 	}
 	p, err := r.Probe(context.Background())

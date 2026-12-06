@@ -15,6 +15,7 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/claudestandin"
+	"github.com/ravistakumar/jackstay/internal/codexstandin"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
@@ -35,6 +36,10 @@ func TestMain(m *testing.M) {
 		if filepath.Base(os.Args[0]) == runner.ClaudeBin {
 			// The stand-in claude: this binary, linked as "claude".
 			os.Exit(claudestandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		}
+		if filepath.Base(os.Args[0]) == runner.CodexBin {
+			// The stand-in codex: this binary, linked as "codex".
+			os.Exit(codexstandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 		}
 		if len(os.Args) == 3 && os.Args[1] == "shim" {
 			// No shim started by a test may start a daemon.

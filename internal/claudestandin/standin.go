@@ -17,16 +17,16 @@
 package claudestandin
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ravistakumar/jackstay/internal/standin"
 )
 
 // Files Main writes in the attempt directory (JACKSTAY_ATTEMPT_DIR): its
@@ -71,12 +71,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if att == "" {
 		return errors.New("JACKSTAY_ATTEMPT_DIR is not set")
 	}
-	if err := writeJSON(filepath.Join(att, ArgvFile), append([]string{"claude"}, args...)); err != nil {
+	if err := standin.WriteJSON(filepath.Join(att, ArgvFile), append([]string{"claude"}, args...)); err != nil {
 		return err
 	}
 	env := os.Environ()
 	slices.Sort(env)
-	if err := writeJSON(filepath.Join(att, EnvFile), env); err != nil {
+	if err := standin.WriteJSON(filepath.Join(att, EnvFile), env); err != nil {
 		return err
 	}
 	flag := func(name string) string {
@@ -144,7 +144,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		"content": []any{map[string]any{"type": "tool_use", "id": toolID, "name": "mcp__jackstay__jackstay_complete", "input": input}}}}); err != nil {
 		return err
 	}
-	out, err := callTool(srv.Command, srv.Args, toolID, "jackstay_complete", input)
+	out, err := standin.CallTool(srv.Command, srv.Args, "claude-stand-in", map[string]any{"claudecode/toolUseId": toolID}, "jackstay_complete", input)
 	if err != nil {
 		return err
 	}
@@ -155,91 +155,4 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	return emit(map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": session,
 		"terminal_reason": "completed", "result": "done", "total_cost_usd": 0.25,
 		"usage": map[string]any{"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 1}})
-}
-
-func writeJSON(name string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(name, b, 0o600)
-}
-
-// callTool starts the tool server command args, does the MCP handshake and
-// calls tool once, returning the result's text.
-func callTool(command string, args []string, callID, tool string, input any) (string, error) {
-	cmd := exec.Command(command, args...)
-	cmd.Stderr = os.Stderr
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return "", err
-	}
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	defer func() {
-		in.Close()
-		cmd.Wait()
-	}()
-	r := bufio.NewReader(pipe)
-	id := 0
-	request := func(method string, params any) (json.RawMessage, error) {
-		id++
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-		if _, err := in.Write(append(b, '\n')); err != nil {
-			return nil, err
-		}
-		for {
-			line, err := r.ReadBytes('\n')
-			if err != nil {
-				return nil, fmt.Errorf("reading from the tool server: %w", err)
-			}
-			var resp struct {
-				ID     int             `json:"id"`
-				Result json.RawMessage `json:"result"`
-				Error  json.RawMessage `json:"error"`
-			}
-			if json.Unmarshal(line, &resp) != nil || resp.ID != id {
-				continue
-			}
-			if resp.Error != nil {
-				return nil, fmt.Errorf("%s: %s", method, resp.Error)
-			}
-			return resp.Result, nil
-		}
-	}
-	if _, err := request("initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "claude-stand-in", "version": "1"}}); err != nil {
-		return "", err
-	}
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
-	if _, err := in.Write(append(b, '\n')); err != nil {
-		return "", err
-	}
-	res, err := request("tools/call", map[string]any{"name": tool, "arguments": input,
-		"_meta": map[string]any{"claudecode/toolUseId": callID}})
-	if err != nil {
-		return "", err
-	}
-	var tr struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	if err := json.Unmarshal(res, &tr); err != nil {
-		return "", err
-	}
-	if tr.IsError {
-		return "", fmt.Errorf("%s failed: %s", tool, res)
-	}
-	var text []string
-	for _, c := range tr.Content {
-		text = append(text, c.Text)
-	}
-	return strings.Join(text, "\n"), nil
 }

@@ -7,7 +7,8 @@ import "github.com/ravistakumar/jackstay/workflow"
 // (CapabilitiesOf); each Runner's Capabilities returns its own row, and a
 // test keeps the two equal.
 var capabilities = map[string]Capabilities{
-	workflow.RunnerFake: {PresetSessionID: true, Resume: true},
+	// The fake reports whatever cost its script says.
+	workflow.RunnerFake: {PresetSessionID: true, Resume: true, CostUSD: true},
 	workflow.RunnerClaude: {PresetSessionID: true, Resume: true, NativeSandbox: true,
 		CostUSD: true, BudgetCap: true},
 	// Codex: a thread is resumable but its ID is only known once the agent

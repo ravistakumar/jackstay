@@ -19,6 +19,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
@@ -44,7 +45,8 @@ const WarningsFile = "warnings.json"
 type RunnerFor func(spec engine.AttemptSpec, script []byte) (runner.Runner, error)
 
 // defaultRunners is the registry Options.Runners defaults to: the fake
-// runner, run by exe, and Claude Code's, whose tool server is exe.
+// runner, run by exe, and Claude Code's and the Codex CLI's, whose tool
+// server is exe.
 func defaultRunners(exe string) map[string]RunnerFor {
 	return map[string]RunnerFor{
 		workflow.RunnerFake: func(_ engine.AttemptSpec, script []byte) (runner.Runner, error) {
@@ -52,6 +54,9 @@ func defaultRunners(exe string) map[string]RunnerFor {
 		},
 		workflow.RunnerClaude: func(engine.AttemptSpec, []byte) (runner.Runner, error) {
 			return runner.NewClaude(exe), nil
+		},
+		workflow.RunnerCodex: func(engine.AttemptSpec, []byte) (runner.Runner, error) {
+			return runner.NewCodex(exe), nil
 		},
 	}
 }
@@ -216,6 +221,13 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 		if warnings, err = s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
 			return shim.Launch{}, err
 		}
+	}
+	// A budget only the agent's own reports can enforce: a runner that
+	// reports no cost and takes no cap runs with it unenforced, and says
+	// so.
+	if c := r.Capabilities(); turn.Policy.BudgetUSD > 0 && !c.CostUSD && !c.BudgetCap {
+		warnings = append(warnings, fmt.Sprintf("budget_usd %v is not enforced for this stage: %s reports no cost and cannot cap its own spending (its tokens are still counted)",
+			turn.Policy.BudgetUSD, spec.Runner))
 	}
 	for _, w := range warnings {
 		s.opt.Logf("supervisor: %s: warning: %s", filepath.Base(dir), w)
@@ -560,9 +572,31 @@ func (a *agentStream) line(end int64, report bool) []runner.Event {
 // finish tells the decoder how the agent ended and folds what that
 // implies.
 func (a *agentStream) finish(e *shim.Exit) {
-	for _, ev := range a.dec.Finish(runner.Exit{Code: e.ExitCode, Signal: e.Signal, Error: e.Error}) {
+	// The end of stderr.log is read here, once the agent has exited, so a
+	// later daemon that finishes the same attempt reads the same text.
+	exit := runner.Exit{Code: e.ExitCode, Signal: e.Signal, Error: e.Error, EndedAt: e.EndedAt,
+		Stderr: stderrTail(filepath.Dir(a.path))}
+	for _, ev := range a.dec.Finish(exit) {
 		a.take(ev)
 	}
+}
+
+// stderrTail returns the end of the stderr.log in the attempt directory
+// dir, at most runner.MaxExitStderr bytes, or nothing when it is missing,
+// not a regular file or unreadable: what it says only ever explains an
+// exit, so it never holds one up.
+func stderrTail(dir string) string {
+	f, fi, err := fsread.Open(filepath.Join(dir, shim.StderrFile))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	off := max(fi.Size()-runner.MaxExitStderr, 0)
+	b, err := io.ReadAll(io.NewSectionReader(f, off, runner.MaxExitStderr))
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // artifactContent takes a jackstay_artifact_write's content out of its

@@ -14,7 +14,7 @@ func TestCapabilitiesOf(t *testing.T) {
 		want Capabilities
 		ok   bool
 	}{
-		{workflow.RunnerFake, Capabilities{PresetSessionID: true, Resume: true}, true},
+		{workflow.RunnerFake, Capabilities{PresetSessionID: true, Resume: true, CostUSD: true}, true},
 		{workflow.RunnerClaude, Capabilities{PresetSessionID: true, Resume: true, NativeSandbox: true, CostUSD: true, BudgetCap: true}, true},
 		{workflow.RunnerCodex, Capabilities{Resume: true, NativeSandbox: true}, true},
 		{"cursor", Capabilities{}, false},

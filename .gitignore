@@ -8,6 +8,9 @@
 # Scratch space for development tools
 .superpowers/
 
+# Private launch notes, kept out of the repository
+/LAUNCH.md
+
 # Editors, tools, operating systems
 .claude/
 .idea/

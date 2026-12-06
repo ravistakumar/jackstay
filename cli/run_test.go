@@ -76,6 +76,7 @@ func TestRunRefusals(t *testing.T) {
 		{"no commits", empty, []string{"run", "x"}, 1, "no commits"},
 		{"no workflow", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.json"},
 		{"no workflow names YAML too", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.yaml"},
+		{"no workflow suggests init", noWF, []string{"run", "x"}, 1, "jackstay init"},
 		{"two workflows", bothWF, []string{"run", "x"}, 1, "keep one"},
 		{"bad YAML workflow", badYAML, []string{"run", "x"}, 1, "workflow.yaml:5:17: stage \"a\": idempotent must be true or false"},
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},

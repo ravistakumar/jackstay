@@ -201,6 +201,7 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
+		"init":    {initCmd, "jackstay init [--force] [--check CMD]...", "write the default workflow and prompts into .jackstay/"},
 		"run":     {runCmd, `jackstay run [--workflow FILE] [--detach] "<intent>"`, "start a run in this repository"},
 		"status":  {statusCmd, "jackstay status [--all] [--json] [run]", "list runs, or one run's stages"},
 		"attach":  {attachCmd, "jackstay attach <run>", "follow a run; prompt at its gates"},
@@ -220,7 +221,7 @@ func init() {
 }
 
 // Names lists the commands Main runs, in the order Usage shows them.
-var Names = []string{"run", "status", "attach", "gates", "approve", "reject", "decide", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
+var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
 
 // Has reports whether name is a command Main runs.
 func Has(name string) bool {

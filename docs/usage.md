@@ -144,6 +144,47 @@ run completed at b0c9381
 terminal (in a script, or with `--detach`), `run` prints the run's ID and
 returns at once; use `status`, `gates` and `approve` from there.
 
+## Setting up a repository
+
+`jackstay init` writes a starting workflow for the repository you are in:
+
+```
+$ jackstay init
+wrote /home/ada/greet/.jackstay/workflow.yaml
+wrote /home/ada/greet/.jackstay/prompts/spec.md
+wrote /home/ada/greet/.jackstay/prompts/implement.md
+wrote /home/ada/greet/.jackstay/prompts/review.md
+checks (detected: go):
+  go build ./...
+  go test ./...
+The workflow has agent stages (spec, implement, review). jackstay cannot run agent stages yet:
+until agent support lands, jackstay run refuses this workflow.
+next: read and edit /home/ada/greet/.jackstay/workflow.yaml and the prompts, then commit .jackstay/.
+```
+
+The workflow is the default pipeline of the design: an agent writes a
+spec, you approve it, an agent implements it, the checks run, a second
+agent reviews the change, and you approve the result. The `verify` stage
+runs the checks `init` detects from the files at the top of the
+repository, first match winning:
+
+| File | Checks |
+|---|---|
+| `go.mod` | `go build ./...`, `go test ./...` |
+| `package.json` with a `test` script | `pnpm test`, `yarn test`, `bun run test` or `npm test`, by the lockfile (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock` or `bun.lockb`; none means npm) |
+| `Cargo.toml` | `cargo build`, `cargo test` |
+| `pyproject.toml` or `pytest.ini` | `pytest` |
+| `Makefile` with a `test:` target | `make test` |
+
+If none matches, name the checks yourself: `jackstay init --check "make
+ci" --check "./lint.sh"`. A file that is a symbolic link is not followed.
+
+**Agent stages do not run yet.** Until agent support lands (milestone 2,
+in progress), `jackstay run` refuses a workflow with agent stages, so the
+workflow `init` writes is a starting point to read and edit, not one to
+run today. To run something now, write a workflow with command and gate
+stages only, as below.
+
 ## Writing a workflow
 
 jackstay reads `.jackstay/workflow.yaml` or `.jackstay/workflow.json` from
@@ -341,6 +382,7 @@ usage: jackstay <command> [arguments]
 
 Commands:
 
+  init [--force] [--check CMD]...                            write the default workflow and prompts into .jackstay/
   run [--workflow FILE] [--detach] "<intent>"                start a run in this repository
   status [--all] [--json] [run]                              list runs, or one run's stages
   attach <run>                                               follow a run; prompt at its gates
@@ -378,6 +420,29 @@ the last four characters are in the branch name, so `s5pk` names the run
 on `jackstay/make-greet-excited-s5pk`.
 
 Flags may come before or after the other arguments.
+
+### init
+
+```
+jackstay init [--force] [--check CMD]...
+```
+
+Sets up the git repository you are in (it needs a commit, as `run` does):
+writes, at its root, `.jackstay/workflow.yaml` with the default pipeline
+and `.jackstay/prompts/spec.md`, `implement.md` and `review.md` with the
+built-in prompts, for you to edit. See [Setting up a
+repository](#setting-up-a-repository). It does not start or contact the
+daemon.
+
+- `--check CMD`: a command for the `verify` stage, instead of the detected
+  ones. Repeat it for several, in order.
+- `--force`: overwrite those four files if they exist. Nothing else is
+  touched.
+
+It refuses, writing nothing, when any of the four files exists (without
+`--force`), when `.jackstay/workflow.json` exists (even with `--force`:
+two workflow files is an error), when `.jackstay` or `.jackstay/prompts`
+is a symbolic link, and when nothing is detected and no `--check` is given.
 
 ### run
 
@@ -948,8 +1013,9 @@ Stated plainly, so you do not go looking:
   refused. The adapters, the `jackstay mcp` tool server, sessions that
   resume, and the default spec → implement → verify → review pipeline are
   milestone 2, in progress. The design is in [design.md](design.md).
-- `jackstay init`, `doctor`, `clean`, `answer` and
-  `retry --fresh` (M2).
+- `doctor`, `clean`, `answer` and `retry --fresh` (M2). `jackstay init`
+  exists, but the workflow it writes has agent stages and so cannot run
+  yet.
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can

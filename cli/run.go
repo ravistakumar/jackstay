@@ -60,16 +60,9 @@ func runCmd(c *cmd, args []string) int {
 	if intent == "" {
 		return c.usage("say what the run is for")
 	}
-	root, err := gitws.RepoRoot(c.env.Dir)
-	if errors.Is(err, gitws.ErrNotRepo) {
-		return c.fail("%s is not inside a git repository", c.env.Dir)
-	} else if err != nil {
-		return c.fail("%v", err)
-	}
-	if _, err := gitws.HeadCommit(root); errors.Is(err, gitws.ErrNoCommits) {
-		return c.fail("the repository %s has no commits yet: a run starts from a commit", root)
-	} else if err != nil {
-		return c.fail("%v", err)
+	root, code := repoRoot(c)
+	if code != ExitOK {
+		return code
 	}
 	// name is the workflow as you named it: it chooses YAML or JSON and
 	// names the file in messages. path is the file read.
@@ -79,7 +72,7 @@ func runCmd(c *cmd, args []string) int {
 		// .jackstay/workflow.yaml or .jackstay/workflow.json, not both.
 		path, err = workflow.Find(root)
 		if errors.Is(err, workflow.ErrNoWorkflow) {
-			return c.fail("no workflow: neither %s nor %s exists (write one, or pass --workflow FILE)",
+			return c.fail("no workflow: neither %s nor %s exists (run jackstay init to write the default one, write one yourself, or pass --workflow FILE)",
 				filepath.Join(root, ".jackstay", "workflow.yaml"), filepath.Join(root, ".jackstay", "workflow.json"))
 		} else if err != nil {
 			return c.fail("%v", err)
@@ -99,7 +92,7 @@ func runCmd(c *cmd, args []string) int {
 	}
 	src, err := fsread.Read(path, maxWorkflow)
 	if errors.Is(err, fs.ErrNotExist) && *wfPath == "" {
-		return c.fail("no workflow: %s does not exist (write one, or pass --workflow FILE)", path)
+		return c.fail("no workflow: %s does not exist (run jackstay init to write the default one, write one yourself, or pass --workflow FILE)", path)
 	} else if err != nil {
 		return c.fail("reading the workflow: %v", err)
 	}
@@ -139,6 +132,24 @@ func runCmd(c *cmd, args []string) int {
 	return attachRun(c, run)
 }
 
+// repoRoot returns the root of the git repository the command runs in, which
+// must have a commit. When it cannot, it reports why and returns the exit
+// code to return.
+func repoRoot(c *cmd) (string, int) {
+	root, err := gitws.RepoRoot(c.env.Dir)
+	if errors.Is(err, gitws.ErrNotRepo) {
+		return "", c.fail("%s is not inside a git repository", c.env.Dir)
+	} else if err != nil {
+		return "", c.fail("%v", err)
+	}
+	if _, err := gitws.HeadCommit(root); errors.Is(err, gitws.ErrNoCommits) {
+		return "", c.fail("the repository %s has no commits yet: a run starts from a commit", root)
+	} else if err != nil {
+		return "", c.fail("%v", err)
+	}
+	return root, ExitOK
+}
+
 // sortedKeys returns m's keys in order.
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
@@ -168,6 +179,19 @@ func checkPrompts(root string, wf *workflow.Workflow) error {
 // regularUnder checks that path, below dir, is a regular file and that no
 // directory between dir and it is a symbolic link.
 func regularUnder(dir, path string) error {
+	if err := noLinkAbove(dir, path); err != nil {
+		return err
+	}
+	f, _, err := fsread.Open(path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// noLinkAbove checks that no directory between dir and path, which is below
+// it, is a symbolic link. It stops at the first one that does not exist.
+func noLinkAbove(dir, path string) error {
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {
 		return err
@@ -185,9 +209,5 @@ func regularUnder(dir, path string) error {
 			return fmt.Errorf("%s is a symbolic link: %w", d, fsread.ErrNotRegular)
 		}
 	}
-	f, _, err := fsread.Open(path)
-	if err != nil {
-		return err
-	}
-	return f.Close()
+	return nil
 }

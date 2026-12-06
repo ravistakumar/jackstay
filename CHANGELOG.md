@@ -10,6 +10,19 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `jackstay init [--force] [--check CMD]...` sets up a repository: it
+  writes `.jackstay/workflow.yaml`, the built-in default pipeline of the
+  design (spec, approve-spec, implement, verify, review, approve-ship,
+  ship), and the built-in prompts as `.jackstay/prompts/spec.md`,
+  `implement.md` and `review.md`. The verify stage runs the checks detected
+  from the repository (`go.mod`, a `package.json` test script with the
+  package manager its lockfile names, `Cargo.toml`, `pyproject.toml` or
+  `pytest.ini`, a `Makefile` with a `test` target), or those given with
+  `--check`. It refuses, writing nothing, when a file it writes exists
+  (unless `--force`), when `.jackstay/workflow.json` exists, or when
+  `.jackstay` or `.jackstay/prompts` is a symbolic link. Agent stages do
+  not run yet, so `jackstay run` still refuses the workflow it writes.
+  `jackstay run` with no workflow file now suggests `jackstay init`.
 - The workflow schema has agents and agent stages: top-level `agents`
   (`runner`: `claude` or `codex`, optional `fallback`), `defaults.agent`,
   `defaults.budget_usd`, `shell.allow` and `allow_full_access`, and

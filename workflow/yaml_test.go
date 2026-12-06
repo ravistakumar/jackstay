@@ -134,6 +134,29 @@ stages:
       - 1.10
       - ~
 `},
+		// The cases of TestValidWorkflowsParse that YAML can say (it has no
+		// null).
+		{"on_fail may name an earlier gate",
+			two(gate, `{"id": "b", "type": "command", "on_fail": "g"}`),
+			"version: 1\nstages:\n  - {id: g, type: gate}\n  - {id: b, type: command, on_fail: g}\n"},
+		{"on_reject may name an earlier gate",
+			two(gate, `{"id": "h", "type": "gate", "on_reject": "g"}`),
+			"version: 1\nstages:\n  - {id: g, type: gate}\n  - {id: h, type: gate, on_reject: g}\n"},
+		{"show diff and an earlier command, repeated",
+			two(cmdA, `{"id": "g", "type": "gate", "show": ["diff", "a", "a"]}`),
+			"version: 1\nstages:\n  - {id: a, type: command}\n  - id: g\n    type: gate\n    show: [diff, a, a]\n"},
+		{"max_loops at both limits",
+			two(`{"id": "a", "type": "command", "max_loops": 1}`, `{"id": "b", "type": "command", "max_loops": 20}`),
+			"version: 1\nstages:\n  - {id: a, type: command, max_loops: 1}\n  - {id: b, type: command, max_loops: 20}\n"},
+		{"a 32 character id",
+			one(`{"id": "` + strings.Repeat("a", 32) + `", "type": "command"}`),
+			"version: 1\nstages:\n  - id: " + strings.Repeat("a", 32) + "\n    type: command\n"},
+		{"hyphens and digits in an id",
+			one(`{"id": "a-1-b", "type": "command"}`),
+			"version: 1\nstages:\n  - id: a-1-b\n    type: command\n"},
+		{"leading and trailing whitespace",
+			" \n\t" + one(cmdA) + "\n\n",
+			" \n\t\n# a comment\n\nversion: 1\nstages:\n  - {id: a, type: command}\n\n  \n\t\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, err := Parse("wf.json", []byte(tc.json))
@@ -182,7 +205,11 @@ func TestYAMLProblems(t *testing.T) {
 		{"stages is a string", "version: 1\nstages: §none\n",
 			[]string{`stages must be a list`}},
 		{"timeout as a block", "version: 1\ndefaults:\n  timeout: §|\n    5m\nstages: [§a]\n",
-			[]string{`defaults.timeout: "5m\n" is not a duration ` + durHint, `stage #1 must be an object`}},
+			[]string{`defaults.timeout: "5m\n" is not a duration ` + durHint, `stage #1 must be a mapping`}},
+		{"defaults is not a mapping", "version: 1\ndefaults: §[]\nstages:\n  - {id: a, type: command}\n",
+			[]string{`defaults must be a mapping`}},
+		{"env is not a mapping", "version: 1\nenv: §GOFLAGS\nstages:\n  - {id: a, type: command}\n",
+			[]string{`env must be a mapping`}},
 		{"syntax error", "version: 1\nstages:\n  - id: a\n    type: §&x command\n",
 			[]string{`invalid YAML: anchors (&) are not supported`}},
 		{"duplicate key", "version: 1\nstages: []\n§version: 1\n",

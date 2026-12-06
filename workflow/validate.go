@@ -265,9 +265,18 @@ func (c *checker) members(n *node, scope string, known []string, foreign map[str
 	return out
 }
 
+// objectWord is what the file's format calls a set of keys and values, with
+// its article: "an object" in JSON, "a mapping" in YAML.
+func (c *checker) objectWord() string {
+	if c.yaml {
+		return "a mapping"
+	}
+	return "an object"
+}
+
 func (c *checker) object(n *node, what string) bool {
 	if n.kind != kObject {
-		c.addf(n.off, "%s must be an object", what)
+		c.addf(n.off, "%s must be %s", what, c.objectWord())
 		return false
 	}
 	return true
@@ -369,7 +378,7 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 	info := stageInfo{label: fmt.Sprintf("stage #%d", i+1), idOff: n.off, onFailOff: n.off, onRejectOff: n.off}
 	var s Stage
 	if n.kind != kObject {
-		c.addf(n.off, "stage #%d must be an object", i+1)
+		c.addf(n.off, "stage #%d must be %s", i+1, c.objectWord())
 		return s, info
 	}
 

@@ -69,6 +69,9 @@ func runCmd(c *cmd, args []string) int {
 	} else if err != nil {
 		return c.fail("%v", err)
 	}
+	// name is the workflow as you named it: it chooses YAML or JSON and
+	// names the file in messages. path is the file read.
+	var name string
 	path := *wfPath
 	if path == "" {
 		// .jackstay/workflow.yaml or .jackstay/workflow.json, not both.
@@ -79,10 +82,12 @@ func runCmd(c *cmd, args []string) int {
 		} else if err != nil {
 			return c.fail("%v", err)
 		}
+		name = path
 	} else {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(c.env.Dir, path)
 		}
+		name = path
 		// A file you name may be reached through a link; the repository's
 		// own may not (a hostile repository could link it to /dev/zero or a
 		// private file).
@@ -96,12 +101,12 @@ func runCmd(c *cmd, args []string) int {
 	} else if err != nil {
 		return c.fail("reading the workflow: %v", err)
 	}
-	wf, err := workflow.Parse(path, src)
+	wf, err := workflow.Parse(name, src)
 	if err != nil {
 		return c.fail("the workflow: %v", err)
 	}
 	format := daemon.FormatJSON
-	if workflow.IsYAML(path) {
+	if workflow.IsYAML(name) {
 		format = daemon.FormatYAML
 	}
 	m, reply, code := c.send(engine.CmdRunCreate, "", daemon.CreateArgs{

@@ -169,6 +169,20 @@ func TestRunYAMLWorkflow(t *testing.T) {
 		env, _, _ := testEnv(t, home, repo)
 		check(t, env, "run", "--detach", "--workflow", wf, "yaml named")
 	})
+	// The format comes from the name you give, not from the file a link
+	// leads to.
+	t.Run("named through a link", func(t *testing.T) {
+		repo := initRepo(t, "")
+		dir := t.TempDir()
+		target := filepath.Join(dir, "flow.txt")
+		os.WriteFile(target, []byte(wfBuildGateYAML), 0o644)
+		link := filepath.Join(dir, "flow.yaml")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		env, _, _ := testEnv(t, home, repo)
+		check(t, env, "run", "--detach", "--workflow", link, "yaml linked")
+	})
 }
 
 // sendCommand waits for the daemon's answer and returns it: here a

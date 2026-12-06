@@ -75,7 +75,8 @@ roadmap; it is not a vulnerability.
 
 - `.jackstay/workflow.yaml` or `.jackstay/workflow.json` is read without
   following a link and must be at most 1 MiB; the YAML reader refuses
-  anchors, aliases, tags and nesting deeper than 64 levels. A `--workflow` path you give on the command line is followed.
+  anchors, aliases, tags and nesting deeper than 64 levels. A
+  `--workflow` path you give on the command line is followed.
 - Harness git ignores the repository's hooks, fsmonitor and signing setup,
   and gate material ignores its `.gitattributes`, diff drivers and textconv.
   A gate's patch streams into the blob store, so its size is bounded by disk,

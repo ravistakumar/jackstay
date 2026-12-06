@@ -8,7 +8,8 @@ lines are cut with `…` and marked as abridged.
 > **What exists today.** jackstay runs workflows of **command** stages
 > (shell commands it runs and records) and **gate** stages (a person
 > approves or rejects). **It does not run coding agents yet**: the Claude
-> Code and Codex stages and the tool server are milestone 2, in progress. See [What does not exist yet](#what-does-not-exist-yet).
+> Code and Codex stages and the tool server are milestone 2, in progress.
+> See [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
 - [Concepts in one minute](#concepts-in-one-minute)
@@ -330,8 +331,8 @@ Starts the daemon if none is running. In a terminal it follows the run as
 and returns.
 
 - `--workflow FILE`: use FILE instead of `.jackstay/workflow.yaml` or
-  `.jackstay/workflow.json`; it is read as YAML if its name ends in `.yaml`
-  or `.yml`.
+  `.jackstay/workflow.json`; it is read as YAML if the name you give ends
+  in `.yaml` or `.yml`, even when it is a link to a file named otherwise.
 - `--detach`: do not follow the run.
 
 ```

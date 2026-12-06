@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -319,5 +320,53 @@ func mustRemove(t *testing.T, name string) {
 	t.Helper()
 	if err := os.RemoveAll(name); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The walk itself, not only ownOnly's snapshot of .claude, refuses any
+// direct child of an allowed top .claude other than the .cc-writes
+// directory: an entry that appears between that snapshot and the walk
+// reaching it (a leftover process writing settings.json) is refused by
+// name.
+func TestClaudeOwnChild(t *testing.T) {
+	wt := t.TempDir()
+	for _, d := range []string{".claude/.cc-writes", ".claude/.CC-WRITES", ".claude/x/.cc-writes", ".cc-writes"} {
+		if err := os.MkdirAll(filepath.Join(wt, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(wt, ".claude", "settings.json"), "{}")
+	mustWrite(t, filepath.Join(wt, ".claude", ".cc-writes", "f"), "x")
+	if err := os.Symlink(".cc-writes", filepath.Join(wt, ".claude", "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(rel string) fs.DirEntry {
+		fi, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fs.FileInfoToDirEntry(fi)
+	}
+	for _, tc := range []struct {
+		rel       string
+		child, ok bool
+	}{
+		{".claude/.cc-writes", true, true},
+		{".claude/.CC-WRITES", true, false},
+		{".claude/settings.json", true, false},
+		{".claude/lnk", true, false},
+		{".claude/x", true, false},
+		{".claude/.cc-writes/f", false, false},
+		{".claude/x/.cc-writes", false, false},
+		{".cc-writes", false, false},
+		{".claude", false, false},
+	} {
+		child, ok := claudeWorktree.ownChild(tc.rel, entry(tc.rel))
+		if child != tc.child || ok != tc.ok {
+			t.Errorf("ownChild(%s) = %v, %v; want %v, %v", tc.rel, child, ok, tc.child, tc.ok)
+		}
+	}
+	if child, _ := codexWorktree.ownChild(".codex/x", entry(".claude/.cc-writes")); child {
+		t.Error("a check with no own directory has none")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,6 +60,24 @@ func (c worktreeCheck) ownOnly(root, rel string, d fs.DirEntry) bool {
 	}
 	entries, err := os.ReadDir(filepath.Join(root, top))
 	return err == nil && len(entries) == 1 && entries[0].Name() == inner && entries[0].IsDir()
+}
+
+// ownChild reports whether rel (slash-separated, relative to the
+// worktree) is a direct child of c.own's top directory, which the walk
+// reaches only once ownOnly has allowed that top directory, and if so
+// whether it is c.own's inner directory: a directory, not a link, by its
+// exact name. The walk refuses every other child itself, so the boundary
+// does not rest on ownOnly's one look at the top directory.
+func (c worktreeCheck) ownChild(rel string, d fs.DirEntry) (child, ok bool) {
+	top, inner, found := strings.Cut(c.own, "/")
+	if !found {
+		return false, false
+	}
+	dir, name := path.Split(rel)
+	if dir != top+"/" {
+		return false, false
+	}
+	return true, name == inner && d.IsDir()
 }
 
 // has reports whether name is one of c's names in any letter case (the
@@ -132,6 +151,10 @@ func (c worktreeCheck) check(root string, checkout bool, keep func(rel string) b
 		}
 		if n++; n > preflightMaxEntries {
 			refused = fmt.Errorf("runner: %s: the worktree has more than %d entries, too many to check for %s before each launch", c.runner, preflightMaxEntries, c.label)
+			return errStopWalk
+		}
+		if child, ok := c.ownChild(filepath.ToSlash(rel), d); child && !ok {
+			refused = fmt.Errorf("runner: %s: the worktree has %s beside %s, which alone is allowed there; %s would read %s from it, so jackstay does not start %s there: remove it", c.runner, rel, c.own, c.agent, c.reads, c.agent)
 			return errStopWalk
 		}
 		if c.has(name) && !c.ownOnly(root, filepath.ToSlash(rel), d) {

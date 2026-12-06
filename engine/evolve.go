@@ -208,10 +208,10 @@ func init() {
 
 		EventArtifactRecorded: on(applyArtifactRecorded),
 		EventNoteAdded:        on(applyNoteAdded),
-		// Budgets belong to agent stages (M2); the records are accepted and
-		// change nothing yet.
+		// budget.exceeded is accepted and changes nothing: budgets enforced
+		// by the harness are M3.
 		EventBudgetExceeded: on(func(*RunState, journal.Record, BudgetExceeded) error { return nil }),
-		EventBudgetExtended: on(func(*RunState, journal.Record, BudgetExtended) error { return nil }),
+		EventBudgetExtended: on(applyBudgetExtended),
 	}
 }
 
@@ -255,6 +255,7 @@ func applyRunCreated(s *RunState, r journal.Record, d RunCreated) error {
 		Stage:      -1,
 		Visits:     map[string]int{},
 		Loops:      map[string]int{},
+		Budgets:    map[string]workflow.USD{},
 		Attempts:   map[string]Attempt{},
 		Effects:    map[string]Effect{},
 		Gates:      map[string]Gate{},
@@ -351,6 +352,9 @@ func applyRunCompleted(s *RunState, r journal.Record, _ RunCompleted) error {
 		return illegal(r, "the last stage has not succeeded (stage %d of %d is %s)",
 			s.Stage+1, len(s.Workflow.Stages), phaseName(s.Phase))
 	}
+	if idx, ok := resultTarget(*s); ok {
+		return illegal(r, "the last stage's result sends the run back to %s", s.Workflow.Stages[idx].ID)
+	}
 	s.Status = StatusCompleted
 	return nil
 }
@@ -382,6 +386,11 @@ func enterTarget(s *RunState) (allowed []int, why string) {
 		_, idx, _ := s.Workflow.Stage(s.RetryStage)
 		return []int{idx}, ""
 	case s.Phase == PhaseSucceeded:
+		// A result that names an on_result target sends the run back
+		// there (or, past the loop cap, fails it); nothing else.
+		if idx, ok := resultTarget(*s); ok {
+			return []int{idx}, ""
+		}
 		if s.Stage+1 >= len(s.Workflow.Stages) {
 			return nil, "the last stage has succeeded"
 		}
@@ -427,17 +436,46 @@ func applyStageEntered(s *RunState, r journal.Record, d StageEntered) error {
 	if open := s.OpenGates(); len(open) > 0 {
 		return illegal(r, "gate %s is still open", open[0])
 	}
-	// An automatic loop back from a failed stage counts against its cap; a
-	// rejection (a person's choice) and a retry do not.
-	if s.Status == StatusRunning && s.RetryStage == "" && s.Phase == PhaseFailed && s.FailClass != ClassRejected {
+	// An automatic loop back, from a failed stage or on a result, counts
+	// against its cap; a rejection (a person's choice) and a retry do not.
+	automatic := s.Phase == PhaseFailed && s.FailClass != ClassRejected ||
+		s.Phase == PhaseSucceeded && idx <= s.Stage
+	if s.Status == StatusRunning && s.RetryStage == "" && automatic {
 		s.Loops[s.Workflow.Stages[s.Stage].ID]++
 	}
 	s.Status = StatusRunning
 	s.Stage, s.Visit, s.Phase = idx, r.Visit, PhaseActive
 	s.FailClass, s.FailReason = "", ""
+	s.From = nil
+	if d.From != nil {
+		from := *d.From
+		s.From, s.Back = &from, &from
+	}
 	s.RetryStage = ""
 	s.Visits[st.ID] = r.Visit
 	return nil
+}
+
+// resultTarget returns the index of the stage the current visit's result
+// sends the run back to (on_result), if the visit is of an agent stage
+// whose latest attempt completed with a result value that names one.
+func resultTarget(s RunState) (int, bool) {
+	cur, ok := s.CurrentStage()
+	if !ok || cur.Type != workflow.TypeAgent || len(cur.OnResult) == 0 {
+		return 0, false
+	}
+	a, ok := s.LatestAttempt(cur.ID, s.Visit)
+	if !ok || a.Completion == nil {
+		return 0, false
+	}
+	for _, field := range slices.Sorted(maps.Keys(a.Completion.Result)) {
+		if target, ok := cur.OnResult[a.Completion.Result[field]]; ok {
+			if _, idx, ok := s.Workflow.Stage(target); ok {
+				return idx, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // checkActiveVisit checks that r names the current stage visit and that it
@@ -652,13 +690,34 @@ func applyAttemptToolAnswered(s *RunState, r journal.Record, d AttemptToolAnswer
 	return nil
 }
 
+// applyAttemptParked records that the latest attempt of the current visit
+// of an agent stage ended and the visit waits on gate d.Gate, an open
+// question or budget gate of the visit: once per attempt.
 func applyAttemptParked(s *RunState, r journal.Record, d AttemptParked) error {
-	a, err := attemptOf(s, r, AttemptStatusRunning)
+	a, err := attemptOf(s, r, AttemptStatusExited, AttemptStatusLost)
 	if err != nil {
 		return err
 	}
-	if d.Gate == "" {
-		return illegal(r, "no gate")
+	if err := checkActiveVisit(s, r); err != nil {
+		return err
+	}
+	if last, _ := s.LatestAttempt(r.Stage, r.Visit); last.ID != a.ID {
+		return illegal(r, "attempt %s is not the latest of %s (%s is)", a.ID, VisitID(r.Stage, r.Visit), last.ID)
+	}
+	g, ok := s.Gates[d.Gate]
+	switch {
+	case a.Gate != "":
+		return illegal(r, "attempt %s is already parked on %s", a.ID, a.Gate)
+	case a.Retry != nil:
+		return illegal(r, "attempt %s already has a %s scheduled", a.ID, a.Retry.Mode)
+	case !ok:
+		return illegal(r, "gate %q is (none), want open", d.Gate)
+	case g.Status != GateStatusOpen:
+		return illegal(r, "gate %s is %s, want open", d.Gate, g.Status)
+	case g.Kind != GateQuestion && g.Kind != GateBudget:
+		return illegal(r, "gate %s is a %s gate; an attempt parks on a question or budget gate", d.Gate, g.Kind)
+	case g.Stage != a.Stage || g.Visit != a.Visit:
+		return illegal(r, "gate %s is not of visit %s", d.Gate, VisitID(a.Stage, a.Visit))
 	}
 	a.Gate = d.Gate
 	s.Attempts[a.ID] = a
@@ -775,12 +834,28 @@ func applyAttemptRetryScheduled(s *RunState, r journal.Record, d AttemptRetrySch
 	switch {
 	case a.Retry != nil:
 		return illegal(r, "attempt %s already has a %s scheduled", a.ID, a.Retry.Mode)
-	case d.Mode != RetryResume && d.Mode != RetryNudge && d.Mode != RetryLimit:
-		return illegal(r, "mode %q is not resume, nudge or limit", d.Mode)
+	case !slices.Contains([]string{RetryResume, RetryNudge, RetryLimit, RetryAnswer, RetryBudget}, d.Mode):
+		return illegal(r, "mode %q is not resume, nudge, limit, answer or budget", d.Mode)
 	case d.At.IsZero():
 		return illegal(r, "no time")
 	case d.Count < 1:
 		return illegal(r, "count %d", d.Count)
+	}
+	if d.Mode == RetryAnswer || d.Mode == RetryBudget {
+		g, ok := s.Gates[d.Gate]
+		kind := GateQuestion
+		if d.Mode == RetryBudget {
+			kind = GateBudget
+		}
+		switch {
+		case !ok:
+			return illegal(r, "a %s retry follows a decided %s gate; gate %q is (none)", d.Mode, kind, d.Gate)
+		case g.Kind != kind || g.Status != GateStatusDecided || g.Stage != a.Stage || g.Visit != a.Visit:
+			return illegal(r, "a %s retry follows a decided %s gate of its visit; gate %s is a %s %s gate of %s",
+				d.Mode, kind, d.Gate, g.Status, g.Kind, VisitID(g.Stage, g.Visit))
+		case kind == GateBudget && (g.Choice != ChoiceExtend || !g.Extended):
+			return illegal(r, "a budget retry follows an extend whose budget.extended is journaled")
+		}
 	}
 	a.Retry = &d
 	s.Attempts[a.ID] = a
@@ -793,15 +868,21 @@ func applyGateOpened(s *RunState, r journal.Record, d GateOpened) error {
 	if err := wantStatus(s, r, StatusRunning); err != nil {
 		return err
 	}
-	if d.Gate == "" || d.Kind == "" || len(d.Options) == 0 {
+	if d.Gate == "" || d.Kind == "" || len(d.Options) == 0 && d.Kind != GateQuestion {
 		return illegal(r, "a gate needs an ID, a kind and options")
+	}
+	if (d.Kind == GateQuestion || d.Kind == GateBudget) && r.Attempt < 1 {
+		return illegal(r, "a %s gate names the attempt it is for", d.Kind)
+	}
+	if d.Kind == GateQuestion && d.OutSeq < 1 {
+		return illegal(r, "a question gate names the tool call that asked it")
 	}
 	if g, ok := s.Gates[d.Gate]; ok {
 		return illegal(r, "gate %s is %s, want (none)", d.Gate, g.Status)
 	}
 	s.Gates[d.Gate] = Gate{
 		ID: d.Gate, Kind: d.Kind, Stage: r.Stage, Visit: r.Visit, Attempt: r.Attempt,
-		Subject: d.Subject, Options: d.Options, Prompt: d.Prompt,
+		Subject: d.Subject, Options: d.Options, Prompt: d.Prompt, OutSeq: d.OutSeq,
 		OpenedAt: r.TS, Expires: d.Expires, Status: GateStatusOpen,
 	}
 	return nil
@@ -835,6 +916,31 @@ func applyGateClosed[T any](to GateStatus, gateOf func(T) string) func(*RunState
 		s.Gates[id] = g
 		return nil
 	}
+}
+
+// applyBudgetExtended records the budget a person extended an agent stage
+// visit to: once per budget gate decided extend.
+func applyBudgetExtended(s *RunState, r journal.Record, d BudgetExtended) error {
+	if err := wantStatus(s, r, StatusRunning); err != nil {
+		return err
+	}
+	g, ok := s.Gates[d.Gate]
+	switch {
+	case !ok:
+		return illegal(r, "gate %q is (none), want a budget gate decided extend", d.Gate)
+	case g.Kind != GateBudget || g.Status != GateStatusDecided || g.Choice != ChoiceExtend:
+		return illegal(r, "gate %s is a %s %s gate (%q), want a budget gate decided extend", d.Gate, g.Status, g.Kind, g.Choice)
+	case g.Extended:
+		return illegal(r, "the budget was already extended after gate %s", d.Gate)
+	case d.Limit < 0 || d.Limit > workflow.MaxUSD:
+		return illegal(r, "limit %s is out of range", d.Limit)
+	}
+	g.Extended = true
+	s.Gates[g.ID] = g
+	if d.Limit > 0 {
+		s.Budgets[VisitID(g.Stage, g.Visit)] = d.Limit
+	}
+	return nil
 }
 
 // --- effect ---

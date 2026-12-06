@@ -19,8 +19,9 @@ import (
 
 // wfCrash: implement (an agent: its first attempt binds its session and is
 // lost, so it is resumed after 10 s in that session; the resumed attempt
-// binds it, leaves a note, spools a bad file, writes an artifact and
-// completes), then verify, which fails
+// asks a question and exits, so it parks until a person answers; the
+// answer resumes the session, and that attempt leaves a note, spools a bad
+// file, writes an artifact and completes), then verify, which fails
 // once and loops back to implement, then passes; then a gate a person
 // approves; then ship, which keeps the run open for a while after the
 // decision (so a redelivered decision reaches the run's actor).
@@ -75,8 +76,11 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 			{Tool: "jackstay_artifact_write", Args: json.RawMessage(`{"name":"plan"}`), ContentBlob: &blob.Ref{SHA256: "d-plan", Size: 4}},
 			{Tool: "jackstay_complete", Args: json.RawMessage(`{"status":"done","summary":"implemented"}`)},
 		}}
+		asks := enginetest.Script{Delay: time.Second, BindSession: true, TurnEnded: "ok", Tools: []engine.Observation{
+			{Tool: "jackstay_ask_human", Args: json.RawMessage(`{"question":"A or B?","options":["A","B"],"wait_seconds":0}`)},
+		}}
 		sup.Script("implement", enginetest.Script{PerStart: []enginetest.Script{
-			{Progress: 1, Delay: time.Second, BindSession: true, Lose: true}, works}})
+			{Progress: 1, Delay: time.Second, BindSession: true, Lose: true}, asks, works}})
 		sup.Script("verify", enginetest.Script{Progress: 2, Delay: 2 * time.Second, Codes: []int{1, 0}})
 		sup.Script("ship", enginetest.Script{Delay: 3 * time.Second})
 		fx := enginetest.NewFakeEffects()
@@ -96,7 +100,7 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 
 		create := createCommand(t, wfCrash)
 		run, _ := engine.RunIDFor(create.ID)
-		approveID := id.New("cmd")
+		approveID, answerID := id.New("cmd"), id.New("cmd")
 		out.replies = map[string][]engine.Reply{}
 		var unanswered []engine.Command
 		submit := func(c engine.Command) {
@@ -136,6 +140,12 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 			s, ok := eng.State(run)
 			if !ok {
 				submit(create)
+				continue
+			}
+			// The person answers once the asking attempt has parked.
+			if g, ok := s.Gates["implement.1.q1"]; ok && g.Status == engine.GateStatusOpen && s.Attempts["implement.1.a2"].Gate != "" {
+				submit(engine.Command{ID: answerID, Type: engine.CmdGateDecide, Run: run, Actor: person,
+					Args: mustJSON(engine.GateDecideArgs{Gate: "implement.1.q1", Choice: "B", Seen: g.Subject.Digest})})
 				continue
 			}
 			if g, ok := s.Gates["approve.1"]; ok && g.Status == engine.GateStatusOpen {
@@ -196,7 +206,7 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 		fail("replayed state: status %s visits %v", s.Status, s.Visits)
 	}
 	// Each effect performed exactly once.
-	wantEffects := []string{"run.worktree", "implement.1.commit", "implement.2.commit", "verify.2.commit", "approve.1.material", "approve.1.check", "ship.1.commit"}
+	wantEffects := []string{"run.worktree", "implement.1.commit", "implement.2.feedback", "implement.2.commit", "verify.2.commit", "approve.1.material", "approve.1.check", "ship.1.commit"}
 	if len(o.performs) != len(wantEffects) {
 		fail("performs = %v", o.performs)
 	}
@@ -244,33 +254,50 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 			answers[id] = append(answers[id], d.OutSeq)
 		case engine.EventAttemptSessionBound, engine.EventNoteAdded, engine.EventArtifactRecorded, engine.EventAttemptCompleted:
 			once[id+" "+r.Type]++
+		case engine.EventAttemptParked, engine.EventGateDecided:
+			once[id+" "+r.Type]++
 		case engine.EventAttemptExited:
-			if r.Stage == "implement" && (fmt.Sprint(tools[id]) != "[1 2 3 4]" || fmt.Sprint(answers[id]) != "[1 2 3 4]") {
+			switch {
+			case id == "implement.1.a2":
+				// It asked and exited: the question was answered after.
+				if fmt.Sprint(tools[id]) != "[1]" || len(answers[id]) != 0 {
+					fail("attempt %s exited with tool requests %v and answers %v, want [1] and none", id, tools[id], answers[id])
+				}
+			case r.Stage == "implement" && (fmt.Sprint(tools[id]) != "[1 2 3 4]" || fmt.Sprint(answers[id]) != "[1 2 3 4]"):
 				fail("attempt %s exited with tool requests %v and answers %v, want [1 2 3 4]", id, tools[id], answers[id])
 			}
 		}
 	}
-	if len(tools) != 2 {
-		fail("tool requests %v, want two implement attempts", tools)
+	if len(tools) != 3 {
+		fail("tool requests %v, want three implement attempts", tools)
 	}
-	if len(once) != 9 {
-		fail("agent records %v, want each of 4 kinds in 2 attempts, and the lost attempt's session", once)
+	// The sessions of four attempts; note, artifact and completion in two;
+	// the question's park, and the two gates' decisions.
+	if len(once) != 13 {
+		fail("agent records %v, want 13 kinds", once)
 	}
 	// The lost attempt is resumed once, in its own session, after one
-	// journaled wait.
+	// journaled wait; the parked one once, with the answer, at once.
 	var retries []journal.Record
 	for _, r := range o.recs {
 		if r.Type == engine.EventAttemptRetryScheduled {
 			retries = append(retries, r)
 		}
 	}
-	a1, a2 := s.Attempts["implement.1.a1"], s.Attempts["implement.1.a2"]
-	if len(retries) != 1 || a1.Status != engine.AttemptStatusLost || a1.Retry == nil || a1.NativeSession == "" ||
+	a1, a2, a3 := s.Attempts["implement.1.a1"], s.Attempts["implement.1.a2"], s.Attempts["implement.1.a3"]
+	if len(retries) != 2 || a1.Status != engine.AttemptStatusLost || a1.Retry == nil || a1.NativeSession == "" ||
 		!a2.Spec.Resume || a2.Spec.Session != a1.NativeSession || a2.ResumeOf != a1.ID || a2.RequestedAt.Before(a1.Retry.At) {
 		fail("resume: %d retry_scheduled; a1 %+v; a2 %+v", len(retries), a1, a2)
 	}
-	if _, ok := s.Attempts["implement.1.a3"]; ok {
-		fail("implement.1 has a third attempt")
+	if a2.Gate != "implement.1.q1" || a2.Retry == nil || a2.Retry.Mode != engine.RetryAnswer ||
+		!a3.Spec.Resume || a3.Spec.Session != a1.NativeSession || a3.ResumeOf != a2.ID {
+		fail("answer resume: a2 %+v; a3 %+v", a2, a3)
+	}
+	if g := s.Gates["implement.1.q1"]; g.Status != engine.GateStatusDecided || g.Choice != "B" {
+		fail("question %+v", g)
+	}
+	if _, ok := s.Attempts["implement.1.a4"]; ok {
+		fail("implement.1 has a fourth attempt")
 	}
 	for k, n := range once {
 		if n != 1 {

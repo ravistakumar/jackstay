@@ -43,12 +43,15 @@
 //	         "numstat":[{"added":1,"binary":false,"deleted":0,"old_path":"<renamed from>","path":"<path>"}],
 //	         "patch":{"sha256":"<hex>","size":123,"type":"text/x-diff"}},
 //	 "head":"<full sha>",
+//	 "missing":["<artifact>"],
 //	 "results":{"verify":{"attempt":"verify.2.a1","code":0,"stdout":{"sha256":"<hex>","size":45}}},
 //	 "v":1}
 //
 // (shown wrapped; the stored form is one line). diff is present only when
 // the gate's show list names "diff"; old_path only for a renamed or copied
-// file; stdout only when the attempt stored its output. Every blob the
+// file; stdout only when the attempt stored its output; missing only when
+// the show list names artifacts an agent stage produces that were never
+// written (shown as not written, rather than failing the material). Every blob the
 // manifest cites by this package (the patch) is stored before the manifest
 // is. artifacts names the artifacts the show list names, at their latest
 // version; each blob must be intact, or the material fails. behind and

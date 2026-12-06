@@ -122,7 +122,8 @@ type Attempt struct {
 	// Retry is what the engine decided after the attempt ended without a
 	// clean done (attempt.retry_scheduled), or nil.
 	Retry *AttemptRetryScheduled
-	// Gate is the question gate the attempt is parked on (M2).
+	// Gate is the gate the attempt is parked on (attempt.parked): a
+	// question it asked, or its budget gate.
 	Gate string
 	// Tools are the attempt's tool calls ingested from its spool, in order:
 	// Tools[i] has OutSeq i+1. Evolve never writes the slice in place.
@@ -197,15 +198,19 @@ type Gate struct {
 	Kind     string
 	Stage    string
 	Visit    int
-	Attempt  int // for an ambiguity gate
+	Attempt  int // for an ambiguity, question or budget gate
 	Subject  GateSubject
 	Options  []string
 	Prompt   string
 	OpenedAt time.Time
 	Expires  workflow.Duration
 	Status   GateStatus
+	// OutSeq is the tool call that asked a question gate.
+	OutSeq uint64
 	// Choice, Seen and Comment come from gate.decided.
 	Choice, Seen, Comment string
+	// Extended says budget.extended was journaled after this budget gate.
+	Extended bool
 }
 
 // Deadline returns when the gate expires, and false if it never does.
@@ -250,12 +255,20 @@ type RunState struct {
 	Phase Phase
 	// FailClass and FailReason come from the current visit's stage.failed.
 	FailClass, FailReason string
+	// From is where the current visit came from (stage.entered's from).
+	// Back is the latest from of the run: the loop (or retry) that last
+	// sent the run back, which a later visit entered in order may still
+	// owe its feedback to. Evolve replaces them, never writes through them.
+	From, Back *StageFrom
 
 	// Visits counts the visits of each stage by ID.
 	Visits map[string]int
-	// Loops counts, per stage ID, the on_fail loops back from that stage.
-	// A retry resets them.
+	// Loops counts, per stage ID, the on_fail and on_result loops back from
+	// that stage. A retry resets them.
 	Loops map[string]int
+	// Budgets maps agent stage visits (VisitID) to the budget a person
+	// extended them to (budget.extended).
+	Budgets map[string]workflow.USD
 
 	Attempts map[string]Attempt
 	Effects  map[string]Effect
@@ -284,6 +297,7 @@ func (s RunState) Clone() RunState {
 	c := s
 	c.Visits = maps.Clone(s.Visits)
 	c.Loops = maps.Clone(s.Loops)
+	c.Budgets = maps.Clone(s.Budgets)
 	c.Attempts = maps.Clone(s.Attempts)
 	c.Effects = maps.Clone(s.Effects)
 	c.Gates = maps.Clone(s.Gates)
@@ -331,6 +345,19 @@ func (s RunState) OpenGates() []string {
 	var ids []string
 	for id, g := range s.Gates {
 		if g.Status == GateStatusOpen {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// OpenVisitGates returns the IDs of the open gates of a stage visit,
+// sorted.
+func (s RunState) OpenVisitGates(stage string, visit int) []string {
+	var ids []string
+	for id, g := range s.Gates {
+		if g.Status == GateStatusOpen && g.Stage == stage && g.Visit == visit {
 			ids = append(ids, id)
 		}
 	}

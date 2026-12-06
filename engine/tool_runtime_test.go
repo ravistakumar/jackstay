@@ -76,6 +76,12 @@ func TestToolObservationsJournaledOnce(t *testing.T) {
 const wfOneAgent = `{"version": 1, "agents": {"bot": {"runner": "fake", "scripts": "fake"}}, "stages": [
   {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["spec"], "timeout": "10m"}]}`
 
+// writeSpec writes wfOneAgent's artifact, which a done completion needs.
+func writeSpec() engine.Observation {
+	return engine.Observation{Tool: "jackstay_artifact_write", Args: json.RawMessage(`{"name":"spec"}`),
+		ContentBlob: &blob.Ref{SHA256: "d-spec", Size: 4}}
+}
+
 func askCall() engine.Observation {
 	return engine.Observation{Tool: "jackstay_ask_human", Args: json.RawMessage(`{"question":"A or B?","wait_seconds":0}`)}
 }
@@ -262,6 +268,7 @@ func TestAgentSessionMismatchWarns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		h.sup.Script("spec", enginetest.Script{Session: "other-session", Tools: []engine.Observation{
+			writeSpec(),
 			{Tool: "jackstay_complete", Args: json.RawMessage(`{"status":"done","summary":"ok"}`)}}})
 		h.open()
 		defer h.done()

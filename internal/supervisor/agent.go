@@ -150,6 +150,16 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 	for _, n := range spec.Context.Notes {
 		c.Notes = append(c.Notes, mcp.Note{ID: n.ID, Stage: n.Stage, Text: n.Text})
 	}
+	for _, a := range spec.Context.Answers {
+		c.Answers = append(c.Answers, mcp.Answer{QuestionID: a.QuestionID, Question: a.Question, Answer: a.Answer})
+	}
+	if spec.Feedback != "" {
+		fb, err := s.readDigest("the feedback", spec.Feedback)
+		if err != nil {
+			return shim.Launch{}, err
+		}
+		c.Feedback = string(fb)
+	}
 	if len(spec.Artifacts) > 0 {
 		adir := filepath.Join(dir, mcp.ArtifactsDir)
 		if err := mkdirDurable(adir); err != nil {

@@ -237,3 +237,70 @@ func TestGateMaterialArtifacts(t *testing.T) {
 		t.Fatalf("missing artifact blob: %+v", d)
 	}
 }
+
+// Artifacts the gate shows that were never written are listed as missing,
+// in sorted order, in their own key.
+func TestGateMaterialMissing(t *testing.T) {
+	f := newFixture(t)
+	head := f.built(t)
+	ms := materialSpec(f.base, head, "spec", "plan")
+	ms.Params.Results = nil
+	ms.Params.Missing = []string{"spec", "plan"}
+	got := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, engine.MaterialEffectID("approve", 1), ms))
+	raw := readBlob(t, f.blobs, *got.Result.Manifest)
+	var m effects.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m.Missing, []string{"plan", "spec"}) {
+		t.Fatalf("manifest %s", raw)
+	}
+	checkSortedKeys(t, raw)
+}
+
+// A feedback effect stores the feedback text (quoting the tail of the
+// failed output) and the visit prompt, and reports their digests; an
+// output blob that is gone is left out, not an error. It needs no git.
+func TestFeedbackEffect(t *testing.T) {
+	f := newFixture(t)
+	out, err := f.blobs.PutBytes([]byte(strings.Repeat("x", engine.MaxFeedbackOutput)+"--- FAIL: TestY\n"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &engine.Feedback{Stage: "implement", Visit: 2, Origin: engine.FeedbackFail,
+		From: &engine.StageFrom{Stage: "verify", Visit: 1, Class: engine.ClassExit, Reason: "exit status 1"}, Class: engine.ClassExit,
+		Commands: []string{"go test ./..."}, Attempt: "verify.1.a1", Code: 1, Output: &out}
+	spec := engine.EffectSpec{Kind: engine.EffectFeedback, Try: 1, Params: engine.EffectParams{Feedback: fb}}
+	got := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, engine.FeedbackEffectID("implement", 2), spec)).Result
+	text, prompt := readSHA(t, f.blobs, got.Digest), readSHA(t, f.blobs, got.Prompt)
+	if text != engine.FeedbackText(*fb, []byte(strings.Repeat("x", engine.MaxFeedbackOutput)+"--- FAIL: TestY\n")) ||
+		!strings.Contains(text, "--- FAIL: TestY") || !strings.Contains(text, "go test ./...") {
+		t.Fatalf("feedback text:\n%s", text)
+	}
+	if prompt != engine.VisitPrompt(testRun, *fb, text) || !strings.Contains(prompt, "visit 2") {
+		t.Fatalf("visit prompt:\n%s", prompt)
+	}
+	// The output is gone: the text says so.
+	fb.Output = &blob.Ref{SHA256: strings.Repeat("cd", 32), Size: 3}
+	got = wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, engine.FeedbackEffectID("implement", 3), spec)).Result
+	if text := readSHA(t, f.blobs, got.Digest); !strings.Contains(text, "no longer stored") {
+		t.Fatalf("feedback text:\n%s", text)
+	}
+	// Without feedback params it fails, not retryable.
+	wantFailed(t, f.x.Do(context.Background(), testRun, f.s, "x.1.feedback", engine.EffectSpec{Kind: engine.EffectFeedback, Try: 1}), false)
+}
+
+// readSHA returns the content of the blob named sha.
+func readSHA(t *testing.T, s *blob.Store, sha string) string {
+	t.Helper()
+	f, err := s.Open(sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

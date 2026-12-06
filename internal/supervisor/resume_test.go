@@ -28,7 +28,8 @@ func resumeSpec(t *testing.T, s *Supervisor, spec engine.AttemptSpec, ref engine
 	return spec
 }
 
-const completeScript = `[{"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "resumed", "result": {"verdict": "ok"}}}}]`
+const completeScript = `[{"tool": {"name": "jackstay_artifact_write", "args": {"name": "code-notes", "content": "n\n"}}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "resumed", "result": {"verdict": "ok"}}}}]`
 
 // A resumed attempt runs the fake agent with --resume and the session the
 // earlier attempt bound, which the agent binds again; its prompt.md is the
@@ -69,7 +70,7 @@ func TestAgentResumeLaunch(t *testing.T) {
 		if !slices.Equal(bound, []string{session}) {
 			t.Fatalf("sessions bound %v", bound)
 		}
-		if end := k.last(t); end.Kind != engine.ObsExited || end.Code != 0 || len(k.tools()) != 1 {
+		if end := k.last(t); end.Kind != engine.ObsExited || end.Code != 0 || len(k.tools()) != 2 {
 			t.Fatalf("end %+v tools %+v", end, k.tools())
 		}
 	})

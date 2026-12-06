@@ -524,7 +524,8 @@ func (s *server) toolComplete(c Context, callID string, args json.RawMessage) ou
 	if s.completed {
 		return failed("already completed: this stage's jackstay_complete was accepted earlier")
 	}
-	if o, err := readOwn(s.att, c.Stage); err != nil {
+	o, err := readOwn(s.att, c.Stage)
+	if err != nil {
 		return failed("%v", err)
 	} else if o.completed {
 		s.completed = true
@@ -534,7 +535,12 @@ func (s *server) toolComplete(c Context, callID string, args json.RawMessage) ou
 	if err := decodeArgs(args, &a, "status", "summary", "result"); err != nil {
 		return failed("%v", err)
 	}
-	if problems := checkComplete(c, a); len(problems) > 0 {
+	problems := checkComplete(c, a)
+	problems = append(problems, CheckProduced(a.Status, c.Produces, func(name string) bool {
+		_, own := o.written[name]
+		return own || slices.ContainsFunc(c.Artifacts, func(x Artifact) bool { return x.Name == name })
+	})...)
+	if len(problems) > 0 {
 		return outcome{
 			err:    "jackstay_complete refused; fix these and call it again:\n- " + strings.Join(problems, "\n- "),
 			result: map[string]any{"accepted": false, "errors": problems},
@@ -556,6 +562,23 @@ func (s *server) toolComplete(c Context, callID string, args json.RawMessage) ou
 	}
 	s.completed = true
 	return outcome{result: map[string]bool{"accepted": true}}
+}
+
+// CheckProduced lists, for a jackstay_complete with status done, each
+// artifact the stage produces that was never written (written says
+// whether one was). The tool server checks a call with it, and the engine
+// checks the spooled call again.
+func CheckProduced(status string, produces []string, written func(name string) bool) []string {
+	if status != StatusDone {
+		return nil
+	}
+	var p []string
+	for _, name := range produces {
+		if !written(name) {
+			p = append(p, fmt.Sprintf("artifact %q is not written: write every artifact this stage produces with jackstay_artifact_write before completing done", name))
+		}
+	}
+	return p
 }
 
 // checkComplete lists every problem with a completion.

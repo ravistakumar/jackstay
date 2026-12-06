@@ -25,7 +25,9 @@ import (
 //
 // Results: a worktree is at its Path with its Base as SHA; a commit gets a
 // new fake SHA; gate material's digest is the SHA-256 of a manifest made of
-// the effect's params, which is also its Manifest blob ref.
+// the effect's params, which is also its Manifest blob ref; feedback's
+// digests are those of its text (quoting no output) and visit prompt,
+// which it does not store.
 //
 // It also counts Do calls per run, effect and try, and the most of them that
 // were in progress at once, so a test can catch the engine dispatching one
@@ -156,6 +158,14 @@ func (f *FakeEffects) Do(ctx context.Context, run string, s engine.RunState, id 
 		res = engine.EffectResult{Digest: digest, Manifest: &blob.Ref{SHA256: digest, Size: int64(len(manifest))}}
 	case engine.EffectGateCheck:
 		res = engine.EffectResult{SHA: spec.Params.Head}
+	case engine.EffectFeedback:
+		if spec.Params.Feedback == nil {
+			return journal.Draft{Type: engine.EventEffectFailed, Data: engine.EffectFailed{Error: "feedback effect without feedback"}}
+		}
+		text := engine.FeedbackText(*spec.Params.Feedback, nil)
+		sum := sha256.Sum256([]byte(text))
+		prompt := sha256.Sum256([]byte(engine.VisitPrompt(run, *spec.Params.Feedback, text)))
+		res = engine.EffectResult{Digest: hex.EncodeToString(sum[:]), Prompt: hex.EncodeToString(prompt[:])}
 	default:
 		return journal.Draft{Type: engine.EventEffectFailed, Data: engine.EffectFailed{Error: "unknown effect kind " + spec.Kind}}
 	}

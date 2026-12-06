@@ -27,7 +27,8 @@ func (m *sim) bind(id, session string) {
 	m.must(m.at(onAttempt(dr(EventAttemptSessionBound, AttemptSessionBound{NativeSession: session}), a.Stage, a.Visit, a.N)))
 }
 
-// retry returns the retry scheduled after attempt id, failing if none is.
+// scheduled returns the retry scheduled after attempt id, failing if none
+// is.
 func (m *sim) scheduled(id string) AttemptRetryScheduled {
 	m.t.Helper()
 	r := m.attempt(id).Retry
@@ -93,7 +94,8 @@ func TestAgentResumeAfterCrash(t *testing.T) {
 	}
 	m.start("spec.1.a2")
 	m.bind("spec.1.a2", "sess-1")
-	m.call("spec.1.a2", AttemptToolRequested{OutSeq: 1, Tool: ToolComplete, Args: args(`{"status":"done","summary":"ok"}`)})
+	m.call("spec.1.a2", AttemptToolRequested{OutSeq: 1, Tool: ToolArtifactWrite, Args: args(`{"name":"spec"}`), ContentBlob: &specRef})
+	m.call("spec.1.a2", AttemptToolRequested{OutSeq: 2, Tool: ToolComplete, Args: args(`{"status":"done","summary":"ok"}`)})
 	m.settle()
 	m.exitAgent("spec.1.a2", 0, "")
 	m.settle()
@@ -146,6 +148,9 @@ func TestAgentResumeCap(t *testing.T) {
 		t.Fatal("a failed run has a wake")
 	}
 	m.retry("")
+	m.settle()
+	m.wantIntents("effect spec.2.feedback")
+	m.effects()
 	m.settle()
 	m.wantIntents("start_attempt spec.2.a1")
 	m.start("spec.2.a1")
@@ -302,36 +307,6 @@ func TestAgentAuthFailsRun(t *testing.T) {
 	}
 }
 
-// A budget turn end fails the stage with class budget, and the run rests
-// even when the stage has on_fail.
-func TestAgentBudgetFailsStage(t *testing.T) {
-	const wf = `{"version": 1,
-  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
-  "stages": [
-    {"id": "plan", "type": "command", "run": ["plan"]},
-    {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "builtin:implement", "on_fail": "plan"}
-]}`
-	m := newAgentSim(t, wf, map[string]string{"builtin:implement": "d", "fake/implement.json": "s"}, map[string]string{"bot": "fake"})
-	m.prepare()
-	m.runAttempt("plan.1.a1", 0)
-	m.start("implement.1.a1")
-	m.endAgent("implement.1.a1", 1, "", runner.ReasonBudget, nil)
-	m.settle()
-	var failed StageFailed
-	for _, r := range m.recs {
-		if r.Type == EventStageFailed {
-			mustDecode(t, r, &failed)
-		}
-	}
-	if failed.Class != ClassBudget {
-		t.Fatalf("stage.failed %+v; journal %v", failed, m.types(0))
-	}
-	m.wantStatus(StatusFailed)
-	if m.s.Visits["plan"] != 1 {
-		t.Fatalf("looped on a budget failure: visits %v", m.s.Visits)
-	}
-}
-
 // resume_unavailable starts a fresh session: no --resume, the preamble and
 // stage prompt again, a new session ID; it counts toward the three.
 func TestAgentResumeUnavailableFreshStart(t *testing.T) {
@@ -461,14 +436,14 @@ func TestAgentCompletedOutcomesUnchanged(t *testing.T) {
 		"done, exit 3": {"done", func(m *sim, id string) { m.endAgent(id, 3, "", runner.ReasonError, nil) }, ClassExit},
 		"done, lost":   {"done", func(m *sim, id string) { m.lose(id) }, ClassLost},
 		"failed":       {"failed", func(m *sim, id string) { m.endAgent(id, 0, "", runner.ReasonOK, nil) }, ClassAgentFailed},
-		"blocked":      {"blocked", func(m *sim, id string) { m.endAgent(id, 0, "", runner.ReasonOK, nil) }, ClassAgentBlocked},
 		"done, limit":  {"done", func(m *sim, id string) { m.endAgent(id, 1, "", runner.ReasonLimit, nil) }, ClassExit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := agentSim(t)
 			m.prepare()
 			m.start("spec.1.a1")
-			m.call("spec.1.a1", AttemptToolRequested{OutSeq: 1, Tool: ToolComplete, Args: args(`{"status":"` + c.status + `","summary":"s"}`)})
+			m.call("spec.1.a1", AttemptToolRequested{OutSeq: 1, Tool: ToolArtifactWrite, Args: args(`{"name":"spec"}`), ContentBlob: &specRef})
+			m.call("spec.1.a1", AttemptToolRequested{OutSeq: 2, Tool: ToolComplete, Args: args(`{"status":"` + c.status + `","summary":"s"}`)})
 			m.settle()
 			c.end(m, "spec.1.a1")
 			m.settle()
@@ -509,13 +484,11 @@ func TestRetryScheduledIllegal(t *testing.T) {
 	m := agentSim(t)
 	m.prepare()
 	at := m.now.Add(time.Minute)
-	sched := func(n int) any {
-		return AttemptRetryScheduled{Mode: RetryResume, At: at, Count: 1, Class: ClassLost, Reason: "r"}
-	}
+	sched := AttemptRetryScheduled{Mode: RetryResume, At: at, Count: 1, Class: ClassLost, Reason: "r"}
 	// Live attempt.
-	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 1)))
+	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 1)))
 	m.start("spec.1.a1")
-	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 1)))
+	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 1)))
 	m.lose("spec.1.a1")
 	for _, bad := range []AttemptRetryScheduled{
 		{Mode: "again", At: at, Count: 1},
@@ -524,8 +497,8 @@ func TestRetryScheduledIllegal(t *testing.T) {
 	} {
 		m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, bad), "spec", 1, 1)))
 	}
-	m.must(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 1)))
-	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 1)))
+	m.must(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 1)))
+	m.illegal(m.at(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 1)))
 	// A resume needs its session and its prompt.
 	spec := m.attempt("spec.1.a1").Spec
 	spec.Resume, spec.Session = true, ""
@@ -542,8 +515,8 @@ func TestRetryScheduledIllegal(t *testing.T) {
 	c.must(onAttempt(dr(EventAttemptLost, AttemptLost{Reason: "x"}), "spec", 1, 1))
 	c.must(onAttempt(dr(EventAttemptRequested, AttemptRequested{Spec: AttemptSpec{Kind: AttemptKindAgent, Runner: "fake", Prompt: "p", Preamble: "q"}}), "spec", 1, 2))
 	c.must(onAttempt(dr(EventAttemptLost, AttemptLost{Reason: "x"}), "spec", 1, 2))
-	c.illegal(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 1))
-	c.must(onAttempt(dr(EventAttemptRetryScheduled, sched(1)), "spec", 1, 2))
+	c.illegal(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 1))
+	c.must(onAttempt(dr(EventAttemptRetryScheduled, sched), "spec", 1, 2))
 	if !slices.Contains(c.types(0), EventAttemptRetryScheduled) {
 		t.Fatal("not journaled")
 	}

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 )
 
 // Errors the engine reports. Compare them with errors.Is.
@@ -46,7 +48,8 @@ func checkRun(s RunState) error {
 // the gate exists (ErrNotFound) and is open (ErrExpired if it expired,
 // ErrGateDecided if it was decided or superseded), seen equals the digest of
 // the gate's subject (ErrStaleSubject), and choice is one of the gate's
-// options (ErrIllegal).
+// options (ErrIllegal). A question gate with no options takes any answer
+// that is not blank, of at most MaxAnswerBytes.
 func CheckGateDecision(s RunState, gateID, choice, seen string) error {
 	if err := checkRun(s); err != nil {
 		return err
@@ -71,6 +74,15 @@ func checkDecision(s RunState, gateID, choice, seen string) error {
 		return fmt.Errorf("%w: gate %s is %s", ErrGateDecided, gateID, g.Status)
 	case seen != g.Subject.Digest:
 		return fmt.Errorf("%w: gate %s shows %s, the decision saw %q", ErrStaleSubject, gateID, g.Subject.Digest, seen)
+	case g.Kind == GateQuestion && len(g.Options) == 0:
+		switch {
+		case strings.TrimSpace(choice) == "":
+			return fmt.Errorf("%w: gate %s needs an answer", ErrIllegal, gateID)
+		case len(choice) > MaxAnswerBytes:
+			return fmt.Errorf("%w: the answer is %d bytes; at most %d", ErrIllegal, len(choice), MaxAnswerBytes)
+		case !utf8.ValidString(choice):
+			return fmt.Errorf("%w: the answer is not UTF-8", ErrIllegal)
+		}
 	case !slices.Contains(g.Options, choice):
 		return fmt.Errorf("%w: %q is not one of gate %s's options %v", ErrIllegal, choice, gateID, g.Options)
 	}

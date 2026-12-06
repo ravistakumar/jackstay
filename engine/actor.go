@@ -226,7 +226,10 @@ func (a *actor) settle() {
 
 // storePreambles stores the preamble of each agent attempt that ds
 // request, and the prompt of each resumed one, so that their blobs exist
-// before the record that names them.
+// before the record that names them. A resume within a visit takes
+// resumeText's prompt; the first attempt of a later visit that continues
+// the previous visit's session takes the visit prompt its feedback effect
+// stored.
 func (a *actor) storePreambles(ds []journal.Draft) error {
 	if a.e.opt.Blobs == nil {
 		return nil
@@ -240,13 +243,16 @@ func (a *actor) storePreambles(ds []journal.Draft) error {
 		texts := map[string]string{"the preamble": Preamble(a.run, d.Stage, d.Visit, a.s.Created.Intent)}
 		want := map[string]string{"the preamble": req.Spec.Preamble}
 		if req.Spec.ResumePrompt != "" {
-			// The digest names one of the fixed texts; store that one.
-			texts["the resume prompt"] = ""
-			want["the resume prompt"] = req.Spec.ResumePrompt
-			for _, kind := range []string{ResumeInterrupted, ResumeNudge} {
-				if ResumeDigest(kind, a.run, d.Stage, d.Visit) == req.Spec.ResumePrompt {
-					texts["the resume prompt"] = ResumeText(kind, a.run, d.Stage, d.Visit)
-				}
+			prev, ok := a.s.Attempts[req.ResumeOf]
+			fb, fbOK := a.s.Effects[FeedbackEffectID(d.Stage, d.Visit)]
+			switch {
+			case ok && prev.Visit == d.Visit && prev.Retry != nil:
+				texts["the resume prompt"] = resumeText(a.s, prev)
+				want["the resume prompt"] = req.Spec.ResumePrompt
+			case ok && prev.Visit < d.Visit && fbOK && fb.Status == EffectStatusSucceeded && fb.Result.Prompt == req.Spec.ResumePrompt:
+				// Stored by the feedback effect.
+			default:
+				return fmt.Errorf("engine: run %s: %s names unknown resume prompt digest %s", a.run, id, req.Spec.ResumePrompt)
 			}
 		}
 		for _, what := range []string{"the preamble", "the resume prompt"} {

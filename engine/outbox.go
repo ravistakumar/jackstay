@@ -89,6 +89,8 @@ func Outbox(s RunState) []Intent {
 		spec.Params.Show = slices.Clone(spec.Params.Show)
 		spec.Params.Results = maps.Clone(spec.Params.Results)
 		spec.Params.Artifacts = maps.Clone(spec.Params.Artifacts)
+		spec.Params.Missing = slices.Clone(spec.Params.Missing)
+		spec.Params.Feedback = cloneFeedback(spec.Params.Feedback)
 		out = append(out, Intent{Kind: IntentEffect, ID: id, Effect: &spec})
 	}
 	for id, a := range s.Attempts {
@@ -96,7 +98,7 @@ func Outbox(s RunState) []Intent {
 		mk := func(kind string) Intent {
 			spec := cloneSpec(a.Spec)
 			if kind == IntentStartAttempt && spec.Kind == AttemptKindAgent {
-				spec.Context = agentContext(s)
+				spec.Context = agentContext(s, a.Stage, a.Visit)
 			}
 			return Intent{Kind: kind, ID: id, Attempt: &spec, Ref: ref, Cursor: a.Cursor}
 		}

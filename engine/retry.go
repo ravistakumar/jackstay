@@ -134,16 +134,21 @@ func sessionOf(a Attempt) string {
 //
 //   - it could never start: the run fails at once;
 //   - turn end auth: the run fails, asking for a login;
-//   - turn end budget: the stage fails, class budget;
+//   - turn end budget: a budget gate (extend or stop) is waited on;
 //   - turn end limit: wait for the reset, then resume (not counted);
 //   - timed out, lost, killed, non-zero, a transient or error turn end, a
 //     second clean end without jackstay_complete in the visit, or
 //     resume_unavailable (afresh): resume after a backoff, at most
 //     MaxAgentResumes times in the visit, then the run fails;
+//   - a clean end without jackstay_complete while a gate of the visit is
+//     open: park on it; after a question it asked was answered: resume
+//     with the answer (not counted);
 //   - a first clean end without jackstay_complete: nudge at once.
+//
+// A retry scheduled while a gate of the visit is open waits for it.
 func agentEnded(s RunState, st workflow.Stage, a Attempt, now time.Time, p RetryPolicy) []journal.Draft {
 	if r := a.Retry; r != nil {
-		if now.Before(r.At) {
+		if now.Before(r.At) || len(s.OpenVisitGates(a.Stage, a.Visit)) > 0 {
 			return nil
 		}
 		return requestNext(s, st, a)
@@ -160,7 +165,7 @@ func agentEnded(s RunState, st workflow.Stage, a Attempt, now time.Time, p Retry
 		return runFailed(fmt.Sprintf("log in to %s, then jackstay retry: %s ended because the agent is not logged in",
 			a.Spec.Runner, a.ID))
 	case turn == runner.ReasonBudget:
-		return stageFailed(s, st, ClassBudget, "the agent's turn ended on its budget")
+		return budgetOutcome(s, st, a, now)
 	case turn == runner.ReasonLimit:
 		k := 1
 		for n := a.N - 1; n >= 1; n-- {
@@ -193,6 +198,9 @@ func agentEnded(s RunState, st workflow.Stage, a Attempt, now time.Time, p Retry
 		return scheduleResume(s, a, now, p, class, fmt.Sprintf("exit status %d", a.Code), false)
 	case turn == runner.ReasonTransient || turn == runner.ReasonError:
 		return scheduleResume(s, a, now, p, turn, "the turn ended with "+turn+" error", false)
+	}
+	if ds, ok := questionAfterClean(s, a, now); ok {
+		return ds
 	}
 	reason := "the agent stopped without calling jackstay_complete"
 	if nudged(s, a) {
@@ -252,7 +260,7 @@ func nudged(s RunState, a Attempt) bool {
 
 // requestNext requests the attempt after a, as its retry says: a fresh
 // start (the stage's prompt after the preamble, a new session), or a resume
-// of a's session with the nudge or the interrupted text.
+// of a's session with resumeText's prompt.
 func requestNext(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 	n := a.N + 1
 	spec, fail := agentSpec(s, st, n)
@@ -260,14 +268,50 @@ func requestNext(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 		return fail
 	}
 	if !a.Retry.Fresh {
-		kind := ResumeInterrupted
-		if a.Retry.Class == ClassNoComplete {
-			kind = ResumeNudge
-		}
 		spec.Resume, spec.Session = true, sessionOf(a)
-		spec.ResumePrompt = ResumeDigest(kind, s.Run, st.ID, s.Visit)
+		sum := sha256.Sum256([]byte(resumeText(s, a)))
+		spec.ResumePrompt = hex.EncodeToString(sum[:])
 	}
 	return requestAgent(st, s.Visit, n, spec, a.ID)
+}
+
+// resumeText is the prompt of the turn that resumes a's session after a's
+// retry: the answer to the question it waited on (RetryAnswer), the new
+// budget (RetryBudget), the nudge, or the interrupted text. It reads
+// nothing but the journal, so the actor can store the same text.
+func resumeText(s RunState, a Attempt) string {
+	r := a.Retry
+	switch {
+	case r == nil:
+		return ""
+	case r.Mode == RetryAnswer:
+		g := s.Gates[r.Gate]
+		return fmt.Sprintf(`You are working in jackstay run %s, stage %q, visit %d.
+
+A person answered your question.
+
+Question: %s
+
+Answer: %s
+
+Continue the stage with this answer. When you are finished call
+jackstay_complete with status done, blocked or failed.
+`, s.Run, a.Stage, a.Visit, g.Prompt, g.Choice)
+	case r.Mode == RetryBudget:
+		extended := "A person chose to let you go on"
+		if b := s.Budgets[VisitID(a.Stage, a.Visit)]; b > 0 {
+			extended = "A person extended your budget to $" + b.String()
+		}
+		return fmt.Sprintf(`You are working in jackstay run %s, stage %q, visit %d.
+
+Your previous turn ended on its budget. %s; continue
+the stage where you left off. When you are finished call
+jackstay_complete with status done, blocked or failed.
+`, s.Run, a.Stage, a.Visit, extended)
+	case r.Class == ClassNoComplete:
+		return ResumeText(ResumeNudge, s.Run, a.Stage, a.Visit)
+	}
+	return ResumeText(ResumeInterrupted, s.Run, a.Stage, a.Visit)
 }
 
 func retryDraft(a Attempt, d AttemptRetryScheduled) journal.Draft {

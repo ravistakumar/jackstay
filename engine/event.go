@@ -82,14 +82,27 @@ const (
 	// worktree holds nothing that is not in Head. Params: Branch, Head (the
 	// head the gate's material was built from). Result: SHA (the tip found).
 	EffectGateCheck = "gate_check"
+	// EffectFeedback stores the feedback of an agent stage visit after the
+	// first (FeedbackText: why the visit started, with the tail of a
+	// failing command's output read from its blob) and the visit prompt
+	// that continues the stage's session with it (VisitPrompt). Params:
+	// Feedback. Result: Digest (the feedback's blob), Prompt (the visit
+	// prompt's blob).
+	EffectFeedback = "feedback"
 )
 
 // Gate kinds: the Kind of a [GateOpened].
 const (
 	// GateApproval is a gate stage waiting for approve or reject.
 	GateApproval = "approval"
-	// GateQuestion is an agent's question to a person (agent stages, M2).
+	// GateQuestion is an agent's question to a person: a call of
+	// jackstay_ask_human, or a jackstay_complete with status blocked. Its
+	// decision's choice is the answer: one of its options, or free text
+	// when it has none.
 	GateQuestion = "question"
+	// GateBudget asks a person whether to extend an agent stage's budget
+	// after its turn ended on it, or stop: ChoiceExtend or ChoiceStop.
+	GateBudget = "budget"
 	// GateAmbiguous asks a person what happened to something the engine cannot
 	// safely repeat, such as a lost run-once command.
 	GateAmbiguous = "ambiguous"
@@ -103,7 +116,13 @@ const (
 	ChoiceSucceeded = "succeeded"
 	ChoiceFailed    = "failed"
 	ChoiceRerun     = "rerun"
+	// A budget gate's choices.
+	ChoiceExtend = "extend"
+	ChoiceStop   = "stop"
 )
+
+// MaxAnswerBytes is the longest free-text answer to a question gate.
+const MaxAnswerBytes = 16 << 10
 
 // Stage failure classes: the Class of a [StageFailed].
 const (
@@ -111,12 +130,11 @@ const (
 	ClassTimeout  = "timeout"  // the stage ran past its timeout and was cancelled
 	ClassRejected = "rejected" // a person rejected the gate
 	// Agent stages.
-	ClassAgentFailed  = "agent_failed"  // the agent completed with status failed
-	ClassAgentBlocked = "agent_blocked" // the agent completed with status blocked (until questions, M2 task 4c)
-	ClassNoComplete   = "no_complete"   // the agent exited 0 without calling jackstay_complete
-	ClassLost         = "lost"          // the agent's process was lost
-	// ClassBudget: the agent's turn ended on its budget (until budget
-	// gates, M2 task 4c, the run then rests).
+	ClassAgentFailed = "agent_failed" // the agent completed with status failed
+	ClassNoComplete  = "no_complete"  // the agent exited 0 without calling jackstay_complete
+	ClassLost        = "lost"         // the agent's process was lost
+	// ClassBudget: the agent's turn ended on its budget and a person
+	// chose to stop at the budget gate.
 	ClassBudget = "budget"
 )
 
@@ -136,6 +154,15 @@ const (
 	// RetryLimit: the agent hit its usage limit; the next attempt resumes
 	// once the window opens again. Not counted.
 	RetryLimit = "limit"
+	// RetryAnswer: a person answered the question gate (Gate) the attempt
+	// opened, by jackstay_ask_human or a blocked jackstay_complete, after
+	// its turn ended; the next attempt resumes the session at once with
+	// the answer. Not counted.
+	RetryAnswer = "answer"
+	// RetryBudget: a person extended the budget at the budget gate (Gate);
+	// the next attempt resumes the session at once with the new budget.
+	// Not counted.
+	RetryBudget = "budget"
 )
 
 // Cancel reasons the engine writes in [AttemptCancelRequested].
@@ -181,6 +208,20 @@ func MaterialEffectID(stage string, visit int) string {
 // CheckEffectID names the approval check effect of a gate stage visit:
 // "approve.1.check".
 func CheckEffectID(stage string, visit int) string { return VisitID(stage, visit) + ".check" }
+
+// FeedbackEffectID names the feedback effect of an agent stage visit after
+// the first: "implement.2.feedback".
+func FeedbackEffectID(stage string, visit int) string { return VisitID(stage, visit) + ".feedback" }
+
+// QuestionGateID names question n (from 1) of a stage visit:
+// "spec.1.q1".
+func QuestionGateID(stage string, visit, n int) string {
+	return fmt.Sprintf("%s.q%d", VisitID(stage, visit), n)
+}
+
+// BudgetGateID names the budget gate of an agent attempt whose turn ended
+// on its budget: "implement.1.a2.budget".
+func BudgetGateID(stage string, visit, n int) string { return AttemptID(stage, visit, n) + ".budget" }
 
 // RunCreated is the first record of a run's journal. It carries everything
 // the run needs to be rebuilt without reading anything else.
@@ -275,11 +316,21 @@ type StageEntered struct {
 }
 
 // StageFrom names the stage visit a loop or retry came from, and why.
+// Reason is the failure's reason for an on_fail or on_reject loop (with
+// Class its failure class), FromResult for an on_result loop, and
+// FromRetried for a retry.
 type StageFrom struct {
 	Stage  string `json:"stage"`
 	Visit  int    `json:"visit"`
 	Reason string `json:"reason,omitempty"`
+	Class  string `json:"class,omitempty"`
 }
+
+// The Reason of a StageFrom that is not a failure.
+const (
+	FromResult  = "result"
+	FromRetried = "retried"
+)
 
 // StageSucceeded ends a visit successfully.
 type StageSucceeded struct {
@@ -344,6 +395,10 @@ type AttemptSpec struct {
 	Artifacts map[string]blob.Ref `json:"artifacts,omitempty"`
 	// Result is the stage's result schema: each field and its values.
 	Result map[string][]string `json:"result,omitempty"`
+	// Feedback is the digest of the blob that says why the visit started
+	// (FeedbackText), for a visit after the first: context.json's
+	// feedback.
+	Feedback string `json:"feedback,omitempty"`
 
 	// Context is what the supervisor writes into context.json beyond the
 	// fields above. It is never journaled: Outbox fills it from the state
@@ -361,10 +416,20 @@ type AgentPolicy struct {
 }
 
 // AgentContext is the run's state an agent attempt is told about when it
-// starts: the run's intent and the notes left so far.
+// starts: the run's intent, the notes left so far, and the answers to the
+// questions of its stage visit.
 type AgentContext struct {
-	Intent string
-	Notes  []Note
+	Intent  string
+	Notes   []Note
+	Answers []QuestionAnswer
+}
+
+// QuestionAnswer is a person's answer to a question gate of a stage
+// visit: QuestionID is the gate's ID, Question its prompt.
+type QuestionAnswer struct {
+	QuestionID string
+	Question   string
+	Answer     string
 }
 
 // AttemptRequested asks for an attempt to be started. Stage, Visit and
@@ -383,6 +448,8 @@ type AttemptRequested struct {
 	// ResumePrompt repeats the spec's: the digest of a resumed turn's
 	// prompt, stored before this record.
 	ResumePrompt string `json:"resume_prompt,omitempty"`
+	// Feedback repeats the spec's: the digest of the visit's feedback.
+	Feedback string `json:"feedback,omitempty"`
 	// ResumeOf is the ID of the attempt this one follows after it ended
 	// without succeeding (a lost command, or an agent resumed, nudged or
 	// started afresh), if any.
@@ -453,7 +520,9 @@ type AttemptToolAnswered struct {
 	Answer json.RawMessage `json:"answer"`
 }
 
-// AttemptParked records that an attempt waits on a question gate (M2).
+// AttemptParked records that an agent attempt ended and its stage visit
+// waits on a gate the attempt opened: a question (its turn ended without
+// jackstay_complete, or it completed blocked) or its budget gate.
 type AttemptParked struct {
 	Gate string `json:"gate"`
 }
@@ -509,7 +578,11 @@ type AttemptLost struct {
 // MaxAgentResumes of the visit this is; for RetryLimit, how many limits
 // in a row the visit has hit; 1 for RetryNudge. Class says why the attempt
 // ended (a ClassX, or the turn-end reason), Reason in words. Fresh says
-// the next attempt starts a new session instead of resuming.
+// the next attempt starts a new session instead of resuming. Gate names
+// the gate whose decision this follows, for RetryAnswer and RetryBudget.
+//
+// The next attempt is never requested while a gate of the visit is open:
+// a resume after a failure waits for the answer to a question still open.
 type AttemptRetryScheduled struct {
 	Mode   string    `json:"mode"`
 	At     time.Time `json:"at"`
@@ -517,12 +590,14 @@ type AttemptRetryScheduled struct {
 	Class  string    `json:"class"`
 	Reason string    `json:"reason,omitempty"`
 	Fresh  bool      `json:"fresh,omitempty"`
+	Gate   string    `json:"gate,omitempty"`
 }
 
 // GateSubject is what a gate shows. A decision must echo Digest as seen.
 type GateSubject struct {
-	// Kind is "manifest" for an approval gate and "attempt" for an ambiguity
-	// gate.
+	// Kind is "manifest" for an approval gate, "attempt" for an ambiguity
+	// gate, "question" for a question gate (the digest of its question
+	// and options, see QuestionDigest) and "budget" for a budget gate.
 	Kind string `json:"kind"`
 	// Digest is the lowercase hex SHA-256 of the subject.
 	Digest string `json:"digest"`
@@ -530,18 +605,25 @@ type GateSubject struct {
 	Manifest *blob.Ref `json:"manifest,omitempty"`
 }
 
-// GateOpened opens a gate. Stage and Visit (and Attempt, for an ambiguity
-// gate) are in the envelope.
+// GateOpened opens a gate. Stage and Visit (and Attempt, for an ambiguity,
+// question or budget gate) are in the envelope.
 type GateOpened struct {
 	// Gate is the gate's ID: VisitID for a gate stage, AttemptID for an
-	// ambiguity gate.
+	// ambiguity gate, QuestionGateID for a question, BudgetGateID for a
+	// budget gate.
 	Gate string `json:"gate"`
-	// Kind is GateApproval, GateQuestion or GateAmbiguous.
+	// Kind is GateApproval, GateQuestion, GateAmbiguous or GateBudget.
 	Kind    string      `json:"kind"`
 	Subject GateSubject `json:"subject"`
-	Options []string    `json:"options"`
-	// Prompt says to a person what is being asked.
+	// Options are the choices a decision may make. A question gate may
+	// have none: its answer is then free text.
+	Options []string `json:"options"`
+	// Prompt says to a person what is being asked: a question gate's
+	// question ("blocked: <summary>" for a blocked completion).
 	Prompt string `json:"prompt,omitempty"`
+	// OutSeq is, for a question gate, the tool call that asked it: the
+	// attempt's jackstay_ask_human, or its blocked jackstay_complete.
+	OutSeq uint64 `json:"out_seq,omitempty"`
 	// Expires is how long the gate waits, counted from this record's ts; zero
 	// means it never expires.
 	Expires workflow.Duration `json:"expires,omitzero"`
@@ -584,6 +666,11 @@ type EffectParams struct {
 	Results map[string]StageResult `json:"results,omitempty"`
 	// Gate material: the artifacts the gate shows, at their latest version.
 	Artifacts map[string]blob.Ref `json:"artifacts,omitempty"`
+	// Gate material: the artifacts the gate's show list names that no
+	// stage has written, shown as not written.
+	Missing []string `json:"missing,omitempty"`
+	// Feedback: why an agent stage visit after the first started.
+	Feedback *Feedback `json:"feedback,omitempty"`
 }
 
 // StageResult is the latest result of a command stage, as a gate shows it.
@@ -616,9 +703,12 @@ type EffectResult struct {
 	SHA string `json:"sha,omitempty"`
 	// Commit: the tree was clean, so SHA is the input commit.
 	Empty bool `json:"empty,omitempty"`
-	// Gate material.
+	// Gate material (the manifest's), and feedback (the feedback blob's).
 	Digest   string    `json:"digest,omitempty"`
 	Manifest *blob.Ref `json:"manifest,omitempty"`
+	// Feedback: the digest of the visit prompt (VisitPrompt), which
+	// continues the stage's earlier session.
+	Prompt string `json:"prompt,omitempty"`
 }
 
 // EffectSucceeded records an effect's success.
@@ -670,8 +760,58 @@ type BudgetExceeded struct {
 	Used  float64 `json:"used"`
 }
 
-// BudgetExtended records a person raising a budget (M2).
+// BudgetExtended records the new budget of an agent stage visit after a
+// person chose extend at its budget gate Gate: Limit, in dollars, is
+// twice the budget the turn ended on (at most workflow.MaxUSD); absent
+// for a stage with no budget, which keeps none. The visit's later
+// attempts run with it.
 type BudgetExtended struct {
-	Limit float64 `json:"limit"`
-	Gate  string  `json:"gate,omitempty"`
+	Limit workflow.USD `json:"limit,omitzero"`
+	Gate  string       `json:"gate"`
+}
+
+// Feedback origins: the Origin of a [Feedback], why a visit started.
+const (
+	// FeedbackFail: an on_fail loop from a failed stage (a command stage's
+	// failing commands, or an agent stage's failure class and reason).
+	FeedbackFail = "on_fail"
+	// FeedbackResult: an on_result loop from an agent stage's result.
+	FeedbackResult = "on_result"
+	// FeedbackReject: an on_reject loop from a rejected gate.
+	FeedbackReject = "on_reject"
+	// FeedbackRetry: jackstay retry.
+	FeedbackRetry = "retry"
+	// FeedbackReturn: the run went back to an earlier stage and came
+	// forward to this one again.
+	FeedbackReturn = "return"
+)
+
+// Feedback says why an agent stage visit after the first started: the
+// params of its feedback effect, all from the journal. FeedbackText turns
+// it into the text the agent reads.
+type Feedback struct {
+	// Stage and Visit are the visit the feedback is for.
+	Stage string `json:"stage"`
+	Visit int    `json:"visit"`
+	// Origin is one of the Feedback* origins; From is the stage visit the
+	// run came from (for FeedbackReturn, the latest that sent the run
+	// back, if any).
+	Origin string     `json:"origin"`
+	From   *StageFrom `json:"from,omitempty"`
+	// Class and Reason are the sending visit's failure (on_fail,
+	// on_reject: Reason is the rejection's comment).
+	Class  string `json:"class,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// A failed command stage: its commands, the attempt that failed, how
+	// it exited, and its output (the tail of which the text quotes).
+	Commands []string  `json:"commands,omitempty"`
+	Attempt  string    `json:"attempt,omitempty"`
+	Code     int       `json:"code,omitempty"`
+	Signal   string    `json:"signal,omitempty"`
+	Output   *blob.Ref `json:"output,omitempty"`
+	// An agent stage's result (on_result): the result, the summary of the
+	// completion that gave it, and the artifacts that visit wrote.
+	Result    map[string]string `json:"result,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	Artifacts []string          `json:"artifacts,omitempty"`
 }

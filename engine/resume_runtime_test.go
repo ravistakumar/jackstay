@@ -16,6 +16,7 @@ func crashThenComplete() enginetest.Script {
 	return enginetest.Script{PerStart: []enginetest.Script{
 		{BindSession: true, Delay: time.Second, Lose: true},
 		{BindSession: true, Delay: time.Second, TurnEnded: "ok", Tools: []engine.Observation{
+			writeSpec(),
 			{Tool: "jackstay_complete", Args: json.RawMessage(`{"status":"done","summary":"resumed"}`)},
 		}},
 	}}

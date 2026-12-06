@@ -140,6 +140,9 @@ func TestSpoolUnwritable(t *testing.T) {
 		t.Skip("root writes anywhere")
 	}
 	ctx := testContext()
+	// An earlier visit wrote the review, so the completion's only problem
+	// is the spool (the artifact write below fails too).
+	ctx.Artifacts = []Artifact{{Name: "review", SHA256: "ab", Bytes: 2}}
 	att := newAttempt(t, &ctx)
 	out := filepath.Join(att, OutDir)
 	if err := os.Mkdir(out, 0o500); err != nil {

@@ -104,6 +104,8 @@ func (m *sim) effects() {
 			res = EffectResult{Digest: "dig-" + in.ID, Manifest: &blob.Ref{SHA256: "dig-" + in.ID, Size: 1}}
 		case EffectGateCheck:
 			res = EffectResult{SHA: in.Effect.Params.Head}
+		case EffectFeedback:
+			res = EffectResult{Digest: "fb-" + in.ID, Prompt: "fbp-" + in.ID}
 		default:
 			m.t.Fatalf("unknown effect kind %q", in.Effect.Kind)
 		}

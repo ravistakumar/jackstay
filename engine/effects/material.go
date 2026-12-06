@@ -41,6 +41,9 @@ type Manifest struct {
 	// Diff is present when the gate's show list names "diff".
 	Diff *Diff  `json:"diff,omitempty"`
 	Head string `json:"head"`
+	// Missing names the artifacts the gate shows that were never written
+	// (an agent stage produces them, but none did), sorted.
+	Missing []string `json:"missing,omitempty"`
 	// Results maps command stage IDs to their latest results.
 	Results map[string]Result `json:"results"`
 	// V is ManifestVersion.
@@ -152,6 +155,7 @@ func (x *executor) material(ctx context.Context, repo string, spec engine.Effect
 		}
 		m.Artifacts[name] = r
 	}
+	m.Missing = slices.Sorted(slices.Values(p.Missing))
 	for name, r := range p.Results {
 		if m.Results == nil {
 			m.Results = map[string]Result{}

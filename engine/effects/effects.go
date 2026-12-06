@@ -81,6 +81,15 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 	}()
 	switch spec.Kind {
 	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial, engine.EffectGateCheck:
+	case engine.EffectFeedback:
+		// No git: it reads blobs and stores two more.
+		res, err := x.feedback(run, spec)
+		if err != nil {
+			x.opt.Logf("effects: run %s: effect %s (try %d): %v", run, id, spec.Try, err)
+			return failed(err.Error(), false)
+		}
+		return journal.Draft{Type: engine.EventEffectSucceeded, Actor: journal.SystemActor,
+			Data: engine.EffectSucceeded{Result: res}}
 	default:
 		return failed(errUnknownKind, false)
 	}
@@ -120,6 +129,41 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 		Actor: journal.SystemActor,
 		Data:  engine.EffectSucceeded{Result: res, Reconciled: reconciled},
 	}
+}
+
+// feedback stores the text of an agent stage visit's feedback, and the
+// prompt that continues the previous visit's session with it, and reports
+// their digests (Digest, Prompt). The tail of a failed command stage's
+// output is quoted if its blob is intact; one that is not (deleted for
+// leaking a secret, say) is left out, which the text says.
+func (x *executor) feedback(run string, spec engine.EffectSpec) (engine.EffectResult, error) {
+	f := spec.Params.Feedback
+	switch {
+	case x.opt.Blobs == nil:
+		return engine.EffectResult{}, errors.New("effects: feedback needs a blob store")
+	case f == nil:
+		return engine.EffectResult{}, errors.New("effects: feedback effect without feedback")
+	}
+	var tail []byte
+	note := ""
+	if f.Output != nil {
+		b, err := x.opt.Blobs.ReadChecked(*f.Output, engine.MaxFeedbackOutput+1)
+		if err != nil {
+			x.opt.Logf("effects: run %s: the feedback leaves out %s's output, which is not intact: %v", run, f.Attempt, err)
+			note = fmt.Sprintf("\n(%s's output is no longer stored, so it is not quoted.)\n", f.Attempt)
+		}
+		tail = b
+	}
+	text := engine.FeedbackText(*f, tail) + note
+	ref, err := x.opt.Blobs.PutBytes([]byte(text), "text/plain")
+	if err != nil {
+		return engine.EffectResult{}, fmt.Errorf("effects: storing the feedback: %w", err)
+	}
+	prompt, err := x.opt.Blobs.PutBytes([]byte(engine.VisitPrompt(run, *f, text)), "text/plain")
+	if err != nil {
+		return engine.EffectResult{}, fmt.Errorf("effects: storing the visit prompt: %w", err)
+	}
+	return engine.EffectResult{Digest: ref.SHA256, Prompt: prompt.SHA256}, nil
 }
 
 func failed(msg string, retryable bool) journal.Draft {

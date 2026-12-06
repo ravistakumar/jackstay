@@ -354,6 +354,7 @@ func TestComplete(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testContext()
 			ctx.ResultSchema = tc.schema
+			ctx.Produces = nil // TestCompleteNeedsProduced
 			att := newAttempt(t, &ctx)
 			c := startServer(t, att)
 			r := c.call("jackstay_complete", tc.args)
@@ -396,6 +397,7 @@ var verdict = map[string][]string{"verdict": {"approve", "changes_requested"}}
 // on the same attempt refuses another.
 func TestCompleteSpooledAndOnce(t *testing.T) {
 	ctx := testContext()
+	ctx.Produces = nil
 	att := newAttempt(t, &ctx)
 	c := startServer(t, att)
 	c.ok("jackstay_complete", map[string]any{"status": "done", "summary": "fine", "result": map[string]any{"verdict": "approve"}}, nil)
@@ -405,4 +407,30 @@ func TestCompleteSpooledAndOnce(t *testing.T) {
 	c.close()
 	c2 := startServer(t, att)
 	c2.refused("jackstay_complete", map[string]any{"status": "failed", "summary": "again"}, "already completed")
+}
+
+// A done completion is refused until every artifact the stage produces is
+// written, in this attempt or (listed in the context) earlier; failed and
+// blocked need none.
+func TestCompleteNeedsProduced(t *testing.T) {
+	ctx := testContext()
+	ctx.ResultSchema = nil
+	att := newAttempt(t, &ctx)
+	c := startServer(t, att)
+	c.refused("jackstay_complete", map[string]any{"status": "done", "summary": "ok"}, `artifact "review" is not written`)
+	c.ok("jackstay_artifact_write", map[string]any{"name": "review", "content": "fine\n"}, nil)
+	c.ok("jackstay_complete", map[string]any{"status": "done", "summary": "ok"}, nil)
+
+	ctx = testContext()
+	ctx.ResultSchema = nil
+	ctx.Artifacts = []Artifact{{Name: "review", SHA256: "ab", Bytes: 2}}
+	c = startServer(t, newAttempt(t, &ctx))
+	c.ok("jackstay_complete", map[string]any{"status": "done", "summary": "ok"}, nil)
+
+	ctx = testContext()
+	c = startServer(t, newAttempt(t, &ctx))
+	c.ok("jackstay_complete", map[string]any{"status": "blocked", "summary": "which?"}, nil)
+	if p := CheckProduced(StatusFailed, []string{"x"}, func(string) bool { return false }); p != nil {
+		t.Fatalf("failed: %v", p)
+	}
 }

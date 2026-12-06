@@ -138,24 +138,31 @@ func answerRefused(format string, args ...any) json.RawMessage {
 
 // decideAgent decides an active agent stage visit:
 //
-//   - no attempt yet: request one, with the runner chosen at creation, the
-//     prompt, preamble and (fake) script blobs, and the session the engine
-//     chooses; the run fails if any of them is missing;
+//   - no attempt yet: request one (see firstAttempt), with the runner
+//     chosen at creation, the prompt, preamble and (fake) script blobs,
+//     and the session the engine chooses; a visit after the first first
+//     stores its feedback and continues the stage's earlier session
+//     unless the stage says session: fresh; the run fails if anything the
+//     agent needs is missing;
 //   - live: record and answer its pending tool calls (see answerCalls),
-//     and ask it to stop once it runs past its timeout;
-//   - ended after an accepted jackstay_complete: commit and succeed after
-//     done and exit 0, else fail the stage with a class naming why (see
-//     completedOutcome);
-//   - ended without one: the resume policy (see agentEnded): resume the
-//     session, nudge it, wait for a usage limit, start afresh, or fail.
+//     opening a question gate for each question, and ask it to stop once
+//     it runs past its timeout;
+//   - ended after an accepted jackstay_complete: a blocked one waits for
+//     the answer to its question gate and resumes the session with it;
+//     otherwise commit and succeed after done and exit 0, else fail the
+//     stage with a class naming why (see completedOutcome);
+//   - ended without one: the resume policy (see agentEnded): park on an
+//     open question, resume with an answer, resume the session, nudge
+//     it, wait for a usage limit, ask about the budget, start afresh, or
+//     fail.
+//
+// The next attempt of a visit is never requested while a gate of the
+// visit is open. Open gates of the visit are superseded before the visit
+// or the run ends.
 func decideAgent(s RunState, st workflow.Stage, now time.Time, p RetryPolicy) []journal.Draft {
 	a, ok := s.LatestAttempt(st.ID, s.Visit)
 	if !ok {
-		spec, fail := agentSpec(s, st, 1)
-		if fail != nil {
-			return fail
-		}
-		return requestAgent(st, s.Visit, 1, spec, "")
+		return firstAttempt(s, st, now)
 	}
 	switch a.Status {
 	case AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling:
@@ -170,17 +177,65 @@ func decideAgent(s RunState, st workflow.Stage, now time.Time, p RetryPolicy) []
 				AttemptCancelRequested{Reason: ReasonTimeout})}
 		}
 	case AttemptStatusExited, AttemptStatusLost:
-		if a.Completion != nil {
-			return completedOutcome(s, st, a, now)
-		}
-		return agentEnded(s, st, a, now, p)
+		return superseding(s, st, agentAfter(s, st, a, now, p))
 	}
 	return nil
 }
 
+// agentAfter decides what follows ended agent attempt a.
+func agentAfter(s RunState, st workflow.Stage, a Attempt, now time.Time, p RetryPolicy) []journal.Draft {
+	if r := a.Retry; r != nil {
+		if len(s.OpenVisitGates(a.Stage, a.Visit)) > 0 || now.Before(r.At) {
+			return nil
+		}
+		return requestNext(s, st, a)
+	}
+	if a.Completion != nil {
+		if a.Completion.Status == mcp.StatusBlocked {
+			return blockedOutcome(s, a, now)
+		}
+		return completedOutcome(s, st, a, now)
+	}
+	return agentEnded(s, st, a, now, p)
+}
+
+// firstAttempt requests the first attempt of the current visit of agent
+// stage st. A visit after the first first stores its feedback (a feedback
+// effect); then, unless the stage says session: fresh, it resumes the
+// session the latest attempt of the stage's previous visit bound, if its
+// runner can resume, with the visit prompt (VisitPrompt). Otherwise it
+// starts a new session with the preamble and the stage's prompt, the
+// feedback in context.json only.
+func firstAttempt(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
+	spec, fail := agentSpec(s, st, 1)
+	if fail != nil {
+		return fail
+	}
+	if s.Visit <= 1 {
+		return requestAgent(st, s.Visit, 1, spec, "")
+	}
+	fb := feedbackParams(s, st)
+	ds, res, done := effectStep(s, now, FeedbackEffectID(st.ID, s.Visit),
+		EffectSpec{Kind: EffectFeedback, Params: EffectParams{Feedback: &fb}}, st.ID, s.Visit)
+	if !done {
+		return ds
+	}
+	spec.Feedback = res.Digest
+	if st.Session == workflow.SessionFresh {
+		return requestAgent(st, s.Visit, 1, spec, "")
+	}
+	prev, ok := s.LatestAttempt(st.ID, s.Visit-1)
+	if !ok || !resumable[prev.Spec.Runner] || prev.Spec.Runner != spec.Runner || sessionOf(prev) == "" {
+		return requestAgent(st, s.Visit, 1, spec, "")
+	}
+	spec.Resume, spec.Session, spec.ResumePrompt = true, sessionOf(prev), res.Prompt
+	return requestAgent(st, s.Visit, 1, spec, prev.ID)
+}
+
 // completedOutcome decides an ended agent attempt whose jackstay_complete
-// was accepted: done and a clean exit commit; anything else fails the
-// stage (a resume would only be told it already completed).
+// was accepted with done or failed: done and a clean exit commit;
+// anything else fails the stage (a resume would only be told it already
+// completed).
 func completedOutcome(s RunState, st workflow.Stage, a Attempt, now time.Time) []journal.Draft {
 	c := a.Completion
 	switch {
@@ -188,8 +243,6 @@ func completedOutcome(s RunState, st workflow.Stage, a Attempt, now time.Time) [
 		return stageFailed(s, st, ClassTimeout, "timed out after "+a.Spec.Timeout.String())
 	case c.Status == mcp.StatusFailed:
 		return stageFailed(s, st, ClassAgentFailed, "the agent failed: "+c.Summary)
-	case c.Status == mcp.StatusBlocked:
-		return stageFailed(s, st, ClassAgentBlocked, "the agent is blocked: "+c.Summary)
 	case a.Status == AttemptStatusLost:
 		return stageFailed(s, st, ClassLost, "the agent was lost: "+a.LostReason)
 	case a.Signal != "":
@@ -226,10 +279,13 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 			Access:    st.Access,
 			Network:   st.Network,
 			Shell:     slices.Clone(s.Workflow.Shell.Allow),
-			BudgetUSD: st.BudgetUSD,
+			BudgetUSD: visitBudget(s, st),
 		},
 		Produces: slices.Clone(st.Produces),
 		Result:   cloneSchema(st.Result),
+	}
+	if e, ok := s.Effects[FeedbackEffectID(st.ID, s.Visit)]; ok && e.Status == EffectStatusSucceeded {
+		spec.Feedback = e.Result.Digest
 	}
 	if runner == workflow.RunnerFake {
 		dir := s.Workflow.Agents[st.Agent].Scripts
@@ -263,7 +319,7 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 func requestAgent(st workflow.Stage, visit, n int, spec AttemptSpec, resumeOf string) []journal.Draft {
 	return []journal.Draft{attemptDraft(EventAttemptRequested, st.ID, visit, n, AttemptRequested{
 		Spec: spec, Runner: spec.Runner, Prompt: spec.Prompt, Preamble: spec.Preamble,
-		ResumePrompt: spec.ResumePrompt, ResumeOf: resumeOf,
+		ResumePrompt: spec.ResumePrompt, Feedback: spec.Feedback, ResumeOf: resumeOf,
 	})}
 }
 
@@ -286,27 +342,64 @@ func cloneSchema(m map[string][]string) map[string][]string {
 //   - jackstay_artifact_write: refused unless the stage produces the
 //     artifact and its content was stored; else artifact.recorded,
 //     answered {"sha256", "bytes"};
-//   - jackstay_complete: checked again (status, summary, result schema)
-//     and refused after an accepted one; else attempt.completed, answered
-//     {"accepted": true};
-//   - jackstay_ask_human: left pending (questions come later);
+//   - jackstay_complete: checked again (status, summary, result schema,
+//     and for done every artifact the stage produces written) and refused
+//     after an accepted one; else attempt.completed, answered
+//     {"accepted": true}, and for blocked a question gate showing the
+//     summary;
+//   - jackstay_ask_human: a question gate (gate.opened); the call stays
+//     pending until the gate is decided, then is answered {"answer"}, or
+//     refused if the gate was superseded;
 //   - a spool file that was not a valid request, arguments too long to
 //     journal, or any other tool: refused.
 func answerCalls(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 	var ds []journal.Draft
 	completed := a.Completion != nil
+	questions := len(visitGatesOf(s, a.Stage, a.Visit, GateQuestion))
+	written := map[string]bool{}
+	for name := range s.Artifacts {
+		written[name] = true
+	}
 	draft := func(typ string, data any) {
 		ds = append(ds, attemptDraft(typ, a.Stage, a.Visit, a.N, data))
 	}
 	answer := func(c ToolCall, body json.RawMessage) {
 		draft(EventAttemptToolAnswered, AttemptToolAnswered{OutSeq: c.OutSeq, Answer: body})
 	}
+	// ask opens question gate n of the visit for call c.
+	ask := func(c ToolCall, prompt string, options []string) {
+		questions++
+		ds = append(ds, questionDraft(s.Run, a, QuestionGateID(a.Stage, a.Visit, questions), c.OutSeq, prompt, options))
+	}
+	// A blocked completion recorded in an earlier batch whose gate was not.
+	if c := a.Completion; c != nil && c.Status == mcp.StatusBlocked {
+		if _, ok := questionOf(s, a, c.OutSeq); !ok {
+			ask(ToolCall{OutSeq: c.OutSeq}, blockedPrompt(c.Summary), nil)
+		}
+	}
 	for _, c := range a.Tools {
 		if c.Answered {
 			continue
 		}
 		switch {
-		case c.Tool == ToolAskHuman:
+		case c.Tool == ToolAskHuman && c.Error == "" && c.ArgsBlob == nil:
+			g, ok := questionOf(s, a, c.OutSeq)
+			switch {
+			case !ok:
+				var in struct {
+					Question string   `json:"question"`
+					Options  []string `json:"options"`
+				}
+				if err := json.Unmarshal(c.Args, &in); err != nil || strings.TrimSpace(in.Question) == "" {
+					answer(c, answerRefused("a question needs its text"))
+					continue
+				}
+				ask(c, in.Question, in.Options)
+			case g.Status == GateStatusDecided:
+				answer(c, answerOK(map[string]string{"answer": g.Choice}))
+			case g.Status != GateStatusOpen:
+				answer(c, answerRefused("the question was withdrawn: gate %s is %s", g.ID, g.Status))
+			}
 			continue
 		case c.Error != "":
 			answer(c, answerRefused("not a valid request: %s", c.Error))
@@ -343,6 +436,7 @@ func answerCalls(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 				if !c.Applied {
 					draft(EventArtifactRecorded, ArtifactRecorded{Name: in.Name, Blob: *c.ContentBlob, OutSeq: c.OutSeq})
 				}
+				written[in.Name] = true
 				answer(c, answerOK(struct {
 					SHA256 string `json:"sha256"`
 					Bytes  int64  `json:"bytes"`
@@ -366,7 +460,9 @@ func answerCalls(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 				answer(c, answerRefused("already completed: this stage's jackstay_complete was accepted earlier"))
 				continue
 			}
-			if p := mcp.CheckComplete(st.Result, in.Status, in.Summary, in.Result); len(p) > 0 {
+			p := mcp.CheckComplete(st.Result, in.Status, in.Summary, in.Result)
+			p = append(p, mcp.CheckProduced(in.Status, st.Produces, func(name string) bool { return written[name] })...)
+			if len(p) > 0 {
 				answer(c, answerRefused("jackstay_complete refused: %s", strings.Join(p, "; ")))
 				continue
 			}
@@ -382,6 +478,9 @@ func answerCalls(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 			completed = true
 			draft(EventAttemptCompleted, AttemptCompleted{OutSeq: c.OutSeq, Status: in.Status, Summary: in.Summary, Result: result})
 			answer(c, answerOK(map[string]bool{"accepted": true}))
+			if in.Status == mcp.StatusBlocked {
+				ask(c, blockedPrompt(in.Summary), nil)
+			}
 		default:
 			answer(c, answerRefused("the engine does not answer %s calls", c.Tool))
 		}
@@ -390,24 +489,39 @@ func answerCalls(s RunState, st workflow.Stage, a Attempt) []journal.Draft {
 }
 
 // gateArtifacts returns, for each item of show that names an artifact the
-// run has, its latest version.
-func gateArtifacts(s RunState, show []string) map[string]blob.Ref {
-	var out map[string]blob.Ref
+// run has, its latest version; and missing, the items that name an
+// artifact a stage produces that no stage has written yet.
+func gateArtifacts(s RunState, show []string) (out map[string]blob.Ref, missing []string) {
 	for _, name := range show {
 		if ref, ok := s.Artifacts[name]; ok {
 			if out == nil {
 				out = map[string]blob.Ref{}
 			}
 			out[name] = ref
+			continue
+		}
+		for _, st := range s.Workflow.Stages {
+			if slices.Contains(st.Produces, name) {
+				missing = append(missing, name)
+				break
+			}
 		}
 	}
-	return out
+	return out, missing
 }
 
-// agentContext is what Outbox tells the supervisor beyond an agent
-// attempt's spec.
-func agentContext(s RunState) *AgentContext {
-	return &AgentContext{Intent: s.Created.Intent, Notes: slices.Clone(s.Notes)}
+// agentContext is what Outbox tells the supervisor beyond the spec of an
+// agent attempt of visit visit of stage: the run's intent and notes, and
+// the answers to the visit's questions so far, in the order they were
+// asked.
+func agentContext(s RunState, stage string, visit int) *AgentContext {
+	c := &AgentContext{Intent: s.Created.Intent, Notes: slices.Clone(s.Notes)}
+	for _, g := range visitGatesOf(s, stage, visit, GateQuestion) {
+		if g.Status == GateStatusDecided {
+			c.Answers = append(c.Answers, QuestionAnswer{QuestionID: g.ID, Question: g.Prompt, Answer: g.Choice})
+		}
+	}
+	return c
 }
 
 // cloneSpec copies an attempt spec, sharing nothing Evolve or a caller

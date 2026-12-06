@@ -239,7 +239,7 @@ func TestAgentToolsAnswered(t *testing.T) {
 	}
 	wantTypes := []string{EventNoteAdded, EventAttemptToolAnswered, EventArtifactRecorded, EventAttemptToolAnswered,
 		EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered,
-		EventAttemptCompleted, EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered}
+		EventGateOpened, EventAttemptCompleted, EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered, EventAttemptToolAnswered}
 	if got := m.types(from); !slices.Equal(got, wantTypes) {
 		t.Fatalf("records:\n got %v\nwant %v", got, wantTypes)
 	}
@@ -306,7 +306,6 @@ func TestAgentOutcomes(t *testing.T) {
 	for name, r := range map[string]row{
 		"done":           {complete: "done"},
 		"failed":         {complete: "failed", class: ClassAgentFailed},
-		"blocked":        {complete: "blocked", class: ClassAgentBlocked},
 		"done, exit 3":   {complete: "done", code: 3, class: ClassExit},
 		"done, signal":   {complete: "done", code: 137, signal: "KILL", class: ClassExit},
 		"failed, exit 1": {complete: "failed", code: 1, class: ClassAgentFailed},
@@ -319,7 +318,8 @@ func TestAgentOutcomes(t *testing.T) {
 			id := "spec.1.a1"
 			m.start(id)
 			if r.complete != "" {
-				m.call(id, AttemptToolRequested{OutSeq: 1, Tool: ToolComplete, Args: args(`{"status":"` + r.complete + `","summary":"said so"}`)})
+				m.call(id, AttemptToolRequested{OutSeq: 1, Tool: ToolArtifactWrite, Args: args(`{"name":"spec"}`), ContentBlob: &specRef})
+				m.call(id, AttemptToolRequested{OutSeq: 2, Tool: ToolComplete, Args: args(`{"status":"` + r.complete + `","summary":"said so"}`)})
 				m.settle()
 			}
 			switch {
@@ -366,8 +366,9 @@ func TestAgentOutcomes(t *testing.T) {
 	}
 }
 
-// A failing agent stage with on_fail loops back, as a command stage does,
-// and the new visit gets its own session.
+// A failing agent stage with on_fail loops back, as a command stage does;
+// the new visit's feedback says why, and with no session to continue it
+// gets its own.
 func TestAgentFailureFollowsOnFail(t *testing.T) {
 	const wf = `{"version": 1,
   "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
@@ -388,8 +389,16 @@ func TestAgentFailureFollowsOnFail(t *testing.T) {
 		t.Fatalf("loops %v", m.s.Loops)
 	}
 	m.runAttempt("plan.2.a1", 0)
-	if s := Outbox(m.s)[0].Attempt.Session; s != SessionID(testRun, "implement", 2) {
-		t.Fatalf("session of visit 2: %s", s)
+	m.wantIntents("effect implement.2.feedback")
+	fb := m.s.Effects["implement.2.feedback"].Spec.Params.Feedback
+	if fb == nil || fb.Origin != FeedbackReturn || fb.Class != ClassAgentFailed || fb.From.Stage != "implement" {
+		t.Fatalf("feedback %+v", fb)
+	}
+	m.effects()
+	m.settle()
+	a := m.attempt("implement.2.a1")
+	if a.Spec.Session != SessionID(testRun, "implement", 2) || a.Spec.Resume || a.Spec.Feedback != "fb-implement.2.feedback" {
+		t.Fatalf("spec of visit 2: %+v", a.Spec)
 	}
 }
 
@@ -404,6 +413,12 @@ func TestAgentGateShowsArtifact(t *testing.T) {
 		t.Fatalf("material params %+v", e.Spec.Params)
 	}
 	m.decideGate("approve.1", ChoiceReject, "too vague")
+	m.settle()
+	m.wantIntents("effect spec.2.feedback")
+	if fb := m.s.Effects["spec.2.feedback"].Spec.Params.Feedback; fb.Origin != FeedbackReject || fb.Reason != "too vague" {
+		t.Fatalf("feedback %+v", fb)
+	}
+	m.effects()
 	m.settle()
 	m.wantIntents("start_attempt spec.2.a1")
 	// The agent's revised spec is the one the next gate visit shows.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ravistakumar/jackstay/internal/journal"
@@ -118,15 +119,15 @@ func decideRunning(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 		return nil // cannot happen: running implies a stage was entered
 	}
 	if s.RetryStage != "" {
+		if ds := supersedeOpen(s); len(ds) > 0 {
+			return ds
+		}
 		st, _, _ := s.Workflow.Stage(s.RetryStage)
-		return enter(s, st, &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: "retried"})
+		return enter(s, st, &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: FromRetried})
 	}
 	switch s.Phase {
 	case PhaseSucceeded:
-		if s.Stage == len(s.Workflow.Stages)-1 {
-			return []journal.Draft{{Type: EventRunCompleted, Data: RunCompleted{Head: s.Head}}}
-		}
-		return enter(s, s.Workflow.Stages[s.Stage+1], nil)
+		return afterSuccess(s, cur)
 	case PhaseFailed:
 		return afterFailure(s, cur)
 	case PhaseActive:
@@ -137,14 +138,41 @@ func decideRunning(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 	return nil
 }
 
+// afterSuccess goes on from a succeeded visit: back to the stage its
+// result names (on_result, capped by max_loops with on_fail), else to the
+// next stage, else the run completes.
+func afterSuccess(s RunState, cur workflow.Stage) []journal.Draft {
+	if idx, ok := resultTarget(s); ok {
+		target := s.Workflow.Stages[idx]
+		limit := cur.MaxLoops
+		if limit == 0 {
+			limit = workflow.DefaultMaxLoops
+		}
+		if s.Loops[cur.ID] < limit {
+			return enter(s, target, &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: FromResult})
+		}
+		a, _ := s.LatestAttempt(cur.ID, s.Visit)
+		return runFailed(fmt.Sprintf("%s's result (%s) sends the run back to %s, and its %d loops are used up; jackstay retry starts it again",
+			VisitID(cur.ID, s.Visit), resultWords(a.Completion.Result), target.ID, limit))
+	}
+	if s.Stage == len(s.Workflow.Stages)-1 {
+		return []journal.Draft{{Type: EventRunCompleted, Data: RunCompleted{Head: s.Head}}}
+	}
+	return enter(s, s.Workflow.Stages[s.Stage+1], nil)
+}
+
+// resultWords shows a result as "field=value, …", sorted.
+func resultWords(r map[string]string) string {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(r)) {
+		parts = append(parts, k+"="+r[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
 // afterFailure follows a failed visit's loop, or fails the run.
 func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
-	from := &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: s.FailReason}
-	if s.FailClass == ClassBudget {
-		// Until budget gates exist, a loop would only spend more.
-		return runFailed(fmt.Sprintf("%s failed (budget): %s; raise the stage's budget_usd or jackstay retry",
-			VisitID(cur.ID, s.Visit), s.FailReason))
-	}
+	from := &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: s.FailReason, Class: s.FailClass}
 	if s.FailClass == ClassRejected {
 		if cur.OnReject != "" {
 			st, _, _ := s.Workflow.Stage(cur.OnReject)
@@ -274,9 +302,10 @@ func decideGate(s RunState, st workflow.Stage, now time.Time, _ RetryPolicy) []j
 	id := VisitID(st.ID, s.Visit)
 	g, ok := s.Gates[id]
 	if !ok {
+		artifacts, missing := gateArtifacts(s, st.Show)
 		spec := EffectSpec{Kind: EffectGateMaterial, Params: EffectParams{
 			Show: slices.Clone(st.Show), Base: s.BaseCommit, Head: s.Head, Results: latestResults(s, st.Show),
-			Artifacts: gateArtifacts(s, st.Show),
+			Artifacts: artifacts, Missing: missing,
 		}}
 		ds, res, done := effectStep(s, now, MaterialEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
 		if !done {
@@ -403,6 +432,8 @@ func effectStep(s RunState, now time.Time, id string, spec EffectSpec, stage str
 			next.Params.Show = slices.Clone(next.Params.Show)
 			next.Params.Results = maps.Clone(next.Params.Results)
 			next.Params.Artifacts = maps.Clone(next.Params.Artifacts)
+			next.Params.Missing = slices.Clone(next.Params.Missing)
+			next.Params.Feedback = cloneFeedback(next.Params.Feedback)
 			next.Try++
 			return []journal.Draft{effectDraft(id, e.Stage, e.Visit, next)}, res, false
 		}

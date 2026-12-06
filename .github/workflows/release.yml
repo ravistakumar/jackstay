@@ -1,0 +1,138 @@
+name: Release
+
+# A pushed tag v* runs the checks of ci.yml again, builds the archives with
+# `make dist` and creates a draft release with them, SHA256SUMS and the
+# tag's CHANGELOG section as notes. It never publishes the release and
+# never marks it latest: the maintainer reviews the draft and publishes it
+# (docs/releasing.md).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # The test job of ci.yml, step for step.
+  test:
+    name: Test (${{ matrix.os }}, Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Go the module supports (the go line in go.mod) and the newest.
+          - { os: ubuntu-latest, go: go.mod }
+          - { os: ubuntu-latest, go: stable }
+          - { os: macos-latest, go: stable }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ matrix.go != 'go.mod' && matrix.go || '' }}
+          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
+          # No go.sum (standard library only), so there is nothing to cache.
+          cache: false
+      - name: Check git version (2.40 or later)
+        run: |
+          git --version
+          v="$(git --version | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+          set -- $v
+          if [ -z "$v" ] || [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "$2" -lt 40 ]; }; then
+            echo "jackstay needs git 2.40 or later (GIT_ATTR_SOURCE); this runner has: $(git --version)"
+            exit 1
+          fi
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt (run: make fmt):"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Check that go.mod is tidy and dependency-free
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod
+          test ! -e go.sum || { echo "jackstay depends only on the standard library; go.sum should not exist."; exit 1; }
+      - name: Vet (macOS and Linux)
+        run: |
+          GOOS=darwin go vet ./...
+          GOOS=linux go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: End to end
+        run: sh scripts/e2e.sh
+      - name: Crash demo
+        run: make demo
+      - name: Build for other platforms
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: |
+          for target in linux/arm64 darwin/arm64 darwin/amd64; do
+            echo "building for $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -o /dev/null ./...
+          done
+
+  draft:
+    name: Draft release
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job that can write: it creates the draft release.
+    permissions:
+      contents: write
+    env:
+      # The tag reaches the scripts through the environment only.
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Check the tag against CHANGELOG.md
+        run: |
+          if ! printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?'; then
+            echo "::error::tag $TAG is not v<major>.<minor>.<patch>[-suffix]; no release was made."
+            exit 1
+          fi
+          version="${TAG#v}"
+          heading="## [$version]"
+          # The section is the lines after its heading, up to the next ## heading.
+          awk -v h="$heading" '
+            index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { found = 1; on = 1; next }
+            on && /^## / { on = 0 }
+            on { print }
+            END { exit found ? 0 : 1 }
+          ' CHANGELOG.md >"$RUNNER_TEMP/notes.md" || {
+            echo "::error::CHANGELOG.md has no '$heading' heading for tag $TAG. Move the [Unreleased] entries under '## [$version] - YYYY-MM-DD' (docs/releasing.md), then tag that commit."
+            exit 1
+          }
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::the '$heading' section of CHANGELOG.md is empty."
+            exit 1
+          fi
+          echo "Release notes, from CHANGELOG.md:"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Build the archives
+        run: make dist VERSION="$TAG"
+      - name: Check the sums
+        run: cd dist && sha256sum -c SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=
+          case "$TAG" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" --draft --verify-tag --latest=false $prerelease \
+            --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/jackstay_*.tar.gz dist/SHA256SUMS

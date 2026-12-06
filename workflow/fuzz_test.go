@@ -17,6 +17,8 @@ func FuzzParse(f *testing.F) {
 		builtinPrompts(designExample),
 		agentWF(`  "allow_full_access": true, "shell": {"allow": ["make", "make"]},`+"\n",
 			`{"id": "x", "type": "agent", "agent": "reviewer", "access": "full", "prompt": "../p", "budget_usd": 0.05, "network": "on", "result": {"v": ["a", "b"]}, "on_result": {"a": "x"}}`),
+		// null inside agents, result and on_result is not given.
+		`{"version": 1, "agents": {"b": null, "c": {"runner": "claude", "fallback": null}}, "stages": [{"id": "a", "type": "command"}, {"id": "x", "type": "agent", "agent": "c", "access": "read", "prompt": "p", "result": {"v": ["ok"], "w": null}, "on_result": {"ok": "a", "no": null}}]}`,
 		``,
 		`{}`,
 		`[]`,

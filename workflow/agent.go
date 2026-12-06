@@ -30,6 +30,15 @@ var (
 	builtinPromptNames = []string{BuiltinPrefix + BuiltinSpec, BuiltinPrefix + BuiltinImplement, BuiltinPrefix + BuiltinReview}
 )
 
+// prefixed returns each of names with prefix in front.
+func prefixed(prefix string, names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = prefix + n
+	}
+	return out
+}
+
 // agents reads the workflow's agents.
 func (c *checker) agents(n *node) map[string]Agent {
 	if !c.object(n, "agents") {

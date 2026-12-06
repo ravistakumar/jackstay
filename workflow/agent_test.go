@@ -520,8 +520,11 @@ func TestValidAgentWorkflowsParse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse("wf.json", []byte(doc)); err != nil {
-				t.Errorf("Parse: %v", err)
+				t.Fatalf("Parse: %v", err)
 			}
+			// What parses survives being written out and read again, nulls
+			// included.
+			checkParse(t, "wf.json", []byte(doc))
 		})
 	}
 }

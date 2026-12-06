@@ -81,6 +81,13 @@ jobs:
             echo "building for $target"
             GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -o /dev/null ./...
           done
+      # The release archives, as the release workflow builds them, so GNU
+      # tar and gzip run through scripts/dist.sh on every push.
+      - name: Release archives
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: |
+          make dist VERSION=v0.0.0-ci
+          cd dist && sha256sum -c SHA256SUMS
 
   # Known vulnerabilities reachable from the code, in the standard library
   # of the newest Go. govulncheck is pinned by version; the Go checksum

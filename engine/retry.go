@@ -65,10 +65,13 @@ func (p RetryPolicy) limitWait(k int) time.Duration {
 	return min(w, p.LimitMax)
 }
 
-// resumable lists the runners whose sessions a later invocation can
-// continue (runner.Capabilities.Resume), by name: Decide reads nothing but
-// the state.
-var resumable = map[string]bool{workflow.RunnerFake: true, workflow.RunnerClaude: true, workflow.RunnerCodex: true}
+// canResume says a later invocation can continue a session of the runner
+// named r (runner.Capabilities.Resume), from the runner package's
+// capability table: Decide reads nothing but the state.
+func canResume(r string) bool {
+	c, _ := runner.CapabilitiesOf(r)
+	return c.Resume
+}
 
 // The texts of a resumed turn (ResumeText).
 const (
@@ -133,6 +136,9 @@ func sessionOf(a Attempt) string {
 // end means:
 //
 //   - it could never start: the run fails at once;
+//   - the visit's attempts have spent its budget (runner reports added
+//     up), or the turn ended on its budget: a budget gate (extend or
+//     stop) is waited on;
 //   - turn end auth: the run fails, asking for a login;
 //   - turn end budget: a budget gate (extend or stop) is waited on;
 //   - turn end limit: wait for the reset, then resume (not counted);
@@ -157,6 +163,8 @@ func agentEnded(s RunState, st workflow.Stage, a Attempt, now time.Time, p Retry
 	switch {
 	case a.CannotStart:
 		return runFailed(fmt.Sprintf("%s could not start, so it is not retried: %s", a.ID, a.LostReason))
+	case turn != runner.ReasonAuth && budgetSpent(s, st, a):
+		return budgetOutcome(s, st, a, now)
 	case a.CancelReason == ReasonTimeout:
 		return scheduleResume(s, a, now, p, ClassTimeout, "timed out after "+a.Spec.Timeout.String(), false)
 	case a.Status == AttemptStatusLost:
@@ -233,7 +241,7 @@ func scheduleResume(s RunState, a Attempt, now time.Time, p RetryPolicy, class, 
 // freshAfter says the attempt after a cannot resume a's session: the
 // runner cannot resume, or there is no session to resume.
 func freshAfter(a Attempt) bool {
-	return !resumable[a.Spec.Runner] || sessionOf(a) == ""
+	return !canResume(a.Spec.Runner) || sessionOf(a) == ""
 }
 
 // countedResumes counts the resumes (and fresh starts) of a's visit that

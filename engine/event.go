@@ -413,6 +413,10 @@ type AgentPolicy struct {
 	Network   string       `json:"network"`
 	Shell     []string     `json:"shell,omitempty"`
 	BudgetUSD workflow.USD `json:"budget_usd,omitzero"`
+	// SpentUSD is what the visit's earlier attempts cost, as their agents
+	// reported it (each invocation's own cost, summed). An agent that can
+	// cap itself is given BudgetUSD less this.
+	SpentUSD float64 `json:"spent_usd,omitempty"`
 }
 
 // AgentContext is the run's state an agent attempt is told about when it

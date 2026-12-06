@@ -16,6 +16,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/mcp"
+	"github.com/ravistakumar/jackstay/runner"
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
@@ -31,10 +32,14 @@ const (
 // completeStatuses are the statuses attempt.completed takes.
 var completeStatuses = mcp.Statuses
 
-// presetSession lists the runners that take a session ID chosen before
-// launch (runner.Capabilities.PresetSessionID), by name: the engine chooses
-// it in Decide, which reads nothing but the state.
-var presetSession = map[string]bool{workflow.RunnerFake: true, workflow.RunnerClaude: true}
+// presetSession says the runner named r takes a session ID chosen before
+// launch (runner.Capabilities.PresetSessionID): the engine chooses it in
+// Decide, which reads nothing but the state, so it asks the runner
+// package's capability table rather than a runner.
+func presetSession(r string) bool {
+	c, _ := runner.CapabilitiesOf(r)
+	return c.PresetSessionID
+}
 
 // SessionID is the native session ID the engine gives visit visit of stage
 // stage of run, for a runner that takes a preset one: the first 16 bytes of
@@ -225,7 +230,7 @@ func firstAttempt(s RunState, st workflow.Stage, now time.Time) []journal.Draft 
 		return requestAgent(st, s.Visit, 1, spec, "")
 	}
 	prev, ok := s.LatestAttempt(st.ID, s.Visit-1)
-	if !ok || !resumable[prev.Spec.Runner] || prev.Spec.Runner != spec.Runner || sessionOf(prev) == "" {
+	if !ok || !canResume(prev.Spec.Runner) || prev.Spec.Runner != spec.Runner || sessionOf(prev) == "" {
 		return requestAgent(st, s.Visit, 1, spec, "")
 	}
 	spec.Resume, spec.Session, spec.ResumePrompt = true, sessionOf(prev), res.Prompt
@@ -280,6 +285,7 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 			Network:   st.Network,
 			Shell:     slices.Clone(s.Workflow.Shell.Allow),
 			BudgetUSD: visitBudget(s, st),
+			SpentUSD:  visitSpent(s, st.ID, s.Visit, n),
 		},
 		Produces: slices.Clone(st.Produces),
 		Result:   cloneSchema(st.Result),
@@ -300,7 +306,7 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 				st.ID, AttemptID(st.ID, s.Visit, n), strings.Join(ScriptCandidates(dir, st.ID, s.Visit, n), ", ")))
 		}
 	}
-	if presetSession[runner] {
+	if presetSession(runner) {
 		spec.Session = FreshSessionID(s.Run, st.ID, s.Visit, n)
 	}
 	for _, name := range slices.Concat(st.Needs, st.Produces) {

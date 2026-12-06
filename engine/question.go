@@ -179,7 +179,29 @@ func visitBudget(s RunState, st workflow.Stage) workflow.USD {
 	return st.BudgetUSD
 }
 
-// budgetOutcome decides ended attempt a, whose turn ended on its budget:
+// visitSpent is what attempts 1 to n-1 of visit visit of stage stage cost,
+// as their agents reported it. Agents report each invocation's own cost
+// (runner.Usage.Cumulative is false for Claude Code), so the visit's spend
+// is the sum.
+func visitSpent(s RunState, stage string, visit, n int) float64 {
+	var sum float64
+	for k := 1; k < n; k++ {
+		if a, ok := s.Attempts[AttemptID(stage, visit, k)]; ok {
+			sum += a.Usage.CostUSD
+		}
+	}
+	return sum
+}
+
+// budgetSpent says the visit of ended attempt a has a budget and its
+// attempts, a included, have spent it.
+func budgetSpent(s RunState, st workflow.Stage, a Attempt) bool {
+	limit := visitBudget(s, st)
+	return limit > 0 && visitSpent(s, a.Stage, a.Visit, a.N+1)*100 >= float64(limit)
+}
+
+// budgetOutcome decides ended attempt a, whose turn ended on its budget or
+// whose visit has spent its budget:
 // it opens the attempt's budget gate (extend or stop) and waits on it;
 // stop fails the stage, class budget (on_fail, or the run rests); extend
 // journals the new budget, twice the old (at most workflow.MaxUSD), and
@@ -193,8 +215,8 @@ func budgetOutcome(s RunState, st workflow.Stage, a Attempt, now time.Time) []jo
 	g, ok := s.Gates[id]
 	if !ok {
 		used := ""
-		if a.Usage.CostUSD > 0 {
-			used = fmt.Sprintf(" (it reports $%.2f used)", a.Usage.CostUSD)
+		if spent := visitSpent(s, a.Stage, a.Visit, a.N+1); spent > 0 {
+			used = fmt.Sprintf(" (the visit reports $%.2f used)", spent)
 		}
 		prompt := fmt.Sprintf("%s's turn ended on its budget of $%s%s: extend it to $%s and resume, or stop the stage?",
 			a.ID, limit, used, extended(limit))

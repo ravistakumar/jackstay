@@ -10,6 +10,17 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- YAML workflows: `.jackstay/workflow.yaml` is read as an alternative to
+  `workflow.json` (having both is an error), as is `--workflow FILE.yaml`
+  or `.yml`. The schema, the `file:line:col` messages with did-you-mean
+  suggestions, and the recorded digest (of the file's bytes) are the same.
+  The YAML is a strict subset read by the new `internal/yamlite`: every
+  value is a string until the schema converts it (integers `-?[0-9]+`,
+  booleans exactly `true`/`false`), and tabs for indentation, anchors,
+  aliases, tags, document markers, folded blocks, merge keys, complex keys,
+  nested or multi-line flow collections and duplicate keys are refused
+  with their line and column. A `run.create` names the workflow's format
+  (`format: "yaml"`); without it the daemon reads JSON, as before.
 - A command that starts the daemon now waits until the daemon has finished
   starting, not just until it holds `daemon.lock`. Before, a daemon whose
   start failed after it took the lock (a damaged ledger, say) could be

@@ -15,10 +15,6 @@ import (
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
-// DefaultWorkflow is where `run` looks for the workflow, under the
-// repository's root.
-const DefaultWorkflow = ".jackstay/workflow.json"
-
 // maxWorkflow bounds the workflow file run reads: it travels in a command,
 // which the inbox caps at 1 MiB anyway.
 const maxWorkflow = 1 << 20
@@ -75,7 +71,14 @@ func runCmd(c *cmd, args []string) int {
 	}
 	path := *wfPath
 	if path == "" {
-		path = filepath.Join(root, DefaultWorkflow)
+		// .jackstay/workflow.yaml or .jackstay/workflow.json, not both.
+		path, err = workflow.Find(root)
+		if errors.Is(err, workflow.ErrNoWorkflow) {
+			return c.fail("no workflow: neither %s nor %s exists (write one, or pass --workflow FILE)",
+				filepath.Join(root, ".jackstay", "workflow.yaml"), filepath.Join(root, ".jackstay", "workflow.json"))
+		} else if err != nil {
+			return c.fail("%v", err)
+		}
 	} else {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(c.env.Dir, path)
@@ -97,8 +100,12 @@ func runCmd(c *cmd, args []string) int {
 	if err != nil {
 		return c.fail("the workflow: %v", err)
 	}
+	format := daemon.FormatJSON
+	if workflow.IsYAML(path) {
+		format = daemon.FormatYAML
+	}
 	m, reply, code := c.send(engine.CmdRunCreate, "", daemon.CreateArgs{
-		Repo: root, Intent: intent, Workflow: src, Env: captureEnv(c.env.Environ(), wf),
+		Repo: root, Intent: intent, Workflow: src, Format: format, Env: captureEnv(c.env.Environ(), wf),
 	})
 	run, _ := engine.RunIDFor(m.ID)
 	if reply == nil {

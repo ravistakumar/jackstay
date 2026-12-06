@@ -66,17 +66,26 @@ export PATH="$(go env GOPATH)/bin:$PATH"   # if jackstay is not found
 ```
 
 Then, in any git repository of yours with at least one commit, describe
-the stages in `.jackstay/workflow.json`. Replace `go test ./...` with your
-own test command. The file does not need to be committed:
+the stages in `.jackstay/workflow.yaml` (or the same in JSON, in
+`.jackstay/workflow.json`). Replace `go test ./...` with your own test
+command. The file does not need to be committed:
 
 ```sh
 mkdir -p .jackstay
-cat > .jackstay/workflow.json <<'EOF'
-{"version": 1, "stages": [
-  {"id": "test",   "type": "command", "run": ["go test ./..."], "timeout": "10m"},
-  {"id": "review", "type": "gate",    "show": ["diff", "test"]},
-  {"id": "ship",   "type": "command", "run": ["git log --oneline -1"], "idempotent": false}
-]}
+cat > .jackstay/workflow.yaml <<'EOF'
+version: 1
+stages:
+  - id: test
+    type: command
+    run: [go test ./...]
+    timeout: 10m
+  - id: review
+    type: gate
+    show: [diff, test]
+  - id: ship
+    type: command
+    run: [git log --oneline -1]
+    idempotent: false
 EOF
 jackstay run "Check this branch"
 ```

@@ -56,6 +56,9 @@ func TestRunRefusals(t *testing.T) {
 	linkWF := initRepo(t, "")
 	os.MkdirAll(filepath.Join(linkWF, ".jackstay"), 0o755)
 	os.Symlink("/dev/zero", filepath.Join(linkWF, ".jackstay", "workflow.json"))
+	bothWF := initRepo(t, wfBuildGate)
+	os.WriteFile(filepath.Join(bothWF, ".jackstay", "workflow.yaml"), []byte(wfBuildGateYAML), 0o644)
+	badYAML := initRepoFile(t, "workflow.yaml", "version: 1\nstages:\n  - id: a\n    type: command\n    idempotent: no\n")
 	for _, c := range []struct {
 		name, dir string
 		args      []string
@@ -65,6 +68,9 @@ func TestRunRefusals(t *testing.T) {
 		{"outside a repo", noRepo, []string{"run", "x"}, 1, "not inside a git repository"},
 		{"no commits", empty, []string{"run", "x"}, 1, "no commits"},
 		{"no workflow", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.json"},
+		{"no workflow names YAML too", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.yaml"},
+		{"two workflows", bothWF, []string{"run", "x"}, 1, "keep one"},
+		{"bad YAML workflow", badYAML, []string{"run", "x"}, 1, "workflow.yaml:5:17: stage \"a\": idempotent must be true or false"},
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},
 		{"linked workflow", linkWF, []string{"run", "x"}, 1, "symbolic link"},
 		{"missing --workflow file", noWF, []string{"run", "--workflow", "nope.json", "x"}, 1, "nope.json"},
@@ -125,6 +131,44 @@ func TestRunDetach(t *testing.T) {
 		t.Fatalf("env blob %s", b)
 	}
 	waitGate(t, home, run)
+}
+
+// A YAML workflow works end to end: found at .jackstay/workflow.yaml, or
+// named with --workflow; the run records the YAML file's exact bytes.
+func TestRunYAMLWorkflow(t *testing.T) {
+	home := newHome(t)
+	startDaemon(t, home)
+	check := func(t *testing.T, env Env, args ...string) {
+		t.Helper()
+		r := cliRun(t, env, args...)
+		if r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		f := strings.Fields(r.out)
+		if len(f) < 1 || !strings.HasPrefix(f[0], "run_") {
+			t.Fatalf("output %q", r.out)
+		}
+		s := state(t, home, f[0])
+		if s.Created.WorkflowDigest != workflow.Digest([]byte(wfBuildGateYAML)) {
+			t.Fatalf("workflow digest %s", s.Created.WorkflowDigest)
+		}
+		if len(s.Workflow.Stages) != 2 || s.Workflow.Stages[0].Run[1] != "echo built" {
+			t.Fatalf("workflow %+v", s.Workflow)
+		}
+		waitGate(t, home, f[0])
+	}
+	t.Run("found", func(t *testing.T) {
+		repo := initRepoFile(t, "workflow.yaml", wfBuildGateYAML)
+		env, _, _ := testEnv(t, home, repo)
+		check(t, env, "run", "--detach", "yaml found")
+	})
+	t.Run("named", func(t *testing.T) {
+		repo := initRepo(t, "")
+		wf := filepath.Join(t.TempDir(), "flow.yml")
+		os.WriteFile(wf, []byte(wfBuildGateYAML), 0o644)
+		env, _, _ := testEnv(t, home, repo)
+		check(t, env, "run", "--detach", "--workflow", wf, "yaml named")
+	})
 }
 
 // sendCommand waits for the daemon's answer and returns it: here a

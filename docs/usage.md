@@ -8,8 +8,7 @@ lines are cut with `…` and marked as abridged.
 > **What exists today.** jackstay runs workflows of **command** stages
 > (shell commands it runs and records) and **gate** stages (a person
 > approves or rejects). **It does not run coding agents yet**: the Claude
-> Code and Codex stages, the tool server and YAML workflows are milestone 2,
-> in progress. See [What does not exist yet](#what-does-not-exist-yet).
+> Code and Codex stages and the tool server are milestone 2, in progress. See [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
 - [Concepts in one minute](#concepts-in-one-minute)
@@ -77,7 +76,8 @@ if [ "$out" = "hello, jackstay!" ]; then echo "ok: greet"; else echo "FAIL: got 
 ```
 
 Until agents arrive in M2, a command stands in for the agent's change. This
-workflow, in `.jackstay/workflow.json`, makes the change, tests it, loops
+workflow, in `.jackstay/workflow.json` (YAML works too: see
+[Writing a workflow](#writing-a-workflow)), makes the change, tests it, loops
 back if the test fails, asks you to review, and then ships:
 
 ```json
@@ -145,10 +145,70 @@ returns at once; use `status`, `gates` and `approve` from there.
 
 ## Writing a workflow
 
-jackstay reads `.jackstay/workflow.json` from your **working copy** when
-you start a run, even if the file is not committed; `--workflow FILE` uses
-another file. The workflow is stored in the run's journal, so editing the
-file later does not change a run in progress.
+jackstay reads `.jackstay/workflow.yaml` or `.jackstay/workflow.json` from
+your **working copy** when you start a run, even if the file is not
+committed; having both is an error, so keep one. `--workflow FILE` uses
+another file, read as YAML if its name ends in `.yaml` or `.yml` and as
+JSON otherwise. The workflow is stored in the run's journal, so editing
+the file later does not change a run in progress.
+
+In YAML:
+
+```yaml
+version: 1
+defaults:
+  timeout: 45m
+env:
+  pass: [GOFLAGS]
+stages:
+  - id: build
+    type: command
+    run:
+      - go build ./...
+      - go test ./...
+    timeout: 10m
+  - id: review
+    type: gate
+    show: [diff, build]
+    on_reject: build
+  - id: ship
+    type: command
+    idempotent: false
+    run:
+      - |
+        set -e
+        git log --oneline -1
+```
+
+The same workflow in JSON:
+
+```json
+{"version": 1,
+ "defaults": {"timeout": "45m"},
+ "env": {"pass": ["GOFLAGS"]},
+ "stages": [
+  {"id": "build", "type": "command", "run": ["go build ./...", "go test ./..."], "timeout": "10m"},
+  {"id": "review", "type": "gate", "show": ["diff", "build"], "on_reject": "build"},
+  {"id": "ship", "type": "command", "idempotent": false, "run": ["set -e\ngit log --oneline -1\n"]}
+]}
+```
+
+jackstay reads a deliberately small part of YAML: mappings and lists
+indented with spaces, plain, `'single'` and `"double"` quoted strings
+(double quotes take the escapes `\\ \" \n \t \r \/ \uXXXX`), literal
+blocks (`|`, `|-`, `|+`), one-line flow lists and mappings of plain values
+(`[a, b]`, `{a: 1}`), and `#` comments. Every value is a string until the
+schema reads it: `version: 1`, `max_loops: "3"` and `idempotent: true`
+work, while `idempotent: no` is refused (only `true` or `false`) and a
+word like `no`, `on`, `~` or `null` in a `run` list is just that word.
+Refused, with the line and column: tabs for indentation, anchors (`&`),
+aliases (`*`), tags (`!`), `---` and `...` document markers or more than one
+document, folded blocks (`>`), merge keys (`<<`), complex keys (`?`), flow
+collections that are nested or span lines, duplicate keys, a key with no
+value, inconsistent indentation, and an empty file.
+
+The tables below give values as JSON writes them; in YAML the quotes are
+optional.
 
 ### Top level
 
@@ -269,7 +329,9 @@ Starts the daemon if none is running. In a terminal it follows the run as
 `attach` does; with `--detach`, or without a terminal, it prints the run
 and returns.
 
-- `--workflow FILE`: use FILE instead of `.jackstay/workflow.json`.
+- `--workflow FILE`: use FILE instead of `.jackstay/workflow.yaml` or
+  `.jackstay/workflow.json`; it is read as YAML if its name ends in `.yaml`
+  or `.yml`.
 - `--detach`: do not follow the run.
 
 ```
@@ -650,7 +712,7 @@ jackstay retry <run> [--stage STAGE]
 
 Starts a failed run again: from the stage that failed, or from `STAGE`.
 The worktree is kept as it is. A retry uses the workflow and environment
-captured when the run started: edits to `workflow.json`, or to your shell,
+captured when the run started: edits to the workflow file, or to your shell,
 since then do not apply. To use them, start a new run.
 
 ```
@@ -766,8 +828,12 @@ need to show what happened.
 
 ## Troubleshooting
 
-**`no workflow: …/.jackstay/workflow.json does not exist`.** Write one (see
-[Writing a workflow](#writing-a-workflow)) or pass `--workflow FILE`.
+**`no workflow: neither …/.jackstay/workflow.yaml nor …/.jackstay/workflow.json
+exists`.** Write one (see [Writing a workflow](#writing-a-workflow)) or pass
+`--workflow FILE`.
+
+**`both …/workflow.yaml and …/workflow.json exist`.** Keep one and remove
+the other.
 
 **`… is not inside a git repository`.** Run jackstay inside a git
 repository that has at least one commit.
@@ -820,7 +886,7 @@ Stated plainly, so you do not go looking:
   agent yet. The adapters, the `jackstay mcp` tool server, sessions that
   resume, and the default spec → implement → verify → review pipeline are
   milestone 2, in progress. The design is in [design.md](design.md).
-- **YAML workflows**, `jackstay init`, `doctor`, `clean`, `answer` and
+- `jackstay init`, `doctor`, `clean`, `answer` and
   `retry --fresh` (M2).
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).

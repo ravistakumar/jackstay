@@ -87,6 +87,35 @@ func TestPrepareCreate(t *testing.T) {
 	}
 }
 
+// A YAML workflow says so in Format; the daemon reads it as YAML and stores
+// its exact bytes.
+func TestPrepareCreateYAML(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	blobs := blob.New(home)
+	const wf = "version: 1\nstages:\n  - id: build\n    type: command\n    run: [make]\n    max_loops: \"2\"\n"
+	args := CreateArgs{Repo: repo, Intent: "x", Workflow: []byte(wf), Format: FormatYAML, Env: CreateEnv{Vars: testVars(nil)}}
+	out, err := prepareCreate(home, blobs, id.New("cmd"), mustJSON(args), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rc engine.RunCreated
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatal(err)
+	}
+	if rc.Workflow == nil || len(rc.Workflow.Stages) != 1 || rc.Workflow.Stages[0].MaxLoops != 2 {
+		t.Fatalf("workflow %+v", rc.Workflow)
+	}
+	if rc.WorkflowDigest != workflow.Digest([]byte(wf)) || readBlob(t, blobs, rc.WorkflowBlob.SHA256) != wf {
+		t.Fatalf("digest %s, blob %+v", rc.WorkflowDigest, rc.WorkflowBlob)
+	}
+	// The same bytes sent without the format are read as JSON and refused.
+	args.Format = ""
+	if _, err := prepareCreate(home, blobs, id.New("cmd"), mustJSON(args), true); !errors.Is(err, errInvalid) || !strings.Contains(err.Error(), "invalid JSON") {
+		t.Fatalf("YAML sent as JSON: %v", err)
+	}
+}
+
 // sha checks that digest, bare hex, names a stored blob and returns it.
 func sha(t *testing.T, blobs *blob.Store, digest string) string {
 	t.Helper()
@@ -119,14 +148,15 @@ func TestPrepareCreateInvalid(t *testing.T) {
 		raw  func() []byte
 		want string
 	}{
-		"not a repo":    {func() []byte { a := ok; a.Repo = notRepo; return mustJSON(a) }, "not a git repository"},
-		"no commits":    {func() []byte { a := ok; a.Repo = empty; return mustJSON(a) }, "no commits"},
-		"bad workflow":  {func() []byte { a := ok; a.Workflow = []byte(`{"version": 1, "stages": []}`); return mustJSON(a) }, "workflow"},
-		"no repo":       {func() []byte { a := ok; a.Repo = ""; return mustJSON(a) }, "repo"},
-		"relative repo": {func() []byte { a := ok; a.Repo = "repo"; return mustJSON(a) }, "absolute"},
-		"bad env name":  {func() []byte { a := ok; a.Env.Vars = map[string]string{"A=B": "x"}; return mustJSON(a) }, "environment"},
-		"unknown field": {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
-		"not JSON":      {func() []byte { return []byte(`[`) }, "arguments"},
+		"not a repo":     {func() []byte { a := ok; a.Repo = notRepo; return mustJSON(a) }, "not a git repository"},
+		"no commits":     {func() []byte { a := ok; a.Repo = empty; return mustJSON(a) }, "no commits"},
+		"bad workflow":   {func() []byte { a := ok; a.Workflow = []byte(`{"version": 1, "stages": []}`); return mustJSON(a) }, "workflow"},
+		"no repo":        {func() []byte { a := ok; a.Repo = ""; return mustJSON(a) }, "repo"},
+		"relative repo":  {func() []byte { a := ok; a.Repo = "repo"; return mustJSON(a) }, "absolute"},
+		"bad env name":   {func() []byte { a := ok; a.Env.Vars = map[string]string{"A=B": "x"}; return mustJSON(a) }, "environment"},
+		"unknown field":  {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
+		"unknown format": {func() []byte { a := ok; a.Format = "toml"; return mustJSON(a) }, "format"},
+		"not JSON":       {func() []byte { return []byte(`[`) }, "arguments"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

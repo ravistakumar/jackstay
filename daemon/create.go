@@ -30,6 +30,10 @@ type CreateArgs struct {
 	// Workflow is the exact bytes of the workflow file (base64 in JSON, so
 	// they survive unchanged; the workflow digest is taken of them).
 	Workflow []byte `json:"workflow"`
+	// Format is how Workflow is written: [FormatYAML], or empty (or
+	// [FormatJSON]) for JSON. The bytes alone do not say, and the daemon
+	// does not guess.
+	Format string `json:"format,omitempty"`
 	// Env is the environment the CLI captured for the run's children.
 	Env CreateEnv `json:"env"`
 }
@@ -44,6 +48,14 @@ type CreateEnv struct {
 	// daemon does not rely on the CLI alone.
 	Secret []string `json:"secret,omitempty"`
 }
+
+// Workflow formats a run.create may name.
+const (
+	// FormatJSON is a JSON workflow file, the default.
+	FormatJSON = "json"
+	// FormatYAML is a YAML workflow file.
+	FormatYAML = "yaml"
+)
 
 // EnvFile is the name of a run's captured environment under runs/<run>/.
 const EnvFile = "env.json"
@@ -104,7 +116,17 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		return nil, fmt.Errorf("daemon: run.create: %w", err)
 	}
 
-	wf, err := workflow.Parse("workflow", a.Workflow)
+	// The name only chooses the reader (workflow.Parse goes by extension)
+	// and names the file in messages.
+	wfName, wfType := "workflow", "application/json"
+	switch a.Format {
+	case "", FormatJSON:
+	case FormatYAML:
+		wfName, wfType = "workflow.yaml", "application/yaml"
+	default:
+		return nil, invalidf("unknown workflow format %q (want %q or %q)", a.Format, FormatJSON, FormatYAML)
+	}
+	wf, err := workflow.Parse(wfName, a.Workflow)
 	if err != nil {
 		return nil, invalidf("the workflow: %v", err)
 	}
@@ -118,7 +140,7 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		}
 	}
 
-	wfRef, err := blobs.PutBytes(a.Workflow, "application/json")
+	wfRef, err := blobs.PutBytes(a.Workflow, wfType)
 	if err != nil {
 		return nil, fmt.Errorf("daemon: run.create: storing the workflow: %w", err)
 	}

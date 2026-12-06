@@ -90,6 +90,23 @@ const wfBuildGate = `{"version": 1, "env": {"pass": ["EXTRA"], "secret": ["TOKEN
   {"id": "approve", "type": "gate", "show": ["diff", "build"]}
 ]}`
 
+// wfBuildGateYAML is wfBuildGate written as YAML.
+const wfBuildGateYAML = `version: 1
+env:
+  pass: [EXTRA]
+  secret: [TOKEN]
+stages:
+  - id: build
+    type: command
+    run:
+      - echo hi > f.txt
+      - echo built
+    timeout: 10m
+  - id: approve
+    type: gate
+    show: [diff, build]
+`
+
 // newHome returns a fresh data directory. Every daemon, shim and child
 // started for it is reaped when the test ends.
 func newHome(t *testing.T) string {
@@ -195,6 +212,12 @@ func gitT(t *testing.T, dir string, args ...string) string {
 // .jackstay/workflow.json (not committed), and returns its root.
 func initRepo(t *testing.T, wf string) string {
 	t.Helper()
+	return initRepoFile(t, "workflow.json", wf)
+}
+
+// initRepoFile is initRepo with the workflow in .jackstay/<name>.
+func initRepoFile(t *testing.T, name, wf string) string {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -209,7 +232,7 @@ func initRepo(t *testing.T, wf string) string {
 		if err := os.MkdirAll(filepath.Join(dir, ".jackstay"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".jackstay", "workflow.json"), []byte(wf), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".jackstay", name), []byte(wf), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

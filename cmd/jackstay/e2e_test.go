@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/codexstandin"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 	"github.com/ravistakumar/jackstay/runner"
 )
 
@@ -127,8 +129,7 @@ func jackstay(t *testing.T, home, dir string, extraEnv []string, args ...string)
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = append(os.Environ(), envE2E+"=1", "JACKSTAY_HOME="+home, "TMPDIR="+tmp)
-	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd.Env = e2eEnv(home, tmp, extraEnv)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err = cmd.Run()
@@ -138,6 +139,45 @@ func jackstay(t *testing.T, home, dir string, extraEnv []string, args ...string)
 		t.Fatalf("jackstay %v: %v", args, err)
 	}
 	return 0, out.String(), errb.String()
+}
+
+// e2eEnv is the environment jackstay gives the binary: this process's,
+// with home as the data directory, tmp as TMPDIR and a PATH that holds no
+// agent CLI installed on the machine (standin.PathWithoutAgents), then
+// extraEnv, whose entries win (exec keeps the last of a name).
+func e2eEnv(home, tmp string, extraEnv []string) []string {
+	env := append(os.Environ(), envE2E+"=1", "JACKSTAY_HOME="+home, "TMPDIR="+tmp, "PATH="+standin.PathWithoutAgents())
+	return append(env, extraEnv...)
+}
+
+// lookupEnv returns the value exec would give name in env: the last one.
+func lookupEnv(env []string, name string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == name {
+			v = val
+		}
+	}
+	return v
+}
+
+// The binary a test runs never finds the machine's claude or codex unless
+// the test puts a PATH of its own.
+func TestE2EEnvHasNoAgentOnPath(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got := lookupEnv(e2eEnv("/h", "/t", nil), "PATH")
+	if slices.Contains(filepath.SplitList(got), bin) {
+		t.Fatalf("PATH %q holds %s, which has claude and codex", got, bin)
+	}
+	if got := lookupEnv(e2eEnv("/h", "/t", []string{"PATH=/only"}), "PATH"); got != "/only" {
+		t.Fatalf("PATH %q, want a test's own to win", got)
+	}
 }
 
 // unknownArgv reports whether args, the test binary's argv, starts with an

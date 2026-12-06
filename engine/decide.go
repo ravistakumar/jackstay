@@ -131,6 +131,9 @@ func decideRunning(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 	case PhaseFailed:
 		return afterFailure(s, cur)
 	case PhaseActive:
+		if ds := decideStraggler(s, cur, now); len(ds) > 0 {
+			return ds
+		}
 		if decide, ok := stageDeciders[cur.Type]; ok {
 			return decide(s, cur, now, p)
 		}
@@ -173,6 +176,9 @@ func resultWords(r map[string]string) string {
 // afterFailure follows a failed visit's loop, or fails the run.
 func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
 	from := &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: s.FailReason, Class: s.FailClass}
+	if s.FailClass == ClassStraggler {
+		return runFailed(fmt.Sprintf("%s failed (%s): %s", VisitID(cur.ID, s.Visit), s.FailClass, s.FailReason))
+	}
 	if s.FailClass == ClassRejected {
 		if cur.OnReject != "" {
 			st, _, _ := s.Workflow.Stage(cur.OnReject)

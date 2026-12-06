@@ -44,6 +44,7 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1}
 	reported, lastAt := from.Offset, time.Now()
 	var swept time.Time
+	heldSaid := false
 	for {
 		v, err := shim.Probe(dir)
 		if err != nil {
@@ -59,7 +60,16 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 				// runs, because harness git on the worktree follows it at
 				// once (design appendix K, "Precondition"). The engine's
 				// stage timeout still runs meanwhile: the attempt is not
-				// ended in the journal, so its deadline fires as usual.
+				// ended in the journal, so its deadline fires as usual,
+				// and past it the engine opens a straggler gate, for which
+				// the wait is reported once the shim has let go of
+				// shim.lock too (in its last moments it holds child.lock
+				// itself).
+				if !heldSaid && !s.shimLockHeld(dir) {
+					heldSaid = true
+					sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsHeld, Code: v.Exit.ExitCode, Signal: v.Exit.Signal,
+						ChildLock: filepath.Join(dir, shim.ChildLockFile)}))
+				}
 				break
 			}
 			if err := s.drainSpool(ref, sp, sink, true); err != nil {
@@ -184,6 +194,13 @@ func (s *Supervisor) childLockHeld(dir string) bool {
 		return true
 	}
 	return held
+}
+
+// shimLockHeld reports whether the shim still holds shim.lock; a lock that
+// cannot be probed counts as held.
+func (s *Supervisor) shimLockHeld(dir string) bool {
+	held, err := shim.LockHeld(filepath.Join(dir, shim.ShimLockFile))
+	return err != nil || held
 }
 
 // tail finds the end of the last whole line of a growing file.

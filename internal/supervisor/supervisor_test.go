@@ -571,7 +571,8 @@ func TestFailedWaitLostWaitsForChildLock(t *testing.T) {
 	})
 	k.wait(t, engine.ObsStarted, 5*time.Second)
 	time.Sleep(200 * time.Millisecond) // ten polls
-	if got := k.kinds(); len(got) != 1 {
+	// Only the wait itself (held) is reported, for the straggler gate.
+	if got := k.kinds(); len(got) != 2 || got[1] != engine.ObsHeld {
 		t.Fatalf("observed %v while child.lock is held", got)
 	}
 	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
@@ -636,10 +637,22 @@ func TestExitWaitsForChildLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond) // fifteen polls
+	held := 0
 	for _, o := range k.all() {
 		if o.Kind == engine.ObsLost || o.Kind == engine.ObsExited {
 			t.Fatalf("end reported while a descendant holds child.lock: %+v", o)
 		}
+		if o.Kind == engine.ObsHeld {
+			held++
+			if o.Code != 0 || o.ChildLock != filepath.Join(dir, shim.ChildLockFile) {
+				t.Fatalf("held = %+v", o)
+			}
+		}
+	}
+	// That the exit waits on a straggler is reported, once per follow,
+	// for the engine's straggler gate.
+	if held != 1 {
+		t.Fatalf("held reported %d times, want 1", held)
 	}
 	open(t, gate)
 	if err := await(t, done, 10*time.Second); err != nil {

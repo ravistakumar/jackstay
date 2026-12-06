@@ -125,6 +125,9 @@ type Attempt struct {
 	// Retry is what the engine decided after the attempt ended without a
 	// clean done (attempt.retry_scheduled), or nil.
 	Retry *AttemptRetryScheduled
+	// Held is set by attempt.held: the child exited but a straggler holds
+	// child.lock.
+	Held *AttemptHeld
 	// Gate is the gate the attempt is parked on (attempt.parked): a
 	// question it asked, or its budget gate.
 	Gate string
@@ -210,8 +213,9 @@ type Gate struct {
 	Status   GateStatus
 	// OutSeq is the tool call that asked a question gate.
 	OutSeq uint64
-	// Choice, Seen and Comment come from gate.decided.
+	// Choice, Seen and Comment come from gate.decided, DecidedAt is its ts.
 	Choice, Seen, Comment string
+	DecidedAt             time.Time
 	// Extended says budget.extended was journaled after this budget gate.
 	Extended bool
 }

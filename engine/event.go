@@ -36,6 +36,7 @@ const (
 	EventAttemptToolRequested   = "attempt.tool_requested"
 	EventAttemptToolAnswered    = "attempt.tool_answered"
 	EventAttemptParked          = "attempt.parked"
+	EventAttemptHeld            = "attempt.held"
 	EventAttemptCompleted       = "attempt.completed"
 	EventAttemptCancelRequested = "attempt.cancel_requested"
 	EventAttemptExited          = "attempt.exited"
@@ -106,6 +107,10 @@ const (
 	// GateAmbiguous asks a person what happened to something the engine cannot
 	// safely repeat, such as a lost run-once command.
 	GateAmbiguous = "ambiguous"
+	// GateStraggler asks a person to stop a process that still holds an
+	// exited attempt's child.lock past the stage timeout: ChoiceRecheck
+	// once it is stopped, or ChoiceFail.
+	GateStraggler = "straggler"
 )
 
 // Gate choices the engine understands.
@@ -119,6 +124,9 @@ const (
 	// A budget gate's choices.
 	ChoiceExtend = "extend"
 	ChoiceStop   = "stop"
+	// A straggler gate's choices.
+	ChoiceRecheck = "recheck"
+	ChoiceFail    = "fail"
 )
 
 // MaxAnswerBytes is the longest free-text answer to a question gate.
@@ -136,6 +144,10 @@ const (
 	// ClassBudget: the agent's turn ended on its budget and a person
 	// chose to stop at the budget gate.
 	ClassBudget = "budget"
+	// ClassStraggler: a person chose fail at a straggler gate. It fails
+	// the run, never following on_fail: the straggler may still run in the
+	// worktree.
+	ClassStraggler = "straggler"
 )
 
 // Retry modes: the Mode of an [AttemptRetryScheduled], what the engine
@@ -547,6 +559,19 @@ type AttemptToolAnswered struct {
 // jackstay_complete, or it completed blocked) or its budget gate.
 type AttemptParked struct {
 	Gate string `json:"gate"`
+}
+
+// AttemptHeld is the data of attempt.held: the attempt's child exited (the
+// shim wrote exit.json and let go of shim.lock), but a process it started
+// still holds child.lock, so the end is not reported (design appendix E).
+// Journaled once per attempt. Past the stage timeout it opens a straggler
+// gate.
+type AttemptHeld struct {
+	// Code and Signal are what exit.json says of the child.
+	Code   int    `json:"code"`
+	Signal string `json:"signal,omitempty"`
+	// ChildLock is the path of the held child.lock.
+	ChildLock string `json:"child_lock"`
 }
 
 // AttemptCompleted records an agent's accepted jackstay_complete: tool call

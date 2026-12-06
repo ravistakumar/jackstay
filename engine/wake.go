@@ -53,6 +53,11 @@ func stageWakes(s RunState, cur workflow.Stage) []time.Time {
 			wakes = append(wakes, at)
 		}
 	}
+	if a, ok := s.LatestAttempt(cur.ID, s.Visit); ok {
+		if at, ok := stragglerWake(s, a); ok {
+			wakes = append(wakes, at)
+		}
+	}
 	switch cur.Type {
 	case workflow.TypeCommand:
 		a, ok := s.LatestAttempt(cur.ID, s.Visit)

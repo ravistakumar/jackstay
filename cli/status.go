@@ -434,8 +434,9 @@ func gatesCmd(c *cmd, args []string) int {
 	}
 	for _, g := range gates {
 		c.out("%s  %s  %s  %s  %s", g.Gate, g.Run, g.Kind, g.Digest, strings.Join(g.Options, ","))
-		// A person reads an agent's question, and its budget gate's.
-		if g.Kind == engine.GateQuestion || g.Kind == engine.GateBudget {
+		// A person reads an agent's question, its budget gate's, and what
+		// a straggler gate asks them to stop.
+		if g.Kind == engine.GateQuestion || g.Kind == engine.GateBudget || g.Kind == engine.GateStraggler {
 			c.out("  asks: %s", oneLine(g.Prompt))
 			if g.Kind == engine.GateQuestion {
 				for i, o := range g.Options {

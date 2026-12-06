@@ -33,6 +33,11 @@ const (
 	// ObsSessionBound: an agent reported its native session. Session,
 	// Model and Version are set. Only the first is journaled.
 	ObsSessionBound = "session_bound"
+	// ObsHeld: the child exited (exit.json is written and the shim let go
+	// of shim.lock), but a process it started still holds child.lock, so
+	// the end is not reported yet. Code, Signal and ChildLock are set.
+	// Reported once per follow.
+	ObsHeld = "held"
 )
 
 // Observation is one thing a supervisor reports about an attempt. The
@@ -51,12 +56,14 @@ type Observation struct {
 	// know about how the attempt was launched (a search it cut short,
 	// say); journaled with attempt.started.
 	Warnings []string
-	Offset   int64     // progress, exited
-	Usage    Usage     // progress, exited: an agent's cumulative usage
-	Code     int       // exited
-	Signal   string    // exited
-	Stdout   *blob.Ref // exited
-	Reason   string    // lost; tool: why the spool file is not a valid request
+	Offset   int64  // progress, exited
+	Usage    Usage  // progress, exited: an agent's cumulative usage
+	Code     int    // exited, held
+	Signal   string // exited, held
+	// ChildLock is the held child.lock's path, on held.
+	ChildLock string
+	Stdout    *blob.Ref // exited
+	Reason    string    // lost; tool: why the spool file is not a valid request
 	// TurnEnded is why an agent's last turn ended (runner.Reason*), on
 	// exited; ResetAt, for a turn that ended on its usage limit, when the
 	// agent said the limit resets.

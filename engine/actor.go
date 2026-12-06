@@ -420,6 +420,11 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		}
 		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout,
 			TurnEnded: o.TurnEnded, ResetAt: o.ResetAt, Usage: o.Usage}
+	case ObsHeld:
+		if !started || at.Held != nil || o.ChildLock == "" {
+			return journal.Draft{}, false
+		}
+		typ, data = EventAttemptHeld, AttemptHeld{Code: o.Code, Signal: o.Signal, ChildLock: o.ChildLock}
 	case ObsLost:
 		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason, CannotStart: o.CannotStart}
 	case ObsSessionBound:

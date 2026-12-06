@@ -189,6 +189,7 @@ func init() {
 		EventAttemptToolRequested:   on(applyAttemptToolRequested),
 		EventAttemptToolAnswered:    on(applyAttemptToolAnswered),
 		EventAttemptParked:          on(applyAttemptParked),
+		EventAttemptHeld:            on(applyAttemptHeld),
 		EventAttemptCompleted:       on(applyAttemptCompleted),
 		EventAttemptCancelRequested: on(applyAttemptCancelRequested),
 		EventAttemptExited:          on(applyAttemptExited),
@@ -818,6 +819,24 @@ func applyAttemptLost(s *RunState, r journal.Record, d AttemptLost) error {
 
 // applyAttemptRetryScheduled records the decision taken after the latest
 // attempt of the current visit of an agent stage ended: once per attempt.
+func applyAttemptHeld(s *RunState, r journal.Record, d AttemptHeld) error {
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return err
+	}
+	switch {
+	case a.StartedAt.IsZero():
+		return illegal(r, "attempt %s never started", a.ID)
+	case a.Held != nil:
+		return illegal(r, "attempt %s is already held", a.ID)
+	case d.ChildLock == "":
+		return illegal(r, "no child.lock path")
+	}
+	a.Held = &d
+	s.Attempts[a.ID] = a
+	return nil
+}
+
 func applyAttemptRetryScheduled(s *RunState, r journal.Record, d AttemptRetryScheduled) error {
 	a, err := attemptOf(s, r, AttemptStatusExited, AttemptStatusLost)
 	if err != nil {
@@ -899,6 +918,7 @@ func applyGateDecided(s *RunState, r journal.Record, d GateDecided) error {
 	g := s.Gates[d.Gate]
 	g.Status = GateStatusDecided
 	g.Choice, g.Seen, g.Comment = d.Choice, d.Seen, d.Comment
+	g.DecidedAt = r.TS
 	s.Gates[d.Gate] = g
 	return nil
 }

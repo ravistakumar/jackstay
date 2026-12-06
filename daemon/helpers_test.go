@@ -151,12 +151,37 @@ func newHome(t *testing.T, stopped bool) string {
 			t.Fatal(err)
 		}
 	}
+	addHome(t, home)
 	t.Cleanup(func() {
 		reap(t, home)
 		checkGone(t, home)
 		settle(home)
 	})
 	return home
+}
+
+// testHomes records the data directories each test made, so that a cleanup
+// that does not know them (initRepo's) can stop their daemons.
+var testHomes = struct {
+	sync.Mutex
+	m map[*testing.T][]string
+}{m: map[*testing.T][]string{}}
+
+func addHome(t *testing.T, home string) {
+	testHomes.Lock()
+	defer testHomes.Unlock()
+	testHomes.m[t] = append(testHomes.m[t], home)
+	t.Cleanup(func() {
+		testHomes.Lock()
+		defer testHomes.Unlock()
+		delete(testHomes.m, t)
+	})
+}
+
+func homesOf(t *testing.T) []string {
+	testHomes.Lock()
+	defer testHomes.Unlock()
+	return slices.Clone(testHomes.m[t])
 }
 
 // reap kills every daemon recorded under home, then every shim and child
@@ -254,6 +279,16 @@ func initRepo(t *testing.T) (repo, base string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Cleanups run last-registered first, so this one runs before the
+	// repository's TempDir is removed, and possibly before newHome's reap:
+	// stop the test's daemons first, then wait for a git they left (an add
+	// runs on to its end) to stop writing into the repository's .git.
+	t.Cleanup(func() {
+		for _, home := range homesOf(t) {
+			reap(t, home)
+		}
+		settle(dir)
+	})
 	gitT(t, dir, "init", "-q", "-b", "main", "--template=")
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)

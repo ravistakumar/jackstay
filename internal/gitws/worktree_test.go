@@ -271,6 +271,13 @@ func setAddLockWait(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { addLockWait = old })
 }
 
+func setAddSettle(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := addSettle
+	addSettle = d
+	t.Cleanup(func() { addSettle = old })
+}
+
 // A daemon killed during `worktree add` leaves git finishing the add, with
 // the worktree locked as "initializing". The restarted daemon waits for that
 // add (up to addLockWait from when the lock was taken) instead of failing the
@@ -347,6 +354,12 @@ func TestEnsureWorktreeAfterAFailedAdd(t *testing.T) {
 	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
 	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
 	setAddLockWait(t, 30*time.Second)
+	// The goroutine below stands in for git's clean-up, 150 ms after the
+	// lock goes. On a loaded machine (with -race) it has been scheduled more
+	// than the default 1 s settle later; a real git removes its junk right
+	// after the lock. A longer settle keeps the test about the order of
+	// events, not the scheduler.
+	setAddSettle(t, 5*time.Second)
 	admin := filepath.Join(repo, ".git", "worktrees", "run_01")
 	go func() {
 		time.Sleep(200 * time.Millisecond)

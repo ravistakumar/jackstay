@@ -156,6 +156,19 @@ func TestDoctorDaemonErr(t *testing.T) {
 	if !strings.Contains(r.out, "jackstay down") {
 		t.Fatalf("stopped not said:\n%s", r.out)
 	}
+	// --json carries the text through the same filter: a reader that
+	// decodes the JSON and prints it gets no escape sequence either.
+	r = cliRun(t, env, "doctor", "--json")
+	var checks []doctorCheck
+	decodeJSON(t, r.out, &checks)
+	for _, k := range checks {
+		if strings.ContainsRune(k.Detail+k.Fix+k.Path+k.Version, 0x1b) {
+			t.Fatalf("--json passes an escape through: %+v", k)
+		}
+	}
+	if !strings.Contains(r.out, `the ledger is \\x1b[31mbroken`) {
+		t.Fatalf("--json does not show the escape made visible:\n%s", r.out)
+	}
 }
 
 // In a repository: the workflow is read and checked, each agent's runner

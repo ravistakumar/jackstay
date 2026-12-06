@@ -74,7 +74,15 @@ func doctorCmd(c *cmd, args []string) int {
 
 	failed := slices.ContainsFunc(d.checks, func(k doctorCheck) bool { return k.Status == doctorFail })
 	if *asJSON {
-		b, err := json.MarshalIndent(d.checks, "", "  ")
+		// The same filter as the text: a reader that decodes the JSON and
+		// prints a field gets no control sequence from daemon.err or an
+		// agent's --version.
+		out := make([]doctorCheck, len(d.checks))
+		for i, k := range d.checks {
+			k.Detail, k.Fix, k.Path, k.Version = visibleString(k.Detail), visibleString(k.Fix), visibleString(k.Path), visibleString(k.Version)
+			out[i] = k
+		}
+		b, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return c.fail("%v", err)
 		}
@@ -460,3 +468,6 @@ func (d *doctor) homeSecrets() {
 			Detail: fmt.Sprintf("the secret directories under %s are walked in full; agent shells are denied them and where their links lead", home)})
 	}
 }
+
+// visibleString is visible for a string.
+func visibleString(s string) string { return string(visible([]byte(s))) }

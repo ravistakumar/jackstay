@@ -204,8 +204,11 @@ func TestIdleExit(t *testing.T) {
 func TestNoIdleExitWhileAttemptLive(t *testing.T) {
 	home := newHome(t, true)
 	repo, _ := initRepo(t)
-	d := startInProc(t, home, func(o *Options) { o.IdleAfter = 300 * time.Millisecond })
+	// The command is queued before the daemon starts: sent after, it could
+	// arrive once the daemon had already gone idle (on a loaded machine the
+	// gap after start can pass IdleAfter), and nothing would handle it.
 	c := sendCreate(t, home, repo, "slow", wfCommand("sleep 2"), testVars(nil), nil)
+	d := startInProc(t, home, func(o *Options) { o.IdleAfter = 300 * time.Millisecond })
 	waitReply(t, home, c.ID, 10*time.Second)
 	run, _ := engine.RunIDFor(c.ID)
 	eventually(t, 10*time.Second, "the attempt to start", func() bool {

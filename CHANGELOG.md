@@ -24,9 +24,24 @@ once it does, and the journal format is versioned on its own
   tool calls (`jackstay_note`, `jackstay_artifact_write`,
   `jackstay_complete`), journaling `note.added`, `artifact.recorded` and
   `attempt.completed`, and refusing a call it cannot accept. A stage
-  succeeds when its agent completes `done` and exits 0; otherwise it fails
-  with a class naming why (`agent_failed`, `agent_blocked`, `no_complete`,
-  `lost`, or as for commands) and follows `on_fail`.
+  succeeds when its agent completes `done` and exits 0; when it completes
+  `failed` or `blocked` it fails with a class naming why (`agent_failed`,
+  `agent_blocked`) and follows `on_fail`.
+- An agent attempt that ends without `done` is resumed in the same session
+  rather than failed: after a crash, a lost shim, a non-zero exit, a
+  timeout or an error, after 10 s, 1 min and 5 min, at most 3 times per
+  stage visit, then the run fails and rests for `jackstay retry`; an agent
+  that stopped without `jackstay_complete` is nudged once at once; a usage
+  limit waits for its reset (or 15 min doubling to 2 h) without counting;
+  a session that cannot be resumed is started afresh. A missing login
+  fails the run with `log in to <runner>, then jackstay retry`; a turn
+  that ended on its budget fails the stage (class `budget`) and the run.
+  Every wait is journaled as `attempt.retry_scheduled` with the time it
+  ends, so it survives a restart; `status` and `attach` show it. A resumed
+  attempt starts only once the previous one's `child.lock` is free. The
+  journal format (still version 1) adds `attempt.retry_scheduled`,
+  `resume_prompt` on `attempt.requested` (checked by `verify`),
+  `attempt.exited` `reset_at` and `attempt.lost` `cannot_start`.
 - The supervisor launches an agent attempt through its runner (writing
   `prompt.md`, `context.json` and the artifacts it needs into the attempt
   directory), decodes its stream into the session, usage and turn end,

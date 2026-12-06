@@ -22,8 +22,9 @@ Claude Code and Codex as stages is the milestone in progress.
 > stages, human gates, commits, crash recovery and `verify`. Milestone 2,
 > which runs Claude Code and Codex as stages, is in progress: agent stages
 > now run end to end with a scripted fake agent (`runner: fake`), through
-> the tool server, artifacts, notes and gates that show them; the Claude
-> Code and Codex adapters come next. See
+> the tool server, artifacts, notes and gates that show them, and an agent
+> that crashes or stops early is resumed in its session; the Claude Code
+> and Codex adapters come next. See
 > [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`

@@ -207,8 +207,8 @@ and a gate stage's gate `approve.1`.
 | `command.rejected` | `{command, reason, code}` |
 | `stage.entered` | `{kind, from{stage, visit, reason}, input_commit}` |
 | `stage.succeeded` | `{output_commit}` |
-| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `agent_blocked`, `no_complete` (exited 0 without `jackstay_complete`) or `lost` |
-| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, policy{access, network, shell, budget_usd}, prompt, preamble, script, produces, artifacts, result}, runner, model, harness, prompt, preamble, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. |
+| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `agent_blocked`, `lost` (an accepted completion, then lost) or `budget` (its turn ended on its budget) |
+| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, resume_prompt, policy{access, network, shell, budget_usd}, prompt, preamble, script, produces, artifacts, result}, runner, model, harness, prompt, preamble, resume_prompt, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. A resumed agent attempt has `spec.resume` true, `spec.session` the session it continues, and `spec.resume_prompt` (and the top-level `resume_prompt`), the digest of the blob that is its whole prompt; `spec.prompt` stays the stage's prompt. `resume_of` names the attempt it follows (a resume, a nudge or a fresh start). |
 | `attempt.started` | `{shim_pid}` |
 | `attempt.session_bound` | `{native_session, model, version, warning}`: the agent's session, once per attempt. `warning` says when it is not the session the attempt asked for. |
 | `attempt.progress` | `{offset, usage{input_tokens, output_tokens, cost_usd}}` |
@@ -217,8 +217,9 @@ and a gate stage's gate `approve.1`.
 | `attempt.parked` | `{gate}` |
 | `attempt.completed` | `{out_seq, status, summary, result}`: the agent's accepted `jackstay_complete` call `out_seq`; `status` is `done`, `blocked` or `failed`, `result` the stage's result fields |
 | `attempt.cancel_requested` | `{reason}` |
-| `attempt.exited` | `{code, signal, offset, stdout`*ref*`, turn_ended, usage}`; for an agent, `turn_ended` is why its turn ended, as its stream said, and `usage` what it used in all |
-| `attempt.lost` | `{reason}` |
+| `attempt.exited` | `{code, signal, offset, stdout`*ref*`, turn_ended, usage, reset_at}`; for an agent, `turn_ended` is why its turn ended, as its stream said, `usage` what it used in all, and `reset_at` (RFC 3339) when a usage limit resets, if the agent said |
+| `attempt.lost` | `{reason, cannot_start}`; `cannot_start` is true when the attempt can never start (a blob missing, an unknown runner), so it is not retried |
+| `attempt.retry_scheduled` | `{mode, at, count, class, reason, fresh}`, on an agent attempt that ended without done, before the next attempt of its visit: `mode` is `resume` (counted, `count` from 1 to 3 in the visit), `nudge` (`count` 1) or `limit` (`count` is the number of usage limits in a row); `at` (RFC 3339) is when the next attempt is due; `class` and `reason` say why; `fresh` that the next attempt starts a new session. At most one per attempt, on the visit's latest attempt. |
 | `gate.opened` | `{gate, kind, subject{kind, digest, manifest`*ref*`}, options, prompt, expires}` |
 | `gate.decided` | `{gate, choice, seen, comment}` |
 | `gate.expired` | `{gate}` |
@@ -386,7 +387,8 @@ failure. The checks, in order:
 4. **Blobs.** Exactly these fields are read as blob references:
    `run.created` `workflow_blob`, `env_digest` and `files.*`;
    `attempt.requested` `spec.artifacts.*`, `spec.prompt`,
-   `spec.preamble`, `spec.script`, `prompt` and `preamble`;
+   `spec.preamble`, `spec.script`, `spec.resume_prompt`, `prompt`,
+   `preamble` and `resume_prompt`;
    `attempt.exited` `stdout`; `attempt.tool_requested` `args_blob` and
    `content_blob`; `gate.opened` `subject.manifest`; `effect.requested`
    `params.results.*.stdout` and `params.artifacts.*`;
@@ -477,7 +479,10 @@ ledger's anchors and seal.
   agent attempt spec, `attempt.session_bound` `warning`,
   `attempt.tool_requested` `content_blob`, the `attempt.completed`
   payload, `attempt.exited` `turn_ended` and `usage`, `effect.requested`
-  `params.artifacts`, `out_seq` on `artifact.recorded` and `note.added`)
+  `params.artifacts`, `out_seq` on `artifact.recorded` and `note.added`,
+  `attempt.retry_scheduled`, `resume_prompt` on `attempt.requested`,
+  `attempt.exited` `reset_at`, `attempt.lost` `cannot_start`, class
+  `budget`)
   and the blob fields `verify` reads among them. A journal M1 wrote has
   none of them and verifies as before; the version stays 1 until the
   first release fixes it.

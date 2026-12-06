@@ -437,9 +437,53 @@ would:
 
 Other steps are `{"sleep": "200ms"}`, `{"exit": 3}`, `{"crash": true}`,
 `{"emit": {...}}` (an event of the agent's stream) and `{"wait_file":
-"path"}`. A stage whose agent completes `failed` or `blocked`, exits
-without completing, exits non-zero or is killed fails, and goes to its
-`on_fail` stage or fails the run.
+"path"}`. A stage whose agent completes `failed` or `blocked` fails, and
+goes to its `on_fail` stage or fails the run. An agent that stops without
+completing, exits non-zero, crashes or is lost is resumed instead (next
+section). With a script per attempt (`implement.1.1.json`,
+`implement.1.2.json`, …) you can try that too: an `{"emit": {"kind":
+"turn_ended", "reason": "transient"}}` step followed by `{"exit": 1}` is a
+transient failure, and `"reason"` can also be `limit` (with `"reset_at"`,
+an RFC 3339 time), `auth`, `budget`, `error` or `resume_unavailable`.
+
+### When an agent attempt ends without done
+
+An agent that ends its turn without calling `jackstay_complete` with
+status `done` is not simply failed. jackstay picks it up again, in the same
+session where the runner can resume one (the fake runner, and Claude Code
+and Codex once they run), so the agent keeps what it had done and read:
+
+| What happened | What jackstay does |
+|---|---|
+| It crashed, was lost (its shim died), exited non-zero, hit its `timeout`, or its turn ended in an error | Resumes the session after 10 s, then 1 min, then 5 min, with a short prompt saying the turn was interrupted. At most 3 times per stage visit; the 4th failure fails the run, which waits for `jackstay retry`. |
+| It stopped cleanly without calling `jackstay_complete` | Resumes it at once with a reminder to call `jackstay_complete`. The second time in the same visit counts as a failure (the row above). |
+| Its usage limit ran out | Waits until the limit resets (the time the agent gave, else 15 min, doubling up to 2 h when it happens again in a row), then resumes. Does not count toward the 3. |
+| It could not resume its session | Starts a new session with the stage's prompt. Counts toward the 3. |
+| It is not logged in | Fails the run at once: `log in to <runner>, then jackstay retry`. |
+| Its turn ended on its budget | Fails the stage (class `budget`) and the run, without following `on_fail`; raise the stage's `budget_usd` or `jackstay retry`. |
+| It could not be started at all (an unknown runner, a missing file) | Fails the run at once. |
+
+The wait shows in `status`, under the stage (and on its own line in the
+run list), and `attach` prints it as it happens:
+
+```
+ ▶ implement.1    agent    active    exit 1  1.2s
+   resuming in 58s (2/3): transient, exit status 1
+```
+
+Other forms are `starting a fresh session in …`, `nudging the agent now:
+…` and `waiting for the usage limit until <time> (in …): …`. `status
+--json` has it as the stage's (and the run's) `retry`: `{attempt, mode,
+at, count, max, class, reason, fresh}`. When the resumes are used up the
+run's reason lists each failure and ends with `jackstay retry starts the
+stage again`; `jackstay retry` starts a new visit of the stage, in a new
+session, with 3 resumes of its own.
+
+Each resume is a new attempt (`implement.1.a2`, `implement.1.a3`, …) with
+its own directory; it starts only once everything the previous attempt
+started has exited, so two agents never work in the worktree at once. The
+wait is in the journal, so it survives the daemon stopping: a restarted
+daemon resumes on time, or at once if the time has passed.
 
 ### Mistakes are reported with the line and column
 
@@ -587,7 +631,9 @@ waits for `retry`), `completed` and `cancelled`.
 A failed run's `reason` names the stage and, in brackets, how it failed:
 `exit` (a command exited non-zero), `timeout` (the stage ran past its
 `timeout`) or `rejected` (a person rejected the gate). For example,
-`reason check.1 failed (exit)`.
+`reason check.1 failed (exit)`. An agent stage that is waiting to be
+resumed shows the wait under it (see "When an agent attempt ends without
+done").
 
 `--json` prints the same as JSON, for scripts (abridged):
 
@@ -1002,6 +1048,7 @@ themselves and work with the daemon stopped.
 | What dies | What happens |
 |---|---|
 | The daemon, while a step runs (`kill -9`, a panic) | The step keeps running under its shim. The shim starts a new daemon within a few seconds; the new daemon picks the step up where the journal left it. The step runs once. |
+| An agent's shim or the agent itself (killed, or the machine rebooted) | The attempt is lost; once nothing it started is still running, the agent's session is resumed in a new attempt, as when it crashes (see "When an agent attempt ends without done"). |
 | The daemon, while a step finishes | The shim records the exit. The next daemon reads it; nothing runs twice. |
 | A step's shim (killed, or the machine rebooted) | The step's attempt is lost. A command stage (idempotent by default) runs again. A stage marked `"idempotent": false` opens an ambiguous gate and waits for `jackstay decide`. If the step itself is still running, jackstay waits for it to end first. |
 | A write to the journal fails (disk full, permissions) | The daemon stops rather than continue without a record. Running steps keep going; the next daemon picks them up. |
@@ -1101,8 +1148,8 @@ Stated plainly, so you do not go looking:
 
 - **Claude Code and Codex.** Agent stages run, but only with the scripted
   fake runner (`runner: fake`); a run whose agent would use `claude` or
-  `codex` is refused. Those adapters come next, then sessions that resume
-  after a crash, questions to a person (`jackstay_ask_human`), `result`
+  `codex` is refused. Those adapters come next, then questions to a
+  person (`jackstay_ask_human`, and a gate for `blocked`), `result`
   and `on_result`, and the default spec → implement → verify → review
   pipeline: milestone 2, in progress. The design is in
   [design.md](design.md).

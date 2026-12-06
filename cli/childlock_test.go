@@ -327,14 +327,17 @@ func TestWaitingLsofCommandIsQuoted(t *testing.T) {
 func TestWaitingOnARealStraggler(t *testing.T) {
 	tmp := t.TempDir()
 	gate, insession := filepath.Join(tmp, "go"), filepath.Join(tmp, "insession")
-	t.Cleanup(func() { os.WriteFile(gate, nil, 0o600) }) // lets the straggler end, whatever happens
+	// Lets the straggler end, whatever happens. It also ends once tmp is
+	// gone: t.TempDir removes the gate right after this, often before a
+	// loaded machine lets the loop look again, and nothing else reaps it.
+	t.Cleanup(func() { os.WriteFile(gate, nil, 0o600) })
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmds, _ := json.Marshal([]string{
 		// The straggler: in its own session once it has touched insession.
-		envTestMain + "=1 '" + exe + "' setsid 'touch " + insession + "; while [ ! -e " + gate + " ]; do sleep 0.02; done' &",
+		envTestMain + "=1 '" + exe + "' setsid 'touch " + insession + "; while [ ! -e " + gate + " ] && [ -d " + tmp + " ]; do sleep 0.02; done' &",
 		// The child waits for that, so the shim's sweep of its process
 		// group cannot take the straggler with it.
 		"while [ ! -e " + insession + " ]; do sleep 0.02; done",

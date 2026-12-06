@@ -465,8 +465,13 @@ func TestBlobsDefaultToHome(t *testing.T) {
 }
 
 // waitFile is a command that waits until the file gate exists.
+//
+// It also stops once the gate's directory is gone. A test's clean-up opens
+// the gate and then t.TempDir removes it, often before a loaded machine lets
+// the loop look again; a child whose attempt directory was removed has no
+// supervisor left to reap it, so it would poll forever.
 func waitFile(gate string) string {
-	return "while [ ! -e " + gate + " ]; do sleep 0.02; done"
+	return "while [ ! -e " + gate + " ] && [ -d " + filepath.Dir(gate) + " ]; do sleep 0.02; done"
 }
 
 // open creates the file gate, letting a waitFile command go on.

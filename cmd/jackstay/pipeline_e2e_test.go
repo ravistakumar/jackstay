@@ -222,6 +222,7 @@ func (p *pipeline) argv(run, attempt string) []string {
 // record is a journal record as the tests read it.
 type record struct {
 	Seq     uint64          `json:"seq"`
+	TS      time.Time       `json:"ts"`
 	Type    string          `json:"type"`
 	Stage   string          `json:"stage"`
 	Visit   int             `json:"visit"`

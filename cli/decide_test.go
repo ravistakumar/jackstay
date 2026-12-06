@@ -127,7 +127,15 @@ func lostRunOnce(t *testing.T) (*fixture, engine.Gate) {
 		return err == nil
 	})
 	killAttempts(f.home)
-	g := waitGate(t, f.home, f.run)
+	// The gate opens once the supervisor has seen shim.lock and then
+	// child.lock free and the engine has journaled attempt.lost: no timer
+	// stands in the way (a run-once command is never re-run after a
+	// backoff), only polls of 20ms and killAttempts' own wait of up to 10s
+	// per lock. Unloaded that is about a second. Under a loaded parallel
+	// make check the 30s of waitGate ran out (once in ten isolated runs on
+	// a busy machine), so this waits for three times that: past it,
+	// something is wrong, not slow.
+	g := waitGateFor(t, f.home, f.run, 90*time.Second)
 	if g.Kind != engine.GateAmbiguous {
 		t.Fatalf("gate %+v", g)
 	}

@@ -385,8 +385,14 @@ func state(t *testing.T, home, run string) engine.RunState {
 // waitGate waits until run has an open gate and returns it.
 func waitGate(t *testing.T, home, run string) engine.Gate {
 	t.Helper()
+	return waitGateFor(t, home, run, 30*time.Second)
+}
+
+// waitGateFor is waitGate, waiting at most d.
+func waitGateFor(t *testing.T, home, run string, d time.Duration) engine.Gate {
+	t.Helper()
 	var g engine.Gate
-	eventually(t, 30*time.Second, "an open gate in "+run, func() bool {
+	eventually(t, d, "an open gate in "+run, func() bool {
 		v, err := loadRun(home, run)
 		if err != nil {
 			return false

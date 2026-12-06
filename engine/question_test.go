@@ -685,3 +685,42 @@ func TestStorePreamblesResumePrompts(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// jackstay retry after a run failed on an agent stage continues the
+// stage's session (the agent keeps its context once an outside cause is
+// fixed), with the retry as feedback; a stage with session: fresh starts
+// a new session instead.
+func TestRetryContinuesSession(t *testing.T) {
+	m := reviewSim(t)
+	fail := func(id, session string) {
+		t.Helper()
+		m.start(id)
+		m.bind(id, session)
+		m.call(id, AttemptToolRequested{OutSeq: 1, Tool: ToolComplete, Args: args(`{"status":"failed","summary":"no login"}`)})
+		m.settle()
+		m.exitAgent(id, 0, "")
+		m.settle()
+		m.wantStatus(StatusFailed)
+	}
+	fail("implement.1.a1", "impl-sess")
+	m.retry("implement")
+	m.settle()
+	m.effects() // implement.2's feedback
+	m.settle()
+	if fb := m.s.Effects["implement.2.feedback"].Spec.Params.Feedback; fb == nil || fb.Origin != FeedbackRetry {
+		t.Fatalf("feedback %+v", fb)
+	}
+	if a := m.attempt("implement.2.a1"); !a.Spec.Resume || a.Spec.Session != "impl-sess" || a.ResumeOf != "implement.1.a1" ||
+		a.Spec.ResumePrompt != "fbp-implement.2.feedback" {
+		t.Fatalf("implement.2.a1 after retry %+v", a)
+	}
+	m.runVisit("implement.2.a1", "impl-sess", "")
+	fail("review.1.a1", "rev-1")
+	m.retry("review")
+	m.settle()
+	m.effects()
+	m.settle()
+	if r := m.attempt("review.2.a1"); r.Spec.Resume || r.Spec.Session == "rev-1" || r.ResumeOf != "" || r.Spec.Feedback == "" {
+		t.Fatalf("review.2.a1 after retry (session fresh) %+v", r)
+	}
+}

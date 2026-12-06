@@ -478,8 +478,10 @@ Other forms are `starting a fresh session in …`, `nudging the agent now:
 --json` has it as the stage's (and the run's) `retry`: `{attempt, mode,
 at, count, max, class, reason, fresh}`. When the resumes are used up the
 run's reason lists each failure and ends with `jackstay retry starts the
-stage again`; `jackstay retry` starts a new visit of the stage, in a new
-session, with 3 resumes of its own.
+stage again`; `jackstay retry` starts a new visit of the stage with 3
+resumes of its own. The visit continues the agent's session, so it keeps
+its context once whatever stopped it (a login, a usage limit, a flaky
+environment) is fixed, unless the stage says `session: fresh`.
 
 Each resume is a new attempt (`implement.1.a2`, `implement.1.a3`, …) with
 its own directory; it starts only once everything the previous attempt
@@ -1124,7 +1126,9 @@ jackstay retry <run> [--stage STAGE]
 ```
 
 Starts a failed run again: from the stage that failed, or from `STAGE`.
-The worktree is kept as it is. A retry uses the workflow and environment
+The worktree is kept as it is. An agent stage continues its session from
+its previous visit, told that the run was retried (unless it says
+`session: fresh`, or its runner cannot resume). A retry uses the workflow and environment
 captured when the run started: edits to the workflow file, or to your shell,
 since then do not apply. To use them, start a new run.
 

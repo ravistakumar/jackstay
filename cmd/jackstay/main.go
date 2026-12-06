@@ -13,7 +13,6 @@ import (
 
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
-	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
 	"github.com/ravistakumar/jackstay/runner"
@@ -54,9 +53,10 @@ func buildVersion() string {
 	return "dev-" + rev + dirty
 }
 
-// retryPolicy is the daemon's agent retry policy: the defaults, except in
-// the e2e test binary, whose TestMain shortens the waits.
-var retryPolicy engine.RetryPolicy
+// daemonTest holds the daemon's test-only options (daemon.Main): zero
+// (the defaults), except in the e2e test binary, whose TestMain shortens
+// the agent retry policy's waits and may swap the runners.
+var daemonTest daemon.Options
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -82,7 +82,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "usage: jackstay daemon")
 			return 2
 		}
-		return daemon.Main(buildVersion(), stderr, retryPolicy)
+		return daemon.Main(buildVersion(), stderr, daemonTest)
 	case "fake-agent":
 		// The scripted fake agent of tests (package runner). Hidden: not
 		// in the usage text.

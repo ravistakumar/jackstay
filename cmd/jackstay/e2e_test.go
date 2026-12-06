@@ -42,9 +42,14 @@ func TestMain(m *testing.M) {
 		// A daemon waits a second and a half before resuming a failed
 		// agent the first time (long enough for status to show the wait),
 		// a tenth after that, and as long for a usage limit.
-		retryPolicy = engine.RetryPolicy{
+		daemonTest.Retry = engine.RetryPolicy{
 			Backoff:   []time.Duration{1500 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
 			LimitWait: 100 * time.Millisecond, LimitMax: 400 * time.Millisecond,
+		}
+		// With a scripts directory named, the daemon runs claude and codex
+		// agents as the scripted fake agent (pipeline_e2e_test.go).
+		if dir := os.Getenv(envScripts); dir != "" && len(os.Args) >= 2 && os.Args[1] == "daemon" {
+			daemonTest.Runners = scriptedRunners(dir)
 		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}

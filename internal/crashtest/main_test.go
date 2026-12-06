@@ -8,7 +8,6 @@ import (
 
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
-	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/shim"
 
 	// Every package that declares a failpoint, so that failpoint.Names
@@ -82,7 +81,7 @@ func mainAs(args []string) int {
 		if len(args) != 1 {
 			return 2
 		}
-		return daemon.Main("crashtest", os.Stderr, engine.RetryPolicy{})
+		return daemon.Main("crashtest", os.Stderr, daemon.Options{})
 	}
 	if cli.Has(args[0]) {
 		env, err := cli.FromOS(os.Stdin, os.Stdout, os.Stderr)

@@ -278,3 +278,24 @@ func TestClaudeHomeSecretsOnlyForSandbox(t *testing.T) {
 		})
 	}
 }
+
+// A home secret the agent's sandbox could change the permissions of (here
+// a ~/.config it may not look into, in a HOME under the temporary space
+// the sandbox lets it write) refuses the attempt rather than being
+// skipped.
+func TestClaudeHomeSecretInWritableArea(t *testing.T) {
+	s, home := newSupervisor(t)
+	spec, _, agentHome, _ := claudeSetup(t, s, home)
+	cfg := filepath.Join(agentHome, ".config")
+	if err := os.Mkdir(cfg, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(cfg, 0o755) })
+	var k sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, "may write") {
+		t.Fatalf("observations %+v", k.all())
+	}
+}

@@ -258,7 +258,10 @@ func TestStartupFailureWritesDaemonErr(t *testing.T) {
 	if err := os.WriteFile(ledger, orig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	startInProc(t, home, nil)
+	good := startInProc(t, home, nil)
+	// startInProc returns once the lock is held; daemon.err is removed
+	// later in the start, just before it logs "started".
+	eventually(t, 10*time.Second, "the daemon to start", func() bool { return good.log.count("daemon: started") > 0 })
 	if _, err := os.Stat(filepath.Join(home, "daemon.err")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("daemon.err after a good start: %v", err)
 	}

@@ -38,6 +38,12 @@ const (
 	// defaultStartWait is how long StartAttempt waits for a shim it started
 	// to claim the attempt before giving up with an error.
 	defaultStartWait = 30 * time.Second
+	// defaultSweepEvery is how often a followed attempt's out/ is swept.
+	defaultSweepEvery = 10 * time.Second
+	// halfPublishedAge is the age past which a staged spool file is taken
+	// to be left by a writer that died mid-publish: the daemon's age for
+	// inbox/tmp and replies/.tmp (design appendix I).
+	halfPublishedAge = time.Minute
 )
 
 // Observation reasons for a lost attempt.
@@ -57,6 +63,10 @@ type Supervisor struct {
 	grace [2]int
 	// startWait bounds the wait for a claim; tests shorten it.
 	startWait time.Duration
+	// sweepEvery is how often a followed attempt's out/ is swept, and
+	// sweepAge the age past which a staged file there counts as left by a
+	// dead writer; tests shorten them.
+	sweepEvery, sweepAge time.Duration
 
 	mu       sync.Mutex
 	starting map[string]*sync.Mutex // per attempt dir
@@ -83,11 +93,13 @@ func New(opt Options) *Supervisor {
 		opt.Logf = func(string, ...any) {}
 	}
 	return &Supervisor{
-		opt:       opt,
-		grace:     [2]int{5000, 10000},
-		startWait: defaultStartWait,
-		starting:  map[string]*sync.Mutex{},
-		launched:  map[string]time.Time{},
+		opt:        opt,
+		grace:      [2]int{5000, 10000},
+		startWait:  defaultStartWait,
+		sweepEvery: defaultSweepEvery,
+		sweepAge:   halfPublishedAge,
+		starting:   map[string]*sync.Mutex{},
+		launched:   map[string]time.Time{},
 	}
 }
 

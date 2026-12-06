@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/fsread"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
 )
@@ -32,6 +33,7 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 	out := &tail{path: filepath.Join(dir, shim.StdoutFile), scanned: from.Offset, lineEnd: from.Offset}
 	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1}
 	reported, lastAt := from.Offset, time.Now()
+	var swept time.Time
 	for {
 		v, err := shim.Probe(dir)
 		if err != nil {
@@ -76,6 +78,18 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 		if now := time.Now(); end > reported && now.Sub(lastAt) >= s.opt.ProgressEvery {
 			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsProgress, Offset: end}))
 			reported, lastAt = end, now
+		}
+		if now := time.Now(); now.Sub(swept) >= s.sweepEvery {
+			// A tool server that died mid-publish leaves a staged file, and
+			// perhaps a published name with a second link that would hold
+			// up every later call. Appendix I's sweep completes or discards
+			// it once it is older than the half-published age; it only
+			// removes staged names and links new ones, so out/ stays
+			// append-only.
+			swept = now
+			if err := mailbox.SweepFlat(sp.dir, s.sweepAge); err != nil {
+				s.opt.Logf("supervisor: %s: sweeping out/: %v", filepath.Base(dir), err)
+			}
 		}
 		if err := s.drainSpool(ref, sp, sink, false); err != nil {
 			return err

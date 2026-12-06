@@ -354,3 +354,138 @@ func TestAnswerToolReachesTheToolServer(t *testing.T) {
 		t.Fatal("the tool server did not answer")
 	}
 }
+
+// stageCall writes call n, as a tool server would, into out/.tmp with mode
+// perm and modification time at, and returns its path.
+func stageCall(t *testing.T, att string, n int64, perm os.FileMode, at time.Time) string {
+	t.Helper()
+	b, _ := json.Marshal(mcp.Request{V: mcp.SpoolVersion, Seq: n, Tool: "jackstay_note", Args: json.RawMessage(`{"text":"staged"}`)})
+	stage := filepath.Join(att, mcp.OutDir, ".tmp")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(stage, mcp.SpoolName(n)+".tmp-00000000000000ab")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, perm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// outNames lists the published names in out/.
+func outNames(t *testing.T, att string) []string {
+	t.Helper()
+	names, err := filepath.Glob(filepath.Join(att, mcp.OutDir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range names {
+		names[i] = filepath.Base(names[i])
+	}
+	return names
+}
+
+// fastSweep makes the spool sweeper run every poll with a half-published
+// age of a second.
+func fastSweep(s *Supervisor) {
+	s.sweepEvery, s.sweepAge = s.opt.Poll, time.Second
+}
+
+// A tool server that died between link and unlink leaves out/1 with two
+// links. Once its staged name is older than the half-published age, the
+// sweep completes the publish (appendix I), and 1 and the calls after it
+// are reported in order; until then they wait. Nothing in out/ is deleted.
+func TestSpoolSweepCompletesAStuckPublish(t *testing.T) {
+	s, home := newSupervisor(t)
+	fastSweep(s)
+	att := AttemptDir(home, ref)
+	gate := filepath.Join(t.TempDir(), "go")
+	started := filepath.Join(t.TempDir(), "started")
+	var k sink
+	done := result(func() error {
+		return s.StartAttempt(context.Background(), ref, cmdSpec(t.TempDir(), "touch "+started, waitFile(gate)), &k)
+	})
+	waitFor(t, 10*time.Second, "the child", func() bool { _, err := os.Stat(started); return err == nil })
+	staged := stageCall(t, att, 1, 0o600, time.Now())
+	if err := os.Link(staged, filepath.Join(att, mcp.OutDir, mcp.SpoolName(1))); err != nil {
+		t.Fatal(err)
+	}
+	// A restarted tool server numbers on after the highest name.
+	for _, n := range []int64{2, 3} {
+		if err := publishCall(att, n, "jackstay_note"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(10 * s.opt.Poll)
+	if got := k.tools(); len(got) != 0 {
+		t.Fatalf("reported before the staged name was old enough: %+v", got)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(staged, old, old); err != nil {
+		t.Fatal(err)
+	}
+	k.waitTools(t, 3, 10*time.Second)
+	if _, err := os.Lstat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the staged name is still there: %v", err)
+	}
+	open(t, gate)
+	if err := await(t, done, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	obs := checkTools(t, &k, 1, 2, 3)
+	if obs[0].Tool != "jackstay_note" || string(obs[0].Args) != `{"text":"staged"}` {
+		t.Fatalf("out/1 reported as %+v", obs[0])
+	}
+	if got := fmt.Sprint(outNames(t, att)); got != "[0000000001.json 0000000002.json 0000000003.json]" {
+		t.Fatalf("out/ holds %s", got)
+	}
+}
+
+// A staged file still mode 0200 was torn (its writer died before the
+// fsync): the sweep discards it and its message is never reported; the
+// gap it leaves waits as any gap does, and nothing in out/ is deleted.
+func TestSpoolSweepDiscardsATornStage(t *testing.T) {
+	s, home := newSupervisor(t)
+	fastSweep(s)
+	att := AttemptDir(home, ref)
+	gate := filepath.Join(t.TempDir(), "go")
+	started := filepath.Join(t.TempDir(), "started")
+	var k sink
+	done := result(func() error {
+		return s.StartAttempt(context.Background(), ref, cmdSpec(t.TempDir(), "touch "+started, waitFile(gate)), &k)
+	})
+	waitFor(t, 10*time.Second, "the child", func() bool { _, err := os.Stat(started); return err == nil })
+	torn := stageCall(t, att, 1, 0o200, time.Now().Add(-time.Minute))
+	if err := publishCall(att, 2, "jackstay_note"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "the torn file to be discarded", func() bool {
+		_, err := os.Lstat(torn)
+		return errors.Is(err, os.ErrNotExist)
+	})
+	time.Sleep(10 * s.opt.Poll)
+	if got := k.tools(); len(got) != 0 {
+		t.Fatalf("reported across the gap: %+v", got)
+	}
+	if got := fmt.Sprint(outNames(t, att)); got != "[0000000002.json]" {
+		t.Fatalf("out/ holds %s", got)
+	}
+	// The gap is filled (as only a test can): 1 and 2 follow in order.
+	if err := publishCall(att, 1, "jackstay_note"); err != nil {
+		t.Fatal(err)
+	}
+	k.waitTools(t, 2, 10*time.Second)
+	open(t, gate)
+	if err := await(t, done, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	checkTools(t, &k, 1, 2)
+	if got := fmt.Sprint(outNames(t, att)); got != "[0000000001.json 0000000002.json]" {
+		t.Fatalf("out/ holds %s", got)
+	}
+}

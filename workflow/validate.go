@@ -22,6 +22,11 @@ type Problem struct {
 
 // String renders the problem as "file:line:col: message", or "file: message"
 // when there is no position.
+// ValidStageID reports whether s is a stage ID Parse accepts. Stage IDs
+// become parts of paths, so a workflow that did not come from Parse (one
+// read back from a journal) is checked with it.
+func ValidStageID(s string) bool { return idPattern.MatchString(s) }
+
 func (p Problem) String() string {
 	if p.Line > 0 {
 		return fmt.Sprintf("%s:%d:%d: %s", p.File, p.Line, p.Col, p.Msg)

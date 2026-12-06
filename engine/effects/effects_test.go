@@ -476,3 +476,26 @@ func TestOldGitFailsTheEffect(t *testing.T) {
 		t.Fatalf("helper did not pass:\n%s", out)
 	}
 }
+
+// With Options.Worktrees set, the worktree effect goes only to
+// <Worktrees>/<run>, whatever the journal says.
+func TestWorktreeOutsideTheWorktreesRootIsRefused(t *testing.T) {
+	f := newFixture(t)
+	x := effects.New(effects.Options{Blobs: f.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf,
+		Worktrees: filepath.Dir(f.wt)})
+	wantSucceeded(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, f.worktreeSpec()))
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	spec := f.worktreeSpec()
+	spec.Params.Path = elsewhere
+	got := wantFailed(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, spec), false)
+	if !strings.Contains(got.Error, "not "+f.wt) {
+		t.Fatalf("error %q does not say where the worktree must be", got.Error)
+	}
+	if _, err := os.Stat(elsewhere); err == nil {
+		t.Fatal("a worktree was made outside the worktrees root")
+	}
+	spec = f.worktreeSpec()
+	spec.Params.Branch = "main"
+	wantFailed(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, spec), false)
+}

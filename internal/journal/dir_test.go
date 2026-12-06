@@ -729,3 +729,27 @@ func TestReadRun(t *testing.T) {
 	closeDir(t, d, true)
 	check(openDir(t, home, dirOptions()))
 }
+
+// A ledger whose run.created names something other than a run ID (a path,
+// say) is corrupt: the daemon would otherwise make that run's journal at
+// runs/<run>, wherever that leads.
+func TestOpenDirRefusesALedgerRunThatIsNotAnID(t *testing.T) {
+	for _, run := range []string{"../../escape", "run_01kf3x/../../x", "notarun_01kf3x0000000000000000000a", "/abs"} {
+		t.Run(run, func(t *testing.T) {
+			home := t.TempDir()
+			d := openDir(t, home, dirOptions())
+			dr := Draft{Type: TypeRunCreated, Actor: Actor{Kind: "system"},
+				Data: map[string]any{"run": run, "genesis": map[string]any{"type": "run.created"}}}
+			if _, err := d.AppendLedger(d.Ledger().Seq, dr); err != nil {
+				t.Fatal(err)
+			}
+			closeDir(t, d, false)
+			if _, err := OpenDir(home, dirOptions()); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("OpenDir with a ledger run %q = %v, want ErrCorrupt", run, err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "escape")); err == nil {
+				t.Fatal("a journal was made outside runs/")
+			}
+		})
+	}
+}

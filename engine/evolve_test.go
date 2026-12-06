@@ -664,3 +664,14 @@ func TestAgentOnlyRecordsAreFolded(t *testing.T) {
 	c.must(dr(EventBudgetExtended, BudgetExtended{Limit: 10}))
 	c.illegal(dr(EventArtifactRecorded, ArtifactRecorded{}))
 }
+
+// A run.created whose workflow has a stage ID the workflow parser would
+// refuse is illegal: stage IDs become parts of paths (attempt directories).
+func TestRunCreatedRefusesABadStageID(t *testing.T) {
+	for _, id := range []string{"../../x", "a/b", "", "UPPER", strings.Repeat("a", 33)} {
+		c := newChain(t)
+		wf := parseWF(t, wfMain)
+		wf.Stages[1].ID = id
+		c.illegal(created(wf))
+	}
+}

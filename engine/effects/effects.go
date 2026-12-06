@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 
 	"github.com/ravistakumar/jackstay/engine"
@@ -30,6 +31,11 @@ type Options struct {
 	// Logf logs what an outcome record cannot carry. It defaults to
 	// log.Printf.
 	Logf func(string, ...any)
+	// Worktrees, if set, is the directory every run's worktree must be in:
+	// an effect on a worktree other than <Worktrees>/<run>, or a worktree
+	// effect for a branch outside jackstay/, fails without touching git,
+	// whatever the journal says.
+	Worktrees string
 }
 
 // Failpoints around every effect's git work (design appendix L). gitws
@@ -77,6 +83,9 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 	case engine.EffectWorktree, engine.EffectCommit, engine.EffectGateMaterial, engine.EffectGateCheck:
 	default:
 		return failed(errUnknownKind, false)
+	}
+	if err := x.checkWorktree(run, s, spec); err != nil {
+		return failed(err.Error(), false)
 	}
 	// Resolved once and handed to every git call, which all need the user's
 	// repository.
@@ -140,6 +149,26 @@ func classify(ctx context.Context, err error) (string, bool) {
 		return msg, true
 	}
 	return msg, false
+}
+
+// checkWorktree enforces Options.Worktrees.
+func (x *executor) checkWorktree(run string, s engine.RunState, spec engine.EffectSpec) error {
+	if x.opt.Worktrees == "" {
+		return nil
+	}
+	want := filepath.Join(x.opt.Worktrees, run)
+	if s.Worktree != "" && s.Worktree != want {
+		return fmt.Errorf("effects: the run's worktree is %s, not %s", s.Worktree, want)
+	}
+	if spec.Kind == engine.EffectWorktree {
+		if spec.Params.Path != want {
+			return fmt.Errorf("effects: the worktree effect names %s, not %s", spec.Params.Path, want)
+		}
+		if !strings.HasPrefix(spec.Params.Branch, "jackstay/") {
+			return fmt.Errorf("effects: the worktree effect names branch %q, outside jackstay/", spec.Params.Branch)
+		}
+	}
+	return nil
 }
 
 // worktree creates the run's worktree, or finds it made.

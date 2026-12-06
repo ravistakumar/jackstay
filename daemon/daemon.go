@@ -162,7 +162,7 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 	return engine.Open(context.Background(), engine.Options{
 		Store:      engine.NewDirStore(dir, home),
 		Supervisor: supervisor.New(supervisor.Options{Home: home, Exe: opt.Exe, Blobs: blobs, Logf: opt.Logf}),
-		Effects:    effects.New(effects.Options{Blobs: blobs, GitTemp: gitTemp, Logf: opt.Logf}),
+		Effects:    effects.New(effects.Options{Blobs: blobs, GitTemp: gitTemp, Worktrees: filepath.Join(home, "worktrees"), Logf: opt.Logf}),
 		Now:        opt.Now,
 		Logf:       opt.Logf,
 	})

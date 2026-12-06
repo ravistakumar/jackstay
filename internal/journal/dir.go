@@ -791,6 +791,11 @@ func replayLedger(path string) (*ledgerState, error) {
 			if v.Run == "" || len(v.Genesis) == 0 || st.runs[v.Run] != nil {
 				return bad(errors.New("no run, no genesis, or a run created twice"))
 			}
+			// The run names a directory under runs/: anything but a run ID
+			// could lead elsewhere.
+			if prefix, _, err := id.Parse(v.Run); err != nil || prefix != "run" {
+				return bad(fmt.Errorf("run %q is not a run ID", v.Run))
+			}
 			st.runs[v.Run] = &ledgerRun{root: r.Hash, cause: r.Cause, genesis: v.Genesis, actor: v.GenesisActor}
 			st.order = append(st.order, v.Run)
 		case TypeRunAnchored:

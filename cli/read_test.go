@@ -3,6 +3,8 @@ package cli
 import (
 	"strings"
 	"testing"
+
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // A run is named by its full ID, a unique prefix, or a unique suffix such as
@@ -45,5 +47,28 @@ func TestResolveRunByBranch(t *testing.T) {
 	l.Runs, l.byID[lr.ID] = []*ledgerRun{lr}, lr
 	if got, err := l.resolve("jackstay/make-greet-excited-s5pk"); err != nil || got != lr {
 		t.Fatalf("resolve by branch = %v, %v", got, err)
+	}
+}
+
+// The CLI's ledger reader ignores a run.created whose run is not a run ID,
+// so no command reads a journal outside runs/.
+func TestLedgerViewSkipsARunThatIsNotAnID(t *testing.T) {
+	home := t.TempDir()
+	d, err := journal.OpenDir(home, journal.DirOptions{NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := journal.Draft{Type: journal.TypeRunCreated, Actor: journal.Actor{Kind: "system"},
+		Data: map[string]any{"run": "../../escape", "genesis": map[string]any{"type": "run.created"}}}
+	if _, err := d.AppendLedger(d.Ledger().Seq, dr); err != nil {
+		t.Fatal(err)
+	}
+	d.Close(false)
+	v, err := readLedger(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Runs) != 0 {
+		t.Fatalf("runs = %+v, want none", v.Runs)
 	}
 }

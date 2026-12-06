@@ -238,6 +238,11 @@ func applyRunCreated(s *RunState, r journal.Record, d RunCreated) error {
 	if d.Workflow == nil || len(d.Workflow.Stages) == 0 {
 		return illegal(r, "the run has no workflow stages")
 	}
+	for _, st := range d.Workflow.Stages {
+		if !workflow.ValidStageID(st.ID) {
+			return illegal(r, "stage ID %q is not one the workflow parser accepts", st.ID)
+		}
+	}
 	*s = RunState{
 		Run:        r.Run,
 		Status:     StatusPreparing,

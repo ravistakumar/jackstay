@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/id"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -42,7 +43,8 @@ func readLedger(home string) (*ledgerView, error) {
 		}
 		switch r.Type {
 		case journal.TypeRunCreated:
-			if json.Unmarshal(r.Data, &d) == nil && d.Run != "" && v.byID[d.Run] == nil {
+			// A run that is not a run ID would name a journal outside runs/.
+			if json.Unmarshal(r.Data, &d) == nil && validRunID(d.Run) && v.byID[d.Run] == nil {
 				lr := &ledgerRun{ID: d.Run, Root: r.Hash, CreatedAt: r.TS}
 				v.Runs = append(v.Runs, lr)
 				v.byID[d.Run] = lr
@@ -186,4 +188,11 @@ func statusWord(s engine.RunState) string {
 		return "creating"
 	}
 	return string(s.Status)
+}
+
+// validRunID reports whether s is a run ID, and so names a directory under
+// runs/ and nowhere else.
+func validRunID(s string) bool {
+	prefix, _, err := id.Parse(s)
+	return err == nil && prefix == "run"
 }

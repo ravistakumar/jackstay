@@ -65,34 +65,61 @@ func TestFindJSON(t *testing.T) {
 	}
 }
 
-func TestFindRefusesYAML(t *testing.T) {
-	root := repoWith(t, map[string]string{"workflow.yaml": "version: 1\n"})
+func TestFindYAML(t *testing.T) {
+	root := repoWith(t, map[string]string{"workflow.yaml": fullExampleYAML})
+	path, err := Find(root)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	if want := filepath.Join(root, ".jackstay", "workflow.yaml"); path != want {
+		t.Errorf("Find = %q, want %q", path, want)
+	}
+}
+
+func TestFindBothFilesNamesBoth(t *testing.T) {
+	root := repoWith(t, map[string]string{"workflow.json": fullExample, "workflow.yaml": fullExampleYAML})
 	path, err := Find(root)
 	if err == nil {
 		t.Fatalf("Find = %q, want an error", path)
 	}
 	if errors.Is(err, ErrNoWorkflow) {
-		t.Errorf("a YAML workflow is not the same as no workflow: %v", err)
-	}
-	const want = "YAML workflows are not supported yet; use .jackstay/workflow.json"
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("error %q does not say %q", err, want)
-	}
-	if !strings.Contains(err.Error(), filepath.Join(root, ".jackstay", "workflow.yaml")) {
-		t.Errorf("error %q does not name the YAML file", err)
-	}
-}
-
-func TestFindBothFilesNamesBoth(t *testing.T) {
-	root := repoWith(t, map[string]string{"workflow.json": fullExample, "workflow.yaml": "version: 1\n"})
-	path, err := Find(root)
-	if err == nil {
-		t.Fatalf("Find = %q, want an error", path)
+		t.Errorf("two workflows are not the same as none: %v", err)
 	}
 	for _, name := range []string{"workflow.json", "workflow.yaml"} {
 		if !strings.Contains(err.Error(), filepath.Join(root, ".jackstay", name)) {
 			t.Errorf("error %q does not name %s", err, name)
 		}
+	}
+	if !strings.Contains(err.Error(), "keep one") {
+		t.Errorf("error %q does not say to keep one", err)
+	}
+}
+
+func TestErrNoWorkflowNamesBothFiles(t *testing.T) {
+	for _, name := range []string{".jackstay/workflow.yaml", ".jackstay/workflow.json"} {
+		if !strings.Contains(ErrNoWorkflow.Error(), name) {
+			t.Errorf("ErrNoWorkflow %q does not name %s", ErrNoWorkflow, name)
+		}
+	}
+}
+
+func TestLoadYAML(t *testing.T) {
+	root := repoWith(t, map[string]string{"workflow.yaml": fullExampleYAML})
+	wf, raw, path, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := filepath.Join(root, ".jackstay", "workflow.yaml"); path != want {
+		t.Errorf("path = %q, want %q", path, want)
+	}
+	if string(raw) != fullExampleYAML {
+		t.Errorf("raw is not the bytes of the file")
+	}
+	if want := fullExampleWant(); !reflect.DeepEqual(wf, want) {
+		t.Errorf("workflow =\n%+v\nwant\n%+v", wf, want)
+	}
+	if Digest(raw) == Digest([]byte(fullExample)) {
+		t.Errorf("the digest is not of the bytes")
 	}
 }
 

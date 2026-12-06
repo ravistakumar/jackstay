@@ -77,9 +77,13 @@ const (
 
 // A node is a JSON value and the offset of its first byte.
 type node struct {
-	kind    kind
-	off     int
-	str     string // a string's value, or a number's text as written
+	kind kind
+	off  int
+	str  string // a string's value, or a number's text as written
+	// yaml marks a string that is a YAML scalar. YAML has no types, so where
+	// a number or a boolean belongs the schema reads one from such a string;
+	// a JSON string keeps its type.
+	yaml    bool
 	b       bool
 	elems   []*node  // an array's elements
 	members []member // an object's members, in file order, without repeats

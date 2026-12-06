@@ -1,13 +1,14 @@
 // Package workflow reads, checks and fingerprints jackstay's workflow file:
 // the ordered list of stages a run goes through.
 //
-// The file is .jackstay/workflow.json in the repository. In this milestone it
-// has two kinds of stage. A "command" stage runs shell commands, in order,
+// The file is .jackstay/workflow.yaml or .jackstay/workflow.json in the
+// repository (not both); the two formats hold the same schema. In this
+// milestone it has two kinds of stage. A "command" stage runs shell commands, in order,
 // each with sh -c, and succeeds when they all exit 0; if it fails it can send
 // the run back to an earlier stage (on_fail), up to max_loops times. A "gate"
 // stage waits for a person to approve, or to reject and send the run back to
 // an earlier stage (on_reject). Stages of any other kind, including "agent",
-// are refused for now, as are YAML workflow files.
+// are refused for now.
 //
 // [Find] looks for the file in a repository, [Load] finds, reads and parses
 // it, and [Parse] turns bytes into a [Workflow], applying defaults and
@@ -21,6 +22,13 @@
 // and, for a mistyped key, a suggestion. The positions come from walking the
 // JSON itself, not from encoding/json's decoder, which would silently keep the
 // last of two equal keys. A JSON null is read as "not given".
+//
+// YAML is read by internal/yamlite, a strict reader of a small subset, into
+// the same tree, so the checks and messages are shared. Every YAML scalar is
+// a string; where the schema wants an integer it accepts one written as
+// ^-?[0-9]+$, and where it wants a boolean exactly true or false, quoted or
+// not. JSON keeps its types: a JSON string is never a number. Parse picks the
+// format by the file name's extension (see [IsYAML]).
 //
 // A [Workflow] is plain data. Marshalling it with encoding/json and reading it
 // back gives an equal value, durations included, so the engine can embed it in

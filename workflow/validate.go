@@ -1,12 +1,15 @@
 package workflow
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/ravistakumar/jackstay/internal/yamlite"
 )
 
 // A Problem is one thing wrong with a workflow file.
@@ -80,23 +83,42 @@ var (
 	gateOnly    = map[string]string{"show": TypeGate, "on_reject": TypeGate, "expires": TypeGate}
 )
 
-// Parse reads a workflow file. name is what the file is called in messages.
-// It fills in defaults and checks everything it can. If anything is wrong it
-// returns a nil Workflow and an *[Error] listing every problem.
+// Parse reads a workflow file. name is what the file is called in messages,
+// and its extension chooses the format: .yaml or .yml is YAML (see
+// [IsYAML]), anything else JSON. It fills in defaults and checks everything
+// it can. If anything is wrong it returns a nil Workflow and an *[Error]
+// listing every problem.
 func Parse(name string, data []byte) (*Workflow, error) {
 	src := newSource(name, data)
 	c := &checker{src: src}
-	if off, msg, bad := syntaxError(data); bad {
-		c.addf(off, "invalid JSON: %s", msg)
-		return nil, c.err()
-	}
-	root, dups, err := parseTree(data)
-	if err != nil {
-		return nil, fmt.Errorf("workflow: %s: reading the JSON: %w", name, err)
-	}
-	for _, d := range dups {
-		first, _ := src.lineCol(d.firstOff)
-		c.addf(d.off, "duplicate key %q (first at line %d)", d.key, first)
+	var root *node
+	if IsYAML(name) {
+		c.yaml = true
+		y, err := yamlite.Parse(data)
+		if err != nil {
+			var ye *yamlite.Error
+			if !errors.As(err, &ye) {
+				return nil, fmt.Errorf("workflow: %s: reading the YAML: %w", name, err)
+			}
+			c.addf(ye.Off, "invalid YAML: %s", ye.Msg)
+			return nil, c.err()
+		}
+		root = fromYAML(y)
+	} else {
+		if off, msg, bad := syntaxError(data); bad {
+			c.addf(off, "invalid JSON: %s", msg)
+			return nil, c.err()
+		}
+		var dups []dupKey
+		var err error
+		root, dups, err = parseTree(data)
+		if err != nil {
+			return nil, fmt.Errorf("workflow: %s: reading the JSON: %w", name, err)
+		}
+		for _, d := range dups {
+			first, _ := src.lineCol(d.firstOff)
+			c.addf(d.off, "duplicate key %q (first at line %d)", d.key, first)
+		}
 	}
 	wf := c.workflow(root)
 	if err := c.err(); err != nil {
@@ -114,6 +136,7 @@ type issue struct {
 // it and building the Workflow as it goes.
 type checker struct {
 	src    *source
+	yaml   bool // the file is YAML
 	issues []issue
 }
 
@@ -137,7 +160,11 @@ func (c *checker) err() error {
 
 func (c *checker) workflow(root *node) *Workflow {
 	if root.kind != kObject {
-		c.addf(root.off, "a workflow must be a JSON object")
+		if c.yaml {
+			c.addf(root.off, "a workflow must be a mapping of keys to values")
+		} else {
+			c.addf(root.off, "a workflow must be a JSON object")
+		}
 		return nil
 	}
 	wf := &Workflow{Defaults: Defaults{Timeout: DefaultTimeout}, Workspace: Workspace{Root: RootData}}
@@ -290,13 +317,32 @@ func (c *checker) duration(n *node, what string) (Duration, bool) {
 	return d, true
 }
 
-// intValue reads a JSON number written as an integer.
+// intPattern is how an integer is written in a YAML scalar.
+var intPattern = regexp.MustCompile(`^-?[0-9]+$`)
+
+// intValue reads a JSON number written as an integer, or a YAML scalar
+// that is one.
 func intValue(n *node) (int64, bool) {
-	if n.kind != kNumber {
+	switch {
+	case n.kind == kNumber:
+	case n.kind == kString && n.yaml && intPattern.MatchString(n.str):
+	default:
 		return 0, false
 	}
 	v, err := strconv.ParseInt(n.str, 10, 64)
 	return v, err == nil
+}
+
+// boolValue reads a JSON boolean, or a YAML scalar that is exactly true or
+// false.
+func boolValue(n *node) (bool, bool) {
+	switch {
+	case n.kind == kBool:
+		return n.b, true
+	case n.kind == kString && n.yaml && (n.str == "true" || n.str == "false"):
+		return n.str == "true", true
+	}
+	return false, false
 }
 
 // A stageInfo is what the checks across stages need to know about a stage
@@ -403,8 +449,8 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 			}
 		}
 		if b, ok := m["idempotent"]; ok {
-			if b.kind == kBool {
-				s.Idempotent = b.b
+			if v, ok := boolValue(b); ok {
+				s.Idempotent = v
 			} else {
 				c.addf(b.off, "%s: idempotent must be true or false", label)
 			}

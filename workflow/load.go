@@ -12,7 +12,7 @@ import (
 
 // ErrNoWorkflow is returned by [Find] and [Load] when the repository has no
 // workflow file.
-var ErrNoWorkflow = errors.New("workflow: no workflow file (looked for .jackstay/workflow.json)")
+var ErrNoWorkflow = errors.New("workflow: no workflow file (looked for .jackstay/workflow.yaml and .jackstay/workflow.json)")
 
 const (
 	dirName  = ".jackstay"
@@ -20,12 +20,11 @@ const (
 	yamlName = "workflow.yaml"
 )
 
-// Find returns the path of the workflow file of the repository at repoRoot,
-// which is .jackstay/workflow.json.
+// Find returns the path of the workflow file of the repository at repoRoot:
+// .jackstay/workflow.yaml or .jackstay/workflow.json, whichever is there.
 //
-// If there is no workflow file it returns [ErrNoWorkflow]. A YAML workflow,
-// .jackstay/workflow.yaml, is an error for now, whether or not a JSON one is
-// there too: a repository with both has two answers to which workflow it uses.
+// If neither is there it returns [ErrNoWorkflow]. If both are, it is an
+// error: a repository with two has two answers to which workflow it uses.
 func Find(repoRoot string) (string, error) {
 	jsonPath := filepath.Join(repoRoot, dirName, jsonName)
 	yamlPath := filepath.Join(repoRoot, dirName, yamlName)
@@ -39,9 +38,9 @@ func Find(repoRoot string) (string, error) {
 	}
 	switch {
 	case hasJSON && hasYAML:
-		return "", fmt.Errorf("workflow: both %s and %s exist; YAML workflows are not supported yet; use .jackstay/workflow.json and remove the YAML file", jsonPath, yamlPath)
+		return "", fmt.Errorf("workflow: both %s and %s exist; keep one and remove the other", yamlPath, jsonPath)
 	case hasYAML:
-		return "", fmt.Errorf("workflow: YAML workflows are not supported yet; use .jackstay/workflow.json (found %s)", yamlPath)
+		return yamlPath, nil
 	case hasJSON:
 		return jsonPath, nil
 	}

@@ -1,5 +1,7 @@
 # jackstay
 
+<p align="center"><img src="docs/demo.gif" alt="jackstay in 30 seconds" width="800"></p>
+
 [![CI](https://github.com/ravistakumar/jackstay/actions/workflows/ci.yml/badge.svg)](https://github.com/ravistakumar/jackstay/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.25%2B-00ADD8.svg)](go.mod)

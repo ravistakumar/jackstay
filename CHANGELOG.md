@@ -81,8 +81,7 @@ once it does, and the journal format is versioned on its own
   `needs`, `session`, `network`, `budget_usd`, `result` and `on_result`,
   checked with `file:line:col` messages like the rest. Gates can `show`
   an artifact. `jackstay run` refuses a prompt file that is missing or a
-  symbolic link. Runs with agent stages are refused by the daemon until
-  the engine can run them.
+  symbolic link.
 - YAML workflows: `.jackstay/workflow.yaml` is read as an alternative to
   `workflow.json` (having both is an error), as is `--workflow FILE.yaml`
   or `.yml`. The schema, the `file:line:col` messages with did-you-mean

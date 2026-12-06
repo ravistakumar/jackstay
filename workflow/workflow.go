@@ -14,8 +14,8 @@ const (
 	// TypeGate is a stage that waits for a person to approve or reject.
 	TypeGate = "gate"
 	// TypeAgent is a stage a coding agent does, in a session the harness
-	// starts. Runs with agent stages are refused until the engine can run
-	// them.
+	// starts. The daemon refuses a run whose agents' runners, and their
+	// fallbacks, are not supported yet.
 	TypeAgent = "agent"
 )
 
@@ -128,10 +128,11 @@ type Defaults struct {
 
 // An Agent is a coding agent stages can use.
 type Agent struct {
-	// Runner is the agent program: [RunnerClaude] or [RunnerCodex].
+	// Runner is the agent program: [RunnerClaude], [RunnerCodex] or
+	// [RunnerFake].
 	Runner string `json:"runner"`
-	// Fallback is another runner to use when Runner is not installed, or
-	// empty.
+	// Fallback is another runner to use when Runner is not supported (and,
+	// once the adapters can probe it, not installed), or empty.
 	Fallback string `json:"fallback,omitempty"`
 	// Scripts is the directory, a slash-separated path relative to
 	// .jackstay/, that holds the fake agent's scripts: set when Runner or

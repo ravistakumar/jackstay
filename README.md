@@ -13,8 +13,9 @@ Each step keeps running if the orchestrator dies, and a restarted daemon
 picks the run up without running anything twice. Everything that happens
 goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
-library only, no server, no database. Today a stage is a shell command or
-a human gate; running coding agents as stages is the milestone in progress.
+library only, no server, no database. Today a stage is a shell command, a
+human gate, or an agent stage driven by a scripted test agent; running
+Claude Code and Codex as stages is the milestone in progress.
 
 > **Status: early, not yet released. jackstay does not run Claude Code or
 > Codex yet.** Milestone 1, the durable core, works end to end: command

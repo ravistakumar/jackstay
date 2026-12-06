@@ -13,7 +13,7 @@
 // needs, and optionally a structured result whose values can send the run
 // back (on_result). Parse accepts agent stages and fills in their defaults
 // (the agent, session, network, budget, timeout and max_loops); the daemon
-// refuses a run with one until the engine can run them. Parse has no file
+// runs one only if each agent's runner, or its fallback, is supported. Parse has no file
 // system: it checks a prompt's path, and [Workflow.PromptFiles] lists the
 // files for the caller to check.
 //

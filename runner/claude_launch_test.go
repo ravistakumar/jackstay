@@ -58,6 +58,12 @@ const tDenyRead = `["/home/user/.ssh","/home/user/.gnupg","/home/user/.aws","/ho
  "/home/user/.claude","/home/user/.claude.json","/home/user/.codex",
  "/home/user/.jackstay"]`
 
+// What of the data directory every sandboxed turn denies writing: what
+// carries commands and records (not the whole directory, whose deny would
+// win over the worktree inside it).
+const tDataDenyWrite = `"/home/user/.jackstay/inbox","/home/user/.jackstay/replies","/home/user/.jackstay/runs",` +
+	`"/home/user/.jackstay/blobs","/home/user/.jackstay/ledger.log","/home/user/.jackstay/tmp"`
+
 // What every sandboxed turn allows reading back inside a denied path: the
 // shell snapshot Claude's Bash tool runs before each command, and the
 // stage's worktree, inside the denied data directory.
@@ -100,37 +106,37 @@ func TestClaudeLaunchGolden(t *testing.T) {
 	}{
 		{"new session, write, network off", func(*Turn) {},
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"resume", func(t *Turn) { t.Resume = true },
 			slices.Concat(claudeHead("--resume"), writeTail),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"network on", func(t *Turn) { t.Policy.Network = workflow.NetworkOn },
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, `{"allowedDomains":["*"]}`)},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, `{"allowedDomains":["*"]}`)},
 		{"read", func(t *Turn) { t.Policy.Access = workflow.AccessRead },
 			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "dontAsk",
 				"--allowedTools", "mcp__jackstay__*", "Bash", "--disallowedTools", "Edit", "Write", "NotebookEdit",
 				"--permission-prompts", "none"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude","/home/user/.jackstay/worktrees/run_1"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude","/home/user/.jackstay/worktrees/run_1",`+tDataDenyWrite+`]`, "")},
 		{"full", func(t *Turn) { t.Policy.Access = workflow.AccessFull },
 			slices.Concat(claudeHead("--session-id"), []string{"--dangerously-skip-permissions",
 				"--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}),
 			unsandboxed},
 		{"budget", func(t *Turn) { t.Policy.BudgetUSD = 250 },
 			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--max-budget-usd", "2.5"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"budget partly spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 250, 0.4801 },
 			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "2.01"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"budget spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 100, 1.2 },
 			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "0.01"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"model and effort", func(t *Turn) { t.Model, t.Effort = "sonnet", "high" },
 			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--model", "sonnet", "--effort", "high"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, "")},
 		{"worktree outside the data directory", func(t *Turn) { t.Workdir = "/work/wt" },
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, ""),
+			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.git","/home/user/.jackstay/worktrees/run_1/.claude",`+tDataDenyWrite+`]`, ""),
 				`,"/home/user/.jackstay/worktrees/run_1"]`, `]`, 1), "/home/user/.jackstay/worktrees/run_1", "/work/wt")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,7 +203,13 @@ func TestClaudeSettingsBytes(t *testing.T) {
       "denyWrite": [
         "/work/repo/.git",
         "/home/user/.jackstay/worktrees/run_1/.git",
-        "/home/user/.jackstay/worktrees/run_1/.claude"
+        "/home/user/.jackstay/worktrees/run_1/.claude",
+        "/home/user/.jackstay/inbox",
+        "/home/user/.jackstay/replies",
+        "/home/user/.jackstay/runs",
+        "/home/user/.jackstay/blobs",
+        "/home/user/.jackstay/ledger.log",
+        "/home/user/.jackstay/tmp"
       ],
       "denyRead": [
         "/home/user/.ssh",`

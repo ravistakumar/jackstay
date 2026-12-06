@@ -199,6 +199,14 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		if access == workflow.AccessRead {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
+		// What in the data directory carries commands and records. Writes
+		// there are refused already, since nothing allows them, unless the
+		// data directory lies in space the sandbox opens (Claude's own temp
+		// directory); not the whole directory, whose deny would win over
+		// the worktree inside it.
+		for _, name := range DataDenyWrite {
+			fs.DenyWrite = append(fs.DenyWrite, filepath.Join(t.DataDir, name))
+		}
 		// Each where it is named and, when a link leads elsewhere, where
 		// it leads, and then where each link found inside it leads.
 		for _, p := range homeSecrets {
@@ -240,6 +248,13 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		Interrupt: syscall.SIGINT,
 	}, nil
 }
+
+// DataDenyWrite names what, in the data directory, a sandboxed agent is
+// denied writing even where its sandbox would open it: the inbox and
+// replies (commands, approvals among them), the runs' journals and attempt
+// directories, the blobs, the ledger, and the daemon's scratch space,
+// where harness git keeps its private git directories.
+var DataDenyWrite = []string{"inbox", "replies", "runs", "blobs", "ledger.log", "tmp"}
 
 // checkClaudeTurn refuses a turn Launch cannot make safe.
 func checkClaudeTurn(t Turn) error {

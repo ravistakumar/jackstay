@@ -622,7 +622,10 @@ without a result is resumed like any agent that exits non-zero, at most
 three times, and then the run fails.
 
 A sandboxed shell may write the worktree and temporary space but not the
-repository's `.git` directory or the worktree's own `.git` file. Temporary
+repository's `.git` directory or the worktree's own `.git` file, nor
+what in jackstay's data directory carries commands and records (`inbox`,
+`replies`, `runs`, `blobs`, `ledger.log` and the daemon's `tmp`), even
+when the data directory lies in space the sandbox opens. Temporary
 space is Claude's own temporary directory and the `TMPDIR` of the shell
 that ran `jackstay run`, so a `GOCACHE` or similar you pass in `env.pass`
 under `$TMPDIR` works in the agent's shell. If that `TMPDIR` holds or

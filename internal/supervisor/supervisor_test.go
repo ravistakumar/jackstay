@@ -569,7 +569,10 @@ func TestFailedWaitLostWaitsForChildLock(t *testing.T) {
 	re := result(func() error {
 		return s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k)
 	})
-	k.wait(t, engine.ObsStarted, 5*time.Second)
+	// held comes once the supervisor has looked at the locks: wait for it,
+	// not for a fixed time a loaded machine can outrun; then nothing more
+	// may follow while child.lock is held.
+	k.wait(t, engine.ObsHeld, 10*time.Second)
 	time.Sleep(200 * time.Millisecond) // ten polls
 	// Only the wait itself (held) is reported, for the straggler gate.
 	if got := k.kinds(); len(got) != 2 || got[1] != engine.ObsHeld {
@@ -636,6 +639,10 @@ func TestExitWaitsForChildLock(t *testing.T) {
 	if err := s.CancelAttempt(context.Background(), ref); err != nil {
 		t.Fatal(err)
 	}
+	// held comes only once the shim has let go of shim.lock, which may
+	// take a while after exit.json on a loaded machine: wait for it, then
+	// give an end the time to be (wrongly) reported.
+	k.wait(t, engine.ObsHeld, 10*time.Second)
 	time.Sleep(300 * time.Millisecond) // fifteen polls
 	held := 0
 	for _, o := range k.all() {

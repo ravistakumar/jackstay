@@ -29,6 +29,12 @@ const envTestMain = "JACKSTAY_CLI_TEST_MAIN"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
+	// The fake agent and the tool server are dispatched by argv alone: a
+	// run whose environment lacks the guard must not get a test binary
+	// that runs the tests in an agent's worktree.
+	if len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
+		os.Setenv(envTestMain, "1")
+	}
 	if os.Getenv(envTestMain) == "1" && len(os.Args) >= 2 {
 		switch os.Args[1] {
 		case "shim":

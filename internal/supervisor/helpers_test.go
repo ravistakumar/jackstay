@@ -25,6 +25,11 @@ import (
 const envTestMain = "JACKSTAY_SUPERVISOR_TEST_MAIN"
 
 func TestMain(m *testing.M) {
+	// The fake agent and the tool server are dispatched by argv alone: a
+	// child whose environment lacks the guard must not run the tests.
+	if len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
+		os.Setenv(envTestMain, "1")
+	}
 	if os.Getenv(envTestMain) == "1" {
 		if len(os.Args) == 3 && os.Args[1] == "shim" {
 			// No shim started by a test may start a daemon.

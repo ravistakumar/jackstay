@@ -22,7 +22,10 @@ const envE2E = "JACKSTAY_E2E_MAIN"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(envE2E) == "1" {
+	// The fake agent and the tool server are dispatched by argv alone too:
+	// a run whose environment lacks the guard must not get a test binary
+	// that runs the tests in an agent's worktree.
+	if os.Getenv(envE2E) == "1" || len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	gitHome, err := os.MkdirTemp("", "jackstay-e2e-")

@@ -203,9 +203,9 @@ ways, and jackstay is built around those breaks:
   stops instead of shipping something you did not see.
 - **Small enough to trust.** One Go binary using only the standard library:
   no server, no database, no ports. Processes talk through files.
-- **Not another agent.** From M2 it runs Claude Code and Codex as stages,
-  underneath them rather than in their place; today a stage is any shell
-  command.
+- **Not another agent.** It runs Claude Code and Codex as stages,
+  underneath them rather than in their place, beside stages that are any
+  shell command.
 
 The crash behaviour is tested, not just claimed: a suite kills the daemon
 at every named crash point, a seeded soak kills it at random, and both
@@ -218,7 +218,7 @@ matrix is in [docs/design.md](docs/design.md).
 jackstay <command>     CLI. Reads journals directly; sends commands by dropping a file in the daemon's inbox.
 jackstay daemon        One per data directory. The only journal writer. Started on demand by the CLI.
 └─ jackstay shim       One per child, detached. Owns the child's output files; records its exit durably.
-   └─ sh -c "<check>"  |  claude -p …  |  codex exec …   (agents arrive in M2)
+   └─ sh -c "<check>"  |  claude -p …  |  codex exec …
 ```
 
 - **Journal.** JSON lines of `<sha256> <json>`, each naming the hash of the
@@ -284,6 +284,15 @@ written so that others can build independent verifiers.
   test (Codex 0.167.0).
 
 **Not yet:**
+
+- Planned for M3 besides the table's items: a temporary directory per
+  run, made by jackstay, as the agent's writable temp space instead of
+  your whole `TMPDIR`; stderr in the journal; scrubbing secrets from
+  recorded output; and committing a stage whose agent completed it
+  (`done`) and then exited non-zero or was lost (a reboot), instead of
+  failing the stage.
+- `workspace.root: "sibling"` (worktrees beside the repository) and
+  `workspace.setup` (setup commands): refused if a workflow sets them.
 
 - Much live use: each runner has run only a short smoke test. What it
   did not exercise (network on, Codex with write access or resuming a

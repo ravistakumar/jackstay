@@ -119,7 +119,7 @@ out=$(sh greet.sh jackstay)
 if [ "$out" = "hello, jackstay!" ]; then echo "ok: greet"; else echo "FAIL: got '$out'"; exit 1; fi
 ```
 
-Until agents arrive in M2, a command stands in for the agent's change. This
+Here a command stands in for an agent's change, so the example runs without one. This
 workflow, in `.jackstay/workflow.json` (YAML works too: see
 [Writing a workflow](#writing-a-workflow)), makes the change, tests it, loops
 back if the test fails, asks you to review, and then ships:
@@ -415,9 +415,9 @@ object; a `null` in a list is refused.
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
-| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
-| `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is refused until M2. |
-| `workspace.setup` | no | Refused until M2: put setup commands in a first command stage. |
+| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run or `jackstay clean` it. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
+| `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is not supported yet, and refused. |
+| `workspace.setup` | no | Not supported yet, and refused: put setup commands in a first command stage. |
 
 ### Command stages
 
@@ -683,8 +683,9 @@ move the targets under a path on the list above, or thin the directory
 out.
 
 A secret path, or a directory inside a secret, that jackstay may not
-look into is left with its own deny (the sandboxed agent cannot change
-its permissions), unless a link is on its way from your home directory
+look into is left with its own deny (the sandboxed agent should not be
+able to change its permissions, since the sandboxes count chmod as a
+write: *untested live*), unless a link is on its way from your home directory
 (`~/.config` a link, say, or `~/.ssh` itself a link to a directory you
 cannot read), which stops sandboxed Claude attempts with a message
 naming the link: make it a plain directory, or point it somewhere you
@@ -2137,7 +2138,16 @@ Stated plainly, so you do not go looking:
 - **A budget for a Codex stage.** Codex reports no cost, so `budget_usd`
   is not enforced for a stage it runs; budgets the harness enforces by
   itself are milestone 3.
-- **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
+- **`workspace.root: "sibling"` and `workspace.setup`**: refused if a
+  workflow sets them; on the roadmap.
+- **A temporary directory per run** as the agent's writable temp space,
+  in place of your `TMPDIR` (M3).
+- **stderr in the journal, and scrubbing secrets from recorded output**
+  (M3).
+- **Keeping a completed stage when its agent then fails.** An agent that
+  called `jackstay_complete` with `done` and then exited non-zero, or was
+  lost (a reboot), fails the stage; committing such a stage is planned
+  for M3.
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can
   rewrite both the journal and its anchors can rewrite history. See the

@@ -584,10 +584,14 @@ repository's `.git` directory or the worktree's own `.git` file. Temporary
 space is Claude's own temporary directory and the `TMPDIR` of the shell
 that ran `jackstay run`, so a `GOCACHE` or similar you pass in `env.pass`
 under `$TMPDIR` works in the agent's shell. If that `TMPDIR` holds or
-lies inside jackstay's data directory or your home directory, holds the
-repository's `.git`, or has a glob character (`*?[]{}()\`) in its path,
-it is not made writable, and the stage's start says so in a warning
-(`jackstay show`). A sandboxed shell may not read:
+lies inside jackstay's data directory, your home directory, the
+repository's `.git` (its `hooks` or `objects`, say) or the worktree's own
+`.git`, or has a glob character (`*?[]{}()\`) in its path, it is not
+made writable, and the stage's start says so in a warning (`jackstay
+show`). Not refused: a `TMPDIR` that holds where a link among the home
+secrets below leads, when that is outside your home (a dotfiles checkout
+elsewhere, say); that secret is then writable. A sandboxed shell may not
+read:
 
 - the usual secrets under your home directory: `~/.ssh`, `~/.gnupg`,
   `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`,

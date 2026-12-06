@@ -99,6 +99,15 @@ func TestCancelAndRetry(t *testing.T) {
 		t.Fatalf("cancel: %+v", r)
 	}
 	waitStatus(t, f.home, f.run, engine.StatusCancelled)
+	if r := cliRun(t, f.env, "status", f.run); r.code != 0 || strings.Contains(r.out, "▶") || strings.Contains(r.out, " active ") {
+		t.Fatalf("status of a cancelled run shows an active stage: %+v", r)
+	}
+	// A refusal reads as a sentence, with its code last: no engine-internal
+	// error chain.
+	r = cliRun(t, f.env, "retry", f.run)
+	if r.code != 3 || strings.Contains(r.errOut, "engine:") || !strings.Contains(r.errOut, "jackstay retry: refused: ") || !strings.HasSuffix(strings.TrimSpace(r.errOut), "(run_sealed)") {
+		t.Fatalf("retry of a cancelled run: %+v", r)
+	}
 	if r := cliRun(t, f.env, "cancel"); r.code != 2 {
 		t.Fatalf("cancel with no run: %+v", r)
 	}

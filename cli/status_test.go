@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -85,5 +86,27 @@ func TestStatusCompletedAndEmpty(t *testing.T) {
 	}
 	if r := cliRun(t, env, "gates", "--json"); r.code != 0 || strings.TrimSpace(r.out) != "[]" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A failed command stage shows its exit code once, not "exit 1 … exit exit
+// status 1"; a stage still active when its run ended is shown as cancelled.
+func TestPrintRunStageResults(t *testing.T) {
+	var out bytes.Buffer
+	c := &cmd{name: "status", env: Env{Stdout: &out, Stderr: &out}}
+	one, term := 1, 143
+	c.printRun(statusJSON{Run: "run_x", Status: "cancelled", Stages: []stageJSON{
+		{Stage: "test", Visit: 1, Kind: "command", Result: "failed", Reason: "exit exit status 1", Code: &one},
+		{Stage: "slow", Visit: 1, Kind: "command", Result: "cancelled", Code: &term},
+	}})
+	got := out.String()
+	if strings.Contains(got, "exit exit") {
+		t.Errorf("redundant exit reason:\n%s", got)
+	}
+	if !strings.Contains(got, "✖ test.1         command  failed    exit 1") {
+		t.Errorf("failed row:\n%s", got)
+	}
+	if !strings.Contains(got, "■ slow.1         command  cancelled exit 143") {
+		t.Errorf("cancelled row:\n%s", got)
 	}
 }

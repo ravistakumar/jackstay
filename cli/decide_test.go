@@ -215,3 +215,14 @@ func TestApproveRefusedAfterBranchMoved(t *testing.T) {
 		t.Fatalf("branch at %s, want it left at %s", tip, moved)
 	}
 }
+
+// status shows an open ambiguity gate on its stage, with the command that
+// answers it, and says the run waits for a person.
+func TestStatusShowsAmbiguousGate(t *testing.T) {
+	f, g := lostRunOnce(t)
+	r := cliRun(t, f.env, "status", f.run)
+	if r.code != 0 || !strings.Contains(r.out, "⏸ ship.1") || !strings.Contains(r.out, "jackstay decide "+g.ID+" succeeded|failed|rerun") ||
+		!strings.Contains(r.out, "waiting on "+g.ID) {
+		t.Fatalf("status: %+v", r)
+	}
+}

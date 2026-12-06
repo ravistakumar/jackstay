@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,7 +59,8 @@ type stageJSON struct {
 	Stage string `json:"stage"`
 	Visit int    `json:"visit,omitempty"`
 	Kind  string `json:"kind"`
-	// Result is succeeded, failed, active, or pending (never entered).
+	// Result is succeeded, failed, active, cancelled (active when its run
+	// was cancelled) or pending (never entered).
 	Result   string     `json:"result"`
 	Reason   string     `json:"reason,omitempty"`
 	Attempt  string     `json:"attempt,omitempty"`
@@ -74,6 +76,7 @@ type stageJSON struct {
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
 	ChildLock          string `json:"child_lock,omitempty"`
 	wait               *childLockWait
+	options            []string // the gate's options, for the hint
 }
 
 // summary describes v for status. home is the data directory, where the
@@ -151,8 +154,11 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 				x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
 			}
 		}
-		if g, ok := s.Gates[engine.VisitID(x.Stage, x.Visit)]; ok {
-			x.Gate, x.GateStat, x.Choice = g.ID, string(g.Status), g.Choice
+		if g, ok := visitGate(s, x.Stage, x.Visit); ok {
+			x.Gate, x.GateStat, x.Choice, x.options = g.ID, string(g.Status), g.Choice, g.Options
+		}
+		if x.Result == "active" && s.Status == engine.StatusCancelled {
+			x.Result = "cancelled"
 		}
 	}
 	if s.Workflow != nil && !s.Status.Terminal() {
@@ -163,6 +169,33 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 		}
 	}
 	return out
+}
+
+// visitGate returns the gate of a stage visit: its approval gate, or the
+// ambiguity gate of one of its attempts. An open gate wins over a closed
+// one, and a later one over an earlier one.
+func visitGate(s engine.RunState, stage string, visit int) (engine.Gate, bool) {
+	var best engine.Gate
+	found := false
+	for _, g := range s.Gates {
+		if g.Stage != stage || g.Visit != visit {
+			continue
+		}
+		open := g.Status == engine.GateStatusOpen
+		bestOpen := found && best.Status == engine.GateStatusOpen
+		if !found || (open && !bestOpen) || (open == bestOpen && g.OpenedAt.After(best.OpenedAt)) {
+			best, found = g, true
+		}
+	}
+	return best, found
+}
+
+// gateHint is the command that answers an open gate with options.
+func gateHint(gate string, options []string) string {
+	if len(options) == 0 || slices.Contains(options, "approve") {
+		return "jackstay approve " + gate
+	}
+	return "jackstay decide " + gate + " " + strings.Join(options, "|")
 }
 
 // statusCmd is `jackstay status`.
@@ -234,7 +267,11 @@ func statusCmd(c *cmd, args []string) int {
 // printRun prints one run's status and its stages, one per line.
 func (c *cmd) printRun(j statusJSON) {
 	c.out("run %s", j.Run)
-	c.out("status %s", j.Status)
+	if j.Blocked && len(j.OpenGates) > 0 {
+		c.out("status %s, waiting on %s", j.Status, strings.Join(j.OpenGates, ", "))
+	} else {
+		c.out("status %s", j.Status)
+	}
 	if j.Reason != "" {
 		c.out("reason %s", oneLine(j.Reason))
 	}
@@ -254,7 +291,7 @@ func (c *cmd) printRun(j statusJSON) {
 		if x.Visit > 0 {
 			name = engine.VisitID(x.Stage, x.Visit)
 		}
-		mark := map[string]string{"succeeded": "✔", "failed": "✖", "active": "▶", "pending": "·"}[x.Result]
+		mark := map[string]string{"succeeded": "✔", "failed": "✖", "active": "▶", "cancelled": "■", "pending": "·"}[x.Result]
 		var extra []string
 		if x.Code != nil {
 			extra = append(extra, fmt.Sprintf("exit %d", *x.Code))
@@ -265,14 +302,16 @@ func (c *cmd) printRun(j statusJSON) {
 		if x.Commit != "" {
 			extra = append(extra, "commit "+short(x.Commit))
 		}
-		if x.Reason != "" {
+		// A failed command's reason is "exit exit status N", which the
+		// exit code already says.
+		if x.Reason != "" && (x.Code == nil || !strings.HasPrefix(x.Reason, "exit ")) {
 			extra = append(extra, oneLine(x.Reason))
 		}
 		if x.Gate != "" {
 			switch x.GateStat {
 			case "open":
 				mark = "⏸"
-				extra = append(extra, "open: jackstay approve "+x.Gate)
+				extra = append(extra, "open: "+gateHint(x.Gate, x.options))
 			case "decided":
 				extra = append(extra, x.Choice)
 			default:

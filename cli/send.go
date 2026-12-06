@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ravistakumar/jackstay/daemon"
@@ -121,7 +122,20 @@ func (c *cmd) rejected(r *mailbox.Reply) int {
 	if r.Error == nil {
 		return c.refuse("rejected")
 	}
-	return c.refuse("rejected (%s): %s", r.Error.Code, r.Error.Message)
+	return c.refuse("refused: %s (%s)", refusalText(r.Error.Message), r.Error.Code)
+}
+
+// refusalText is the human part of a rejection's message, which the engine
+// writes as "engine: <kind>: <detail>": the detail alone, since the code
+// already names the kind.
+func refusalText(msg string) string {
+	if rest, ok := strings.CutPrefix(msg, "engine: "); ok {
+		if _, detail, ok := strings.Cut(rest, ": "); ok && detail != "" {
+			return detail
+		}
+		return rest
+	}
+	return msg
 }
 
 // contextFor returns a context that ends after d.

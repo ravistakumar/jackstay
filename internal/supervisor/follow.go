@@ -167,7 +167,7 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 		Stdout: &out,
 	}
 	if agent != nil {
-		o.TurnEnded, o.Usage = agent.turn, agent.usage
+		o.TurnEnded, o.Usage, o.ResetAt = agent.turn, agent.usage, agent.resetAt
 	}
 	sink.Observe(s.obs(ref, o))
 	return nil

@@ -119,8 +119,11 @@ func New(opt Options) *Supervisor {
 //
 // An agent attempt is launched through its runner (Options.Runners): the
 // attempt directory gets the runner's files, prompt.md, context.json and
-// the artifacts the agent may read before the shim starts. One that can
-// never start (a blob missing, an unknown runner) is reported lost. Its
+// the artifacts the agent may read before the shim starts; an attempt
+// after the first of its visit (a resume, a nudge or a fresh start) first
+// waits while the previous attempt's child.lock is held. One that can
+// never start (a blob missing, an unknown runner) is reported lost, with
+// CannotStart. Its
 // output is decoded by the runner's decoder, which adds the session it
 // binds, its usage and why its turn ended to what is reported.
 func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, sink engine.Sink) error {
@@ -130,8 +133,13 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 		return nil
 	}
 	dir := AttemptDir(s.opt.Home, ref)
+	if spec.Kind == engine.AttemptKindAgent && ref.N > 1 {
+		if err := s.awaitPrevious(ctx, ref, dir); err != nil {
+			return err
+		}
+	}
 	if err := s.launch(ref, spec, dir); errors.Is(err, errNoStart) {
-		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: err.Error()}))
+		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: err.Error(), CannotStart: true}))
 		return nil
 	} else if err != nil {
 		return err
@@ -147,6 +155,41 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 	s.mu.Unlock()
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
 	return s.follow(ctx, ref, spec, dir, engine.Cursor{}, sink)
+}
+
+// awaitPrevious waits, before agent attempt ref (not the first of its
+// visit) is started, while the previous attempt's child.lock is held: a
+// process of that attempt still runs in the worktree, and a resume must
+// not run beside it (design appendix E). The engine has seen that attempt
+// end, which the supervisor reports only once the lock is free, so this
+// only waits for a straggler that took the lock again, or for one whose
+// end a previous daemon reported in a way this one cannot see. An attempt
+// already started is not held up: the wait is for its start only.
+func (s *Supervisor) awaitPrevious(ctx context.Context, ref engine.AttemptRef, dir string) error {
+	if v, err := shim.Probe(dir); err == nil && v.State != shim.NotStarted {
+		return nil
+	}
+	prev := ref
+	prev.N--
+	lock := filepath.Join(AttemptDir(s.opt.Home, prev), shim.ChildLockFile)
+	logged := false
+	for {
+		held, err := shim.LockHeld(lock)
+		if err == nil && !held {
+			return nil
+		}
+		if !logged {
+			logged = true
+			why := "is held"
+			if err != nil {
+				why = fmt.Sprintf("cannot be probed (%v)", err)
+			}
+			s.opt.Logf("supervisor: %s waits to start: %s %s", filepath.Base(dir), lock, why)
+		}
+		if err := s.sleep(ctx); err != nil {
+			return err
+		}
+	}
 }
 
 // launch writes launch.json and starts a shim, unless the attempt has been

@@ -85,8 +85,9 @@ func (s *Supervisor) readDigest(what, d string) ([]byte, error) {
 
 // prepareAgent fills the attempt directory of an agent attempt and returns
 // its launch.json: the runner's files, prompt.md (the preamble, checked
-// against the journaled digest, then the prompt), context.json, and the
-// content of the artifacts the agent may read under artifacts/.
+// against the journaled digest, then the prompt; for a resumed turn the
+// resume prompt's blob instead), context.json, and the content of the
+// artifacts the agent may read under artifacts/.
 func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec, dir string) (shim.Launch, error) {
 	if spec.Context == nil {
 		return shim.Launch{}, noStart("the attempt's context was not given")
@@ -125,7 +126,16 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 			return shim.Launch{}, err
 		}
 	}
-	if err := writeFileAtomic(dir, PromptFile, append([]byte(preamble), prompt...)); err != nil {
+	// A first turn reads the preamble and the stage's prompt; a resumed
+	// one only the short text that says why it is resumed, since its
+	// session holds the rest.
+	text := append([]byte(preamble), prompt...)
+	if spec.Resume {
+		if text, err = s.readDigest("the resume prompt", spec.ResumePrompt); err != nil {
+			return shim.Launch{}, err
+		}
+	}
+	if err := writeFileAtomic(dir, PromptFile, text); err != nil {
 		return shim.Launch{}, err
 	}
 	c := mcp.Context{
@@ -253,6 +263,7 @@ type agentStream struct {
 	session bool  // the session was reported, or was before the cursor
 	usage   engine.Usage
 	turn    string
+	resetAt *time.Time // with turn limit, when the agent said it resets
 
 	maxLine  int                  // the longest line decoded, newline excluded
 	logf     func(string, ...any) // where a skipped line is reported
@@ -324,7 +335,7 @@ func (a *agentStream) take(e runner.Event) (engine.Observation, bool) {
 			a.usage.CostUSD += u.CostUSD
 		}
 	case runner.KindTurnEnded:
-		a.turn = e.Reason
+		a.turn, a.resetAt = e.Reason, e.ResetAt
 	}
 	return engine.Observation{}, false
 }

@@ -583,7 +583,7 @@ Reply — `replies/cmd_<ulid>.json`: `{"v":1,"id":"cmd_01…","ok":true,"result"
 ```json
 {"v":1,"seq":7,"tool":"jackstay_artifact_write","at":"…","call_id":"toolu_…","args":{"name":"spec","content":"…"}}
 ```
-`seq` is the file's name (`%010d.json`), the next after the highest in `out/`, taken under a flock on `<att>/out.lock`. `call_id` is the agent's own ID for the call when it gives one (Claude Code's `_meta["claudecode/toolUseId"]`); `deadline`, on `jackstay_ask_human` only, is when the tool server stops waiting. `args` are the checked arguments with defaults filled in. A question's reply has `result:{"answer":"…"}`.
+`seq` is the file's name (`%010d.json`), the next after the highest in `out/`, taken under a flock on `<att>/out.lock`; a call waits at most 5 s for that lock and otherwise fails (`isError`), so a stuck holder never hangs the agent. `call_id` is the agent's own ID for the call when it gives one (Claude Code's `_meta["claudecode/toolUseId"]`); `deadline`, on `jackstay_ask_human` only, is when the tool server stops waiting. `args` are the checked arguments with defaults filled in. A question's reply has `result:{"answer":"…"}`.
 Reply — `attempts/<att>/in/<seq>.json`: `{"v":1,"seq":7,"ok":true,"result":{"sha256":"…","bytes":2113}}`.
 
 - The bridge validates locally against `context.json` (allowed artifact names, result schema), spools durably, and answers the call itself, so the daemon applies it whenever it is up; only `jackstay_ask_human` waits, for a while, for the reply. Reads are served from `context.json` plus the bridge's own spool.

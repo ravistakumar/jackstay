@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -232,4 +233,72 @@ func TestContextFile(t *testing.T) {
 	if _, err := ReadContext(att); err == nil {
 		t.Fatal("read through a symlink")
 	}
+}
+
+// Two clients may call from two goroutines at once (the test helper's
+// request IDs included).
+func TestConcurrentClients(t *testing.T) {
+	ctx := testContext()
+	att := newAttempt(t, &ctx)
+	c1, c2 := startServer(t, att), startServer(t, att)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			c1.ok("jackstay_context", nil, nil)
+		}
+	}()
+	for range 20 {
+		c2.ok("jackstay_context", nil, nil)
+	}
+	<-done
+}
+
+// A stuck holder of out.lock does not hang a spooled call: after
+// spoolLockWait it fails, naming the lock, and spools nothing.
+func TestSpoolLockTimeout(t *testing.T) {
+	old := spoolLockWait
+	spoolLockWait = time.Second
+	t.Cleanup(func() { spoolLockWait = old })
+	ctx := testContext()
+	att := newAttempt(t, &ctx)
+	f, err := os.OpenFile(filepath.Join(att, OutLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	c := startServer(t, att)
+	type result struct {
+		r callResult
+		d time.Duration
+	}
+	got := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		c.sendRequest(1, "tools/call", map[string]any{"name": "jackstay_note", "arguments": map[string]any{"text": "x"}})
+		select {
+		case r := <-c.resps:
+			var cr callResult
+			json.Unmarshal(r.Result, &cr)
+			got <- result{cr, time.Since(start)}
+		case <-time.After(spoolLockWait + 10*time.Second):
+			got <- result{d: -1}
+		}
+	}()
+	r := <-got
+	if r.d < 0 {
+		t.Fatalf("the call did not return within %v", spoolLockWait+10*time.Second)
+	}
+	if !r.r.IsError || !strings.Contains(r.r.text(), "out.lock") || r.d < spoolLockWait {
+		t.Fatalf("after %v: %+v", r.d, r.r)
+	}
+	if n := len(spooled(t, att)); n != 0 {
+		t.Fatalf("%d spooled", n)
+	}
+	// Once the lock is free, calls go through.
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	c.ok("jackstay_note", map[string]any{"text": "x"}, nil)
 }

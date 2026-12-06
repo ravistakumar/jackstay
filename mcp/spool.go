@@ -112,6 +112,9 @@ func WriteReply(att string, r Reply) error {
 // processes.
 var spoolMu sync.Mutex
 
+// spoolLockWait bounds how long a call waits for out.lock.
+var spoolLockWait = 5 * time.Second
+
 // spool publishes a request for tool in att's out/ under the next sequence
 // number and returns the number. It returns once the file is durable.
 func spool(att, tool, callID string, args any, deadline *time.Time) (int64, error) {
@@ -126,14 +129,8 @@ func spool(att, tool, callID string, args any, deadline *time.Time) (int64, erro
 		return 0, fmt.Errorf("mcp: spooling the call: %w", err)
 	}
 	defer lock.Close() // releases the flock
-	for {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if err != nil {
-		return 0, fmt.Errorf("mcp: spooling the call: locking %s: %w", OutLockFile, err)
+	if err := lockOut(lock); err != nil {
+		return 0, err
 	}
 	seqs, err := listSpool(filepath.Join(att, OutDir))
 	if err != nil {
@@ -152,6 +149,27 @@ func spool(att, tool, callID string, args any, deadline *time.Time) (int64, erro
 		return 0, fmt.Errorf("mcp: spooling the call: %w", err)
 	}
 	return seq, nil
+}
+
+// lockOut takes LOCK_EX on out.lock without blocking, retrying every
+// 20 ms for up to spoolLockWait, so that a stuck holder fails the call
+// rather than hangs it.
+func lockOut(f *os.File) error {
+	deadline := time.Now().Add(spoolLockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case !errors.Is(err, syscall.EWOULDBLOCK):
+			return fmt.Errorf("mcp: spooling the call: locking %s: %w", OutLockFile, err)
+		case !time.Now().Before(deadline):
+			return fmt.Errorf("mcp: spooling the call: %s stayed locked by another process for %v", OutLockFile, spoolLockWait)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // listSpool returns the sequence numbers of the spool files in dir, in

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,14 +171,15 @@ func (r callResult) text() string {
 	return r.Content[0].Text
 }
 
-var nextID = 100
+// nextID numbers the requests of call; clients call from several
+// goroutines at once.
+var nextID atomic.Int64
 
 // call calls a tool and returns its result, which must not be a JSON-RPC
 // error.
 func (c *client) call(tool string, args any) callResult {
 	c.t.Helper()
-	nextID++
-	r := c.request(nextID, "tools/call", map[string]any{"name": tool, "arguments": args})
+	r := c.request(100+nextID.Add(1), "tools/call", map[string]any{"name": tool, "arguments": args})
 	return decodeCall(c.t, r)
 }
 

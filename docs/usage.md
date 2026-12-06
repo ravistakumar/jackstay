@@ -458,7 +458,10 @@ jackstay looks at every entry at the top of each, and then, breadth
 first, at most 1,000 entries more and 4 levels deep; links beyond that
 are covered only by the directory's own deny, which a sandbox that checks
 resolved paths may not apply to them. A secret path jackstay may not look
-into is left with its own deny. One it cannot resolve for another reason
+into is left with its own deny (the sandboxed agent cannot change its
+permissions), unless it lies where the agent may write (its worktree or
+temporary space, as a `HOME` there would put it), which stops the
+attempt. One it cannot resolve for another reason
 (a link loop, say) stops sandboxed Claude attempts with a message naming
 it: fix or remove that link, or its ownership and permissions.
 

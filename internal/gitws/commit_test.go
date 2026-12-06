@@ -3,6 +3,7 @@ package gitws
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,9 +80,21 @@ func TestCommitCreatesOneCommitWithTrailers(t *testing.T) {
 
 // What Claude Code stages in its own .claude/.cc-writes is not the stage's
 // work: the harness commit leaves it out, and a worktree holding only that
-// commits as empty.
+// commits as empty; also when the user's global excludes ignore .claude (the
+// first live run's setup, where naming it to git add failed); and what a
+// branch already tracks there is kept as the stage's start had it.
 func TestCommitLeavesOutClaudeOwnDir(t *testing.T) {
-	testEnv(t)
+	cfg := isolatedEnv(t)
+	ignore := filepath.Join(t.TempDir(), "ignore")
+	if err := os.WriteFile(ignore, []byte(".claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(f, "[core]\n\texcludesFile = %s\n", ignore)
+	f.Close()
 	r := newRun(t)
 	writeFile(t, r.wt.Path, ".claude/.cc-writes/tmp-1", "staged\n")
 	if _, empty, _, err := Commit(t.Context(), r.spec("spec.1.commit")); err != nil || !empty {
@@ -95,6 +108,27 @@ func TestCommitLeavesOutClaudeOwnDir(t *testing.T) {
 	files := gitT(t, r.wt.Path, "ls-tree", "-r", "--name-only", sha)
 	if strings.Contains(files, ".claude") || !strings.Contains(files, "feature.go") {
 		t.Errorf("committed files:\n%s\nwant feature.go and nothing under .claude", files)
+	}
+}
+
+// A file the branch already tracks under .claude/.cc-writes stays as the
+// stage's start had it: the harness neither commits its change nor deletes
+// it.
+func TestCommitKeepsTrackedClaudeOwnDir(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	writeFile(t, r.wt.Path, ".claude/.cc-writes/kept", "v1\n")
+	gitT(t, r.wt.Path, "add", "-f", ".claude/.cc-writes/kept")
+	gitT(t, r.wt.Path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "tracked")
+	spec := r.spec("implement.1.commit") // its input is the branch's tip, the commit above
+	writeFile(t, r.wt.Path, ".claude/.cc-writes/kept", "v2\n")
+	writeFile(t, r.wt.Path, "feature.go", "package x\n")
+	sha, _, _, err := Commit(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gitT(t, r.wt.Path, "show", sha+":.claude/.cc-writes/kept"); got != "v1" {
+		t.Errorf("committed .claude/.cc-writes/kept = %q, want the start's v1", got)
 	}
 }
 

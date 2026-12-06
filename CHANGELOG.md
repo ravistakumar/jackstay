@@ -18,8 +18,9 @@ once it does, and the journal format is versioned on its own
 - Also found live: Claude's sandbox did not let the agent write the run's
   `TMPDIR`, so a `GOCACHE` passed under it failed in the agent's shell. The
   run's captured `TMPDIR` (resolved) is now in the sandbox's `allowWrite`
-  for `read` and `write` access, unless it holds the data or home
-  directory, which the stage's start reports as a warning.
+  for `read` and `write` access, unless it holds or lies in the data or
+  home directory, holds the repository's `.git`, or has a glob character
+  in its path, which the stage's start reports as a warning.
 - Workflow agents take `model` and `effort`, passed to Claude Code as
   `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
   Both are checked when the workflow is read (a plain model name; an

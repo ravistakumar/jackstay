@@ -29,6 +29,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -232,20 +233,27 @@ func Replay(d Decoder, data []byte, upTo int64) {
 }
 
 // CheckTempDir reports why tmp cannot be an agent's writable temp space
-// (Turn.TempDir) beside the data directory data and the home directory
-// home: it must be an absolute path that holds neither and does not lie
-// inside the data directory, or the sandbox would let the agent write the
-// journal, the inbox or the home's files. All three are compared as given,
-// without letter case (refusing more on a case-sensitive file system); the
-// supervisor passes them resolved.
-func CheckTempDir(tmp, data, home string) error {
+// (Turn.TempDir) beside the data directory data, the home directory home
+// and the repository's common git directory common: it must be an absolute
+// path with no character a sandbox path pattern could read as a glob or an
+// escape, and must neither hold nor lie inside the data directory or the
+// home (where the secrets are), nor hold the git directory, or the sandbox
+// would let the agent write the journal, the inbox, the home's files or
+// the repository. They are compared as given, without letter case
+// (refusing more on a case-sensitive file system); the supervisor passes
+// them resolved.
+func CheckTempDir(tmp, data, home, common string) error {
 	switch {
 	case !filepath.IsAbs(tmp):
 		return fmt.Errorf("the temporary directory %q is not an absolute path", tmp)
+	case strings.ContainsAny(tmp, "()*?[]{}\\\x00"):
+		return fmt.Errorf("the temporary directory %q has a character a sandbox path pattern could read as a glob", tmp)
 	case withinFold(data, tmp) || withinFold(tmp, data):
 		return fmt.Errorf("the temporary directory %s holds or lies in the data directory %s", tmp, data)
-	case withinFold(home, tmp):
-		return fmt.Errorf("the temporary directory %s holds the home directory %s", tmp, home)
+	case withinFold(home, tmp) || withinFold(tmp, home):
+		return fmt.Errorf("the temporary directory %s holds or lies in the home directory %s", tmp, home)
+	case common != "" && withinFold(common, tmp):
+		return fmt.Errorf("the temporary directory %s holds the repository's git directory %s", tmp, common)
 	}
 	return nil
 }

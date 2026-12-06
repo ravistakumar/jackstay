@@ -137,7 +137,7 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) (warnings 
 	if tmp := env["TMPDIR"]; tmp != "" && turn.Policy.Access != workflow.AccessFull {
 		real, err := filepath.EvalSymlinks(tmp)
 		if err == nil {
-			err = runner.CheckTempDir(real, data, home)
+			err = runner.CheckTempDir(real, data, home, common)
 		}
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("the run's TMPDIR is not writable in the agent's sandbox: %v", err))

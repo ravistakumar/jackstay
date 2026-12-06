@@ -130,12 +130,18 @@ func (p privateGit) treeOf(ctx context.Context, commit string) (string, error) {
 // stage fills the private index with commit's tree, stages everything in the
 // work tree over it (`add -A`) and returns the tree that results. The
 // directory in which Claude Code stages its own writes (runner.ClaudeOwnDir)
-// is left out: it is the agent's bookkeeping, not the stage's work.
+// is the agent's bookkeeping, not the stage's work: it is put back as commit
+// has it (`reset <commit> -- :(top)<dir>`), so nothing new there is staged
+// and what commit tracks there is kept. (Naming it to `add` as an excluded
+// pathspec fails when the user's excludes ignore .claude.)
 func (p privateGit) stage(ctx context.Context, commit string) (string, error) {
 	if _, err := p.run(ctx, "read-tree", commit); err != nil {
 		return "", err
 	}
-	if _, err := p.run(ctx, "add", "-A", "--", ".", ":(top,exclude)"+claudeOwnDir); err != nil {
+	if _, err := p.run(ctx, "add", "-A"); err != nil {
+		return "", err
+	}
+	if _, err := p.run(ctx, "reset", "-q", commit, "--", ":(top)"+claudeOwnDir); err != nil {
 		return "", err
 	}
 	out, err := p.run(ctx, "write-tree")

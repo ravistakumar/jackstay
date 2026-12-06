@@ -263,7 +263,7 @@ func checkClaudeTurn(t Turn) error {
 		return fmt.Errorf("runner: claude: the working directory %q cannot be named in a permission rule", t.Workdir)
 	}
 	if t.TempDir != "" {
-		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir); err != nil {
+		if err := CheckTempDir(t.TempDir, t.DataDir, t.HomeDir, t.GitCommonDir); err != nil {
 			return fmt.Errorf("runner: claude: %w", err)
 		}
 	}

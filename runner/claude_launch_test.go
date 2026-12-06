@@ -559,11 +559,13 @@ func TestClaudeLaunchTempDir(t *testing.T) {
 	}
 }
 
-// A temporary directory that would open the data directory or the home to
-// writes is refused: the supervisor never passes one, and Launch does not
-// rely on that.
+// A temporary directory that would open the data directory, the home (or
+// anything in it) or the repository's git directory to writes is refused,
+// as is one a sandbox path pattern could read as a glob: the supervisor
+// never passes one, and Launch does not rely on that.
 func TestClaudeLaunchRefusesTempDir(t *testing.T) {
-	for _, tmp := range []string{"tmp", "/home", tHome, tData, "/"} {
+	for _, tmp := range []string{"tmp", "/home", tHome, tData, "/", tData + "/tmp",
+		tHome + "/tmp", tHome + "/.ssh", "/work", "/var/tmp/x*", "/var/tmp/[a]", "/var/tmp/{a,b}", "/var/tmp/a\\b"} {
 		turn := claudeTurn()
 		turn.TempDir = tmp
 		if _, err := NewClaude("/opt/jackstay/bin/jackstay").Launch(turn); err == nil || !strings.Contains(err.Error(), "temporary directory") {

@@ -142,9 +142,18 @@ func TestEndToEndClaudeWarnsOfBigHomeSecret(t *testing.T) {
 	run := strings.Fields(out)[0]
 	waitRun(t, home, repo, run, "status completed")
 	want := filepath.Join(userHome, ".claude") + " has more than " + fmt.Sprint(runner.ClaudeHomeWalkDirs) + " directories"
+	// The journal itself has the whole warning; `jackstay log` shortens a
+	// record's data, so only the start of it is looked for there.
+	journal, err := os.ReadFile(filepath.Join(home, "runs", run, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(journal), `"warnings":["`+want) {
+		t.Errorf("the journal's attempt.started has no warning %q:\n%s", want, journal)
+	}
 	_, log, _ := jackstay(t, home, repo, nil, "log", run)
-	if !strings.Contains(log, `attempt.started implement.1.a1 {"shim_pid":`) || !strings.Contains(log, `"warnings":["`+want) {
-		t.Errorf("attempt.started has no warning %q:\n%s", want, log)
+	if !strings.Contains(log, `attempt.started implement.1.a1 {"shim_pid":`) || !strings.Contains(log, `"warnings":["`) {
+		t.Errorf("log shows no attempt.started with warnings:\n%s", log)
 	}
 	_, show, _ := jackstay(t, home, repo, nil, "show", run)
 	if !strings.Contains(show, "attempt implement.1.a1 ") || !strings.Contains(show, "\n  warning: "+want) {

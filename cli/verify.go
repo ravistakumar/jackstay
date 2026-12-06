@@ -460,6 +460,16 @@ func (v *verifier) commitsCheck() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	// A run's branch that is gone was deleted by jackstay clean (or by
+	// hand): git may then have collected the commits only it held, so a
+	// missing one is not checked rather than taken for tampering.
+	branch := v.state.Created.Branch
+	branchGone := false
+	if branch != "" {
+		_, err := gitRead(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}")
+		branchGone = err != nil
+	}
+	cleaned := 0
 	for _, id := range sortedKeys(v.state.Effects) {
 		e := v.state.Effects[id]
 		if e.Spec.Kind != engine.EffectCommit || e.Status != engine.EffectStatusSucceeded || e.Result.Empty || e.Result.SHA == "" {
@@ -467,6 +477,10 @@ func (v *verifier) commitsCheck() string {
 		}
 		sha, at := e.Result.SHA, fmt.Sprintf("record seq %d (effect.succeeded of %s)", succeeded[id], id)
 		typ, err := gitRead(ctx, repo, "cat-file", "-t", sha)
+		if (err != nil || typ != "commit") && branchGone {
+			cleaned++
+			continue
+		}
 		if err != nil || typ != "commit" {
 			return fmt.Sprintf("commit %s recorded by %s is not in %s", sha, at, repo)
 		}
@@ -492,6 +506,9 @@ func (v *verifier) commitsCheck() string {
 			return fmt.Sprintf("commit %s recorded by %s: its %s trailer is %q, not %q", sha, at, gitws.TrailerStage, tr[gitws.TrailerStage], e.Stage)
 		}
 		v.commits++
+	}
+	if cleaned > 0 {
+		v.note("%s not checked: the branch %s is gone (jackstay clean deletes it), and git no longer has them", plural(cleaned, "commit"), branch)
 	}
 	return v.walkRefs(ctx, repo)
 }

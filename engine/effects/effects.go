@@ -31,6 +31,11 @@ type Options struct {
 	// Logf logs what an outcome record cannot carry. It defaults to
 	// log.Printf.
 	Logf func(string, ...any)
+	// Locks, if set, is where the per-repository locks are
+	// (gitws.LockRepo; the daemon's <home>/locks): the worktree effect runs
+	// under its repository's, so `jackstay clean` cannot remove a worktree
+	// while the effect walks the registrations.
+	Locks string
 	// Worktrees, if set, is the directory every run's worktree must be in:
 	// an effect on a worktree other than <Worktrees>/<run>, or a worktree
 	// effect for a branch outside jackstay/, fails without touching git,
@@ -107,7 +112,7 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 		fpBeforeDo.Hit()
 		switch spec.Kind {
 		case engine.EffectWorktree:
-			res, reconciled, err = worktree(ctx, repo, spec, x.opt.GitTemp)
+			res, reconciled, err = x.worktree(ctx, repo, spec)
 		case engine.EffectCommit:
 			res, reconciled, err = commit(ctx, x.opt.GitTemp, repo, run, s, id, spec)
 		case engine.EffectGateMaterial:
@@ -215,10 +220,18 @@ func (x *executor) checkWorktree(run string, s engine.RunState, spec engine.Effe
 	return nil
 }
 
-// worktree creates the run's worktree, or finds it made.
-func worktree(ctx context.Context, repo string, spec engine.EffectSpec, tmp string) (engine.EffectResult, bool, error) {
+// worktree creates the run's worktree, or finds it made, under the
+// repository's lock when Options.Locks is set.
+func (x *executor) worktree(ctx context.Context, repo string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
+	if x.opt.Locks != "" {
+		unlock, err := gitws.LockRepo(ctx, x.opt.Locks, repo)
+		if err != nil {
+			return engine.EffectResult{}, false, err
+		}
+		defer unlock()
+	}
 	p := spec.Params
-	sha, reconciled, err := gitws.EnsureWorktree(ctx, repo, gitws.Worktree{Path: p.Path, Branch: p.Branch, Base: p.Base, TempDir: tmp})
+	sha, reconciled, err := gitws.EnsureWorktree(ctx, repo, gitws.Worktree{Path: p.Path, Branch: p.Branch, Base: p.Base, TempDir: x.opt.GitTemp})
 	if err != nil {
 		return engine.EffectResult{}, false, err
 	}

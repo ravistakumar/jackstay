@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -110,4 +111,29 @@ func readStarted(dir string) (st shim.Started, ok bool, err error) {
 // writes them: newline-terminated.
 func complete(b []byte) bool {
 	return len(b) > 0 && b[len(b)-1] == '\n'
+}
+
+// HeldChildLocks returns the child.lock files of run's attempts under home
+// that something holds, sorted: a process an attempt started that has
+// outlived it (a straggler), or the child of a live attempt. Nothing is
+// created and no lock is taken from its holder (shim.LockHeld). A run with
+// no attempts has none. `jackstay retry` and `jackstay clean` refuse a run
+// that has one: whatever holds it may still change the worktree.
+func HeldChildLocks(home, run string) ([]string, error) {
+	dirs, err := filepath.Glob(filepath.Join(home, "runs", run, "attempts", "*", shim.ChildLockFile))
+	if err != nil {
+		return nil, fmt.Errorf("supervisor: %w", err)
+	}
+	var held []string
+	for _, p := range dirs {
+		ok, err := shim.LockHeld(p)
+		if err != nil {
+			return nil, fmt.Errorf("supervisor: %w", err)
+		}
+		if ok {
+			held = append(held, p)
+		}
+	}
+	slices.Sort(held)
+	return held, nil
 }

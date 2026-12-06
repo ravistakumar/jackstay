@@ -223,12 +223,13 @@ func init() {
 		"retry":   {retryCmd, "jackstay retry <run> [--stage STAGE]", "retry a failed run"},
 		"up":      {upCmd, "jackstay up", "start the daemon"},
 		"down":    {downCmd, "jackstay down", "stop the daemon and keep it stopped"},
+		"clean":   {cleanCmd, "jackstay clean [--all] [--force] [--dry-run] [run...]", "remove the worktrees, refs and merged branches of runs that have ended"},
 		"doctor":  {doctorCmd, "jackstay doctor [--json]", "check git, the data dir, the agent CLIs and this repository's workflow"},
 	}
 }
 
 // Names lists the commands Main runs, in the order Usage shows them.
-var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "answer", "show", "diff", "log", "verify", "cancel", "retry", "up", "down", "doctor"}
+var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "answer", "show", "diff", "log", "verify", "cancel", "retry", "clean", "up", "down", "doctor"}
 
 // Has reports whether name is a command Main runs.
 func Has(name string) bool {

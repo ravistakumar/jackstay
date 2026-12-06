@@ -20,6 +20,10 @@ import (
 // appended to, whether the CLI or a shim started it.
 const LogFile = shim.DaemonLogFile
 
+// LocksDir is where the per-repository locks are (gitws.LockRepo): the
+// daemon's worktree effects and `jackstay clean` take them.
+func LocksDir(home string) string { return filepath.Join(home, "locks") }
+
 // ErrFile is the file under the data directory where a daemon whose start
 // failed writes why.
 const ErrFile = "daemon.err"

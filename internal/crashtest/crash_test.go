@@ -32,6 +32,10 @@ type crashPoint struct {
 	lost map[string]bool
 	// check, if set, makes extra assertions once the run converged.
 	check func(w *world, run string)
+	// custom, if set, runs instead of crashAt: for a point hit by a CLI
+	// command rather than the daemon or a shim. It returns the hits the
+	// failpoint log recorded.
+	custom func(t *testing.T, name, spec string) []string
 }
 
 // crashPoints says, for every registered failpoint, which hit kills and how.
@@ -109,6 +113,10 @@ var crashPoints = map[string]crashPoint{
 	// keeps the gate open (it does not open it again), and the answer
 	// resumes the session.
 	"attempt.parked.journaled": {spec: "attempt.parked.journaled@1", agent: true, check: wantAgent},
+
+	// `jackstay clean --force` dies after removing the worktree and the
+	// run's refs, before the branch: the next clean deletes the branch.
+	"clean.before_branch_delete": {spec: "clean.before_branch_delete@1", custom: crashClean},
 }
 
 // wantAgent checks agentWorkflow's ask stage ran as the script says, once:
@@ -201,6 +209,10 @@ func TestCrash(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				ran.Add(1)
+				if pt.custom != nil {
+					hits[i] = pt.custom(t, name, pt.spec)
+					return
+				}
 				hits[i] = crashAt(t, name, pt)
 			})
 		}
@@ -275,6 +287,50 @@ func crashAt(t *testing.T, name string, pt crashPoint) []string {
 		pt.check(w, run)
 	}
 	b, _ = os.ReadFile(log)
+	return strings.Fields(string(b))
+}
+
+// crashClean completes a run, kills `jackstay clean --force` at spec, and
+// checks the next clean finishes: the worktree and refs are gone after the
+// kill, the branch only after the second clean.
+func crashClean(t *testing.T, name, spec string) []string {
+	w := newWorld(t)
+	p := w.startDaemon()
+	w.waitStarted(p)
+	d := w.driver()
+	run := d.create("crash at " + name)
+	d.finish()
+	s := w.state(run)
+	branch := s.Created.Branch
+	log := filepath.Join(t.TempDir(), "failpoints.log")
+	code, out, errOut := w.jackstayEnv([]string{"JACKSTAY_FAILPOINT=" + spec, "JACKSTAY_FAILPOINT_LOG=" + log}, "clean", "--force", run)
+	if code != -1 {
+		t.Fatalf("jackstay clean exited %d, want killed at %s\n%s%s", code, spec, out, errOut)
+	}
+	if _, err := os.Lstat(s.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there after the kill (%v)", s.Worktree, err)
+	}
+	if refs := w.git("for-each-ref", "refs/jackstay/"+run+"/"); refs != "" {
+		t.Errorf("refs left after the kill:\n%s", refs)
+	}
+	if w.git("branch", "--list", branch) == "" {
+		t.Errorf("the branch %s is gone, but the kill came before it was deleted", branch)
+	}
+	code, out, errOut = w.jackstay("clean", "--force", run)
+	if code != 0 {
+		t.Fatalf("the second jackstay clean exited %d\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "deleted the branch "+branch) {
+		t.Errorf("the second clean did not delete the branch:\n%s", out)
+	}
+	if b := w.git("branch", "--list", branch); b != "" {
+		t.Errorf("the branch %s is still there: %s", branch, b)
+	}
+	code, out, errOut = w.jackstay("verify", run)
+	if code != 0 {
+		t.Errorf("jackstay verify %s after clean: exit %d\n%s%s", run, code, out, errOut)
+	}
+	b, _ := os.ReadFile(log)
 	return strings.Fields(string(b))
 }
 

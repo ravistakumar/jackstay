@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/engine/effects"
@@ -498,4 +499,25 @@ func TestWorktreeOutsideTheWorktreesRootIsRefused(t *testing.T) {
 	spec = f.worktreeSpec()
 	spec.Params.Branch = "main"
 	wantFailed(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, spec), false)
+}
+
+// With Options.Locks set, the worktree effect runs under the repository's
+// lock (gitws.LockRepo): while `jackstay clean` holds it, the effect waits,
+// and a context that ends meanwhile makes it a retryable failure.
+func TestWorktreeWaitsForTheRepositoryLock(t *testing.T) {
+	f := newFixture(t)
+	locks := filepath.Join(t.TempDir(), "locks")
+	x := effects.New(effects.Options{Blobs: f.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Locks: locks, Logf: t.Logf})
+	unlock, err := gitws.LockRepo(context.Background(), locks, f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	wantFailed(t, x.Do(ctx, testRun, f.s, engine.WorktreeEffectID, f.worktreeSpec()), true)
+	if _, err := os.Stat(f.wt); err == nil {
+		t.Fatal("the worktree was made while the lock was held")
+	}
+	unlock()
+	wantSucceeded(t, x.Do(context.Background(), testRun, f.s, engine.WorktreeEffectID, f.worktreeSpec()))
 }

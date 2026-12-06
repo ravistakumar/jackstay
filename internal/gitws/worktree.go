@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravistakumar/jackstay/internal/failpoint"
 	"github.com/ravistakumar/jackstay/internal/fsread"
 )
 
@@ -454,6 +455,7 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	if !deleteBranch || branch == "" {
 		return nil
 	}
+	fpBeforeBranchDelete.Hit()
 	exists, err := branchExists(ctx, repo, branch)
 	if err != nil || !exists {
 		return err
@@ -472,6 +474,54 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	}
 	_, err = runListingAll(ctx, g, "branch", "-D", branch)
 	return err
+}
+
+// fpBeforeBranchDelete is hit by RemoveWorktree once the worktree and the
+// run's refs are gone, before the branch is looked at: a `jackstay clean`
+// killed there is finished by the next.
+var fpBeforeBranchDelete = failpoint.Declare("clean.before_branch_delete")
+
+// CleanPlan is what RemoveWorktree would do for a run, as `jackstay clean
+// --dry-run` shows it.
+type CleanPlan struct {
+	// Worktree says something is at the worktree's path.
+	Worktree bool
+	// Refs are the run's refs under refs/jackstay/<run>/.
+	Refs []string
+	// Branch says the run's branch exists; Merged, that it is merged into
+	// the repository's HEAD.
+	Branch, Merged bool
+}
+
+// PlanClean says what RemoveWorktree(ctx, repo, path, run, true, branch, …)
+// would find to remove, changing nothing.
+func PlanClean(ctx context.Context, repo, path, run, branch string) (CleanPlan, error) {
+	var p CleanPlan
+	if err := checkRefComponent("run", run); err != nil {
+		return p, err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		p.Worktree = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return p, fmt.Errorf("gitws: %w", err)
+	}
+	g := call{dir: repo}
+	out, err := g.run(ctx, "for-each-ref", "--format=%(refname)", "refs/jackstay/"+run+"/")
+	if err != nil {
+		return p, notRepo(repo, err)
+	}
+	p.Refs = splitLines(out)
+	if branch == "" {
+		return p, nil
+	}
+	if p.Branch, err = branchExists(ctx, repo, branch); err != nil || !p.Branch {
+		return p, err
+	}
+	p.Merged, err = isAncestor(ctx, g, "refs/heads/"+branch, "HEAD")
+	if err != nil && exitCode(err) == 128 { // HEAD is unborn: nothing is merged
+		err = nil
+	}
+	return p, err
 }
 
 // beforeAdd, when set (by tests only), runs just before EnsureWorktree

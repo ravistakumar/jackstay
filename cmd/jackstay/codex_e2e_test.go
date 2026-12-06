@@ -14,10 +14,11 @@ import (
 
 // wfCodex is an agent stage run by the Codex CLI (the stand-in), then a
 // command that checks the file the stand-in writes. The stage has a
-// budget, which Codex cannot enforce.
+// budget, which Codex cannot enforce. The agent names a model and an
+// effort.
 const wfCodex = `{"version": 1,
   "env": {"pass": ["JACKSTAY_E2E_MAIN"]},
-  "agents": {"bot": {"runner": "codex"}},
+  "agents": {"bot": {"runner": "codex", "model": "gpt-5.1-codex-mini", "effort": "low"}},
   "stages": [
     {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "prompts/implement.md", "budget_usd": 2.5},
     {"id": "verify", "type": "command", "run": ["test -s ` + codexstandin.WorkFile + `"], "timeout": "10m"}
@@ -148,7 +149,8 @@ func codexBranch(t *testing.T, repo, status string) {
 
 // A codex turn that crashes after its thread started is resumed: the
 // second attempt runs `codex exec -C <worktree> resume ... <thread> -`
-// with the thread the first one reported, and completes the stage.
+// with the thread the first one reported, and completes the stage. Both
+// turns get the agent's -m and -c model_reasoning_effort.
 func TestEndToEndCodexResumesAfterCrash(t *testing.T) {
 	home, repo := codexRepo(t, "Add the file.\n"+codexstandin.CrashMarker+"\n")
 	bin := codexBin(t)
@@ -176,6 +178,11 @@ func TestEndToEndCodexResumesAfterCrash(t *testing.T) {
 	n := len(a2)
 	if a2[0] != filepath.Join(bin, "codex") || a2[1] != "exec" || a2[2] != "-C" || a2[4] != "resume" || a2[n-2] != first.Thread || a2[n-1] != "-" {
 		t.Fatalf("a2 argv %q, want exec -C <worktree> resume ... %s -", a2, first.Thread)
+	}
+	for _, a := range [][]string{a1, a2} {
+		if flagValue(a, "-m") != "gpt-5.1-codex-mini" || !slices.Contains(a, `model_reasoning_effort="low"`) {
+			t.Fatalf("argv %q: want -m gpt-5.1-codex-mini -c model_reasoning_effort=\"low\"", a)
+		}
 	}
 	_, log, _ := jackstay(t, home, repo, nil, "log", run)
 	for _, want := range []string{"attempt.session_bound implement.1.a1", "attempt.retry_scheduled implement.1.a1",

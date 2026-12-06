@@ -280,6 +280,8 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 		Timeout:  st.Timeout,
 		Agent:    st.Agent,
 		Runner:   runner,
+		Model:    s.Workflow.Agents[st.Agent].Model,
+		Effort:   s.Workflow.Agents[st.Agent].Effort,
 		Prompt:   prompt,
 		Preamble: PreambleDigest(s.Run, st.ID, s.Visit, s.Created.Intent),
 		Policy: &AgentPolicy{
@@ -332,7 +334,7 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 // spec, after attempt resumeOf, if any.
 func requestAgent(st workflow.Stage, visit, n int, spec AttemptSpec, resumeOf string) []journal.Draft {
 	return []journal.Draft{attemptDraft(EventAttemptRequested, st.ID, visit, n, AttemptRequested{
-		Spec: spec, Runner: spec.Runner, Prompt: spec.Prompt, Preamble: spec.Preamble,
+		Spec: spec, Runner: spec.Runner, Model: spec.Model, Effort: spec.Effort, Prompt: spec.Prompt, Preamble: spec.Preamble,
 		ResumePrompt: spec.ResumePrompt, Feedback: spec.Feedback, ResumeOf: resumeOf,
 	})}
 }

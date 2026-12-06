@@ -10,6 +10,14 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Workflow agents take `model` and `effort`, passed to Claude Code as
+  `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
+  Both are checked when the workflow is read (a plain model name; an
+  effort the runner, and its fallback, accept; no model on an agent whose
+  fallback is another real runner), stored with the run, and carried in
+  every attempt's spec, so resumes use the same ones. `attempt.requested`
+  gains the optional `spec.model`, `spec.effort` and `effort` (journal
+  format still version 1).
 - `jackstay doctor [--json]`: checks git, the data directory, the daemon,
   `claude` and `codex` (found and `--version` in the tested range), and,
   in a repository, the workflow a run would use, each agent's runner,

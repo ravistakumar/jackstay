@@ -211,7 +211,7 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 		return shim.Launch{}, err
 	}
 	turn := runner.Turn{AttemptDir: dir, Workdir: spec.Workdir, PromptFile: PromptFile, Session: spec.Session,
-		Resume: spec.Resume, Exe: spec.Context.RunnerPath}
+		Resume: spec.Resume, Exe: spec.Context.RunnerPath, Model: spec.Model, Effort: spec.Effort}
 	if p := spec.Policy; p != nil {
 		turn.Policy = runner.Policy{Access: p.Access, Network: p.Network, Shell: slices.Clone(p.Shell),
 			BudgetUSD: p.BudgetUSD, SpentUSD: p.SpentUSD}

@@ -372,7 +372,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner cannot run: `"claude"` and `"codex"` each run only when an executable of that name is in an absolute directory of the `PATH` that `jackstay run` captured, outside the data directory; that path is recorded with the run and launched by every attempt (see [Claude Code](#claude-code) and [Codex](#codex)). An agent whose runner and fallback both cannot run makes `jackstay run` refuse the workflow, saying why for each; the runner chosen is in the run's first record. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). The runners are `"claude"`, `"codex"` and `"fake"`. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner cannot run: `"claude"` and `"codex"` each run only when an executable of that name is in an absolute directory of the `PATH` that `jackstay run` captured, outside the data directory; that path is recorded with the run and launched by every attempt (see [Claude Code](#claude-code) and [Codex](#codex)). An agent whose runner and fallback both cannot run makes `jackstay run` refuse the workflow, saying why for each; the runner chosen is in the run's first record. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). The runners are `"claude"`, `"codex"` and `"fake"`. An agent may also set `model` and `effort` (see [Model and effort](#model-and-effort)). |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
@@ -482,6 +482,41 @@ stages:
 | `on_result` | none | Result values mapped to earlier stages the run goes back to. Needs `result`. |
 | `on_fail`, `max_loops`, `timeout` | | As for command stages. `max_loops` caps the `on_fail` and `on_result` loops together. |
 
+### Model and effort
+
+An agent runs on its CLI's default model and effort unless it sets
+`model` or `effort`:
+
+```yaml
+version: 1
+agents:
+  builder: {runner: claude, model: claude-haiku-4-5, effort: low}
+  reviewer: {runner: codex, model: gpt-5.1-codex-mini, effort: medium}
+stages:
+  - {id: implement, type: agent, agent: builder, access: write, prompt: builtin:implement}
+  - {id: review, type: agent, agent: reviewer, access: read, prompt: builtin:review}
+```
+
+- `model` is passed as written: Claude Code's `--model` (an alias such as
+  `haiku`, or a full name), Codex's `-m`. It is letters, digits and
+  `. _ : / [ ] -`, does not start with `-`, and is at most 128
+  characters. jackstay does not check that the model exists; a name the
+  CLI does not know fails the attempt.
+- `effort` is one the runner accepts: for `claude`, `low`, `medium`,
+  `high`, `xhigh` or `max` (`--effort`); for `codex`, `none`, `minimal`,
+  `low`, `medium`, `high` or `xhigh` (`-c model_reasoning_effort=…`). An
+  agent with a `fallback` needs an effort both runners accept (`low`,
+  `medium`, `high` or `xhigh`).
+- A model belongs to one runner, so an agent whose `fallback` is `claude`
+  or `codex` cannot set `model`: give each runner its own agent instead.
+- The fake runner accepts both and ignores them.
+- There is no workflow-wide default: `defaults` has no `model` or
+  `effort`, and `jackstay init` writes neither.
+
+Both are kept in the workflow the run stores, and every attempt's
+`attempt.requested` record carries them, so a resumed or retried attempt
+gets the same ones.
+
 ### Claude Code
 
 `runner: claude` runs Claude Code in print mode, one invocation per
@@ -493,7 +528,7 @@ attempt:
   --setting-sources= --strict-mcp-config
   --mcp-config <attempt>/claude-mcp.json --settings <attempt>/claude-settings.json
   <access flags> --allowedTools 'mcp__jackstay__*' --permission-prompts none
-  [--max-budget-usd <left>] < prompt.md
+  [--max-budget-usd <left>] [--model <model>] [--effort <effort>] < prompt.md
 ```
 
 > **Not yet run live.** Everything here is built from recorded transcripts
@@ -691,6 +726,7 @@ per attempt, with the prompt on stdin:
   -c skills.include_instructions=false -c skills.bundled.enabled=false
   -c allow_login_shell=false -c shell_environment_policy.inherit="core"
   -C <worktree> <sandbox for the stage's access>
+  [-m <model>] [-c model_reasoning_effort="<effort>"]
   -c mcp_servers.jackstay.command="<jackstay>"
   -c mcp_servers.jackstay.args=["mcp","--attempt-dir","<attempt>"]
   -c mcp_servers.jackstay.default_tools_approval_mode="approve"

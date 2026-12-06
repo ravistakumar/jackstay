@@ -416,6 +416,10 @@ type AttemptSpec struct {
 	// when the run was created (run.created's runners).
 	Agent  string `json:"agent,omitempty"`
 	Runner string `json:"runner,omitempty"`
+	// Model and Effort are the agent's (workflow.Agent's), passed to the
+	// runner when set; empty leaves the runner's own default.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 	// Session is the agent's native session ID, chosen by the engine for a
 	// runner that takes a preset one (see SessionID); with Resume, the
 	// session to resume.
@@ -497,11 +501,13 @@ type QuestionAnswer struct {
 // Attempt (n) are in the envelope; the attempt's ID is AttemptID of them.
 type AttemptRequested struct {
 	Spec AttemptSpec `json:"spec"`
-	// Agent-stage fields; empty for commands. Runner, Prompt and Preamble
-	// repeat the spec's: the runner, and the digests of the prompt and of
-	// the preamble blobs, both stored before this record.
+	// Agent-stage fields; empty for commands. Runner, Model, Effort,
+	// Prompt and Preamble repeat the spec's: the runner, the model and
+	// effort it is given, and the digests of the prompt and of the
+	// preamble blobs, both stored before this record.
 	Runner   string `json:"runner,omitempty"`
 	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 	Harness  string `json:"harness,omitempty"`
 	Prompt   string `json:"prompt,omitempty"`
 	Preamble string `json:"preamble,omitempty"`

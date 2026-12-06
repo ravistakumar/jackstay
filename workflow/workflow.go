@@ -140,6 +140,18 @@ type Agent struct {
 	// the first that exists of <stage>.<visit>.<n>.json,
 	// <stage>.<visit>.json and <stage>.json in it.
 	Scripts string `json:"scripts,omitempty"`
+	// Model is the model the agent runs on, passed to the runner as written
+	// (Claude Code's --model, Codex's -m), or empty for the runner's own
+	// default. It is letters, digits and . _ : / [ ] -, does not start with
+	// -, and is at most 128 characters. An agent whose fallback is claude
+	// or codex has none: a model name belongs to one runner.
+	Model string `json:"model,omitempty"`
+	// Effort is how hard the agent thinks (Claude Code's --effort, Codex's
+	// model_reasoning_effort), or empty for the runner's own default. It is
+	// one of [Efforts] of the runner, and of the fallback when there is one.
+	// The fake runner takes any effort another runner does, and ignores it
+	// and the model.
+	Effort string `json:"effort,omitempty"`
 }
 
 // Shell is the allow-list an agent's shell is held to where the agent cannot

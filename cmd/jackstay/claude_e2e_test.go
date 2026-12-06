@@ -15,10 +15,10 @@ import (
 
 // wfClaude is an agent stage run by Claude Code (the stand-in), whose
 // prompt makes its first turn crash, then a command that checks the file
-// the stand-in writes.
+// the stand-in writes. The agent names a model and an effort.
 const wfClaude = `{"version": 1,
   "env": {"pass": ["JACKSTAY_E2E_MAIN"]},
-  "agents": {"bot": {"runner": "claude"}},
+  "agents": {"bot": {"runner": "claude", "model": "claude-haiku-4-5", "effort": "low"}},
   "stages": [
     {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "prompts/implement.md"},
     {"id": "verify", "type": "command", "run": ["test -s ` + claudestandin.WorkFile + `"], "timeout": "10m"}
@@ -44,8 +44,9 @@ func claudeBin(t *testing.T) string {
 // captured: the first turn crashes after binding its session, the second
 // resumes that session with --resume and completes through the tool
 // server, the command stage passes and the run's branch has the agent's
-// file in one harness commit. No CLAUDE_* or ANTHROPIC_* variable of the
-// shell that ran jackstay reaches the agent.
+// file in one harness commit. Both turns get the agent's --model and
+// --effort, which both attempt.requested records carry. No CLAUDE_* or
+// ANTHROPIC_* variable of the shell that ran jackstay reaches the agent.
 func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	home, repo := agentRepo(t, wfClaude, nil)
 	// The repository (so the worktree) holds a claude of its own, and the
@@ -75,12 +76,20 @@ func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	if a1[0] != filepath.Join(bin, "claude") || a2[0] != a1[0] || s == "" || flagValue(a2, "--resume") != s || slices.Contains(a2, "--session-id") {
 		t.Fatalf("a1 argv %q, a2 argv %q", a1, a2)
 	}
+	for _, a := range [][]string{a1, a2} {
+		if flagValue(a, "--model") != "claude-haiku-4-5" || flagValue(a, "--effort") != "low" {
+			t.Fatalf("argv %q: want --model claude-haiku-4-5 --effort low", a)
+		}
+	}
 	journal, err := os.ReadFile(filepath.Join(home, "runs", run, "events.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := `"runner_paths":{"claude":"` + filepath.Join(bin, "claude") + `"}`; !strings.Contains(string(journal), want) {
 		t.Fatalf("run.created does not have %s", want)
+	}
+	if n := strings.Count(string(journal), `"runner":"claude","model":"claude-haiku-4-5","effort":"low"`); n != 5 {
+		t.Fatalf("the journal names the model and effort %d times, want 5 (the agent in run.created, each attempt's spec and attempt.requested)", n)
 	}
 	var childEnv []string
 	if err := json.Unmarshal([]byte(attemptFile(t, home, run, "implement.1.2", claudestandin.EnvFile)), &childEnv); err != nil {

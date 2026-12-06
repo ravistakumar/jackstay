@@ -28,7 +28,12 @@ const claudeSession = "11111111-2222-4333-8444-555555555555"
 // that PATH.
 func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptSpec, repo, agentHome, planted string) {
 	t.Helper()
-	repo, agentHome, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	repo, bin := t.TempDir(), t.TempDir()
+	// The agent's HOME is a link, as a symlinked home directory would be.
+	agentHome = filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(t.TempDir(), agentHome); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
@@ -99,17 +104,28 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	}
 	var settings struct {
 		Sandbox struct {
-			Filesystem struct{ DenyWrite, DenyRead []string }
+			Filesystem struct{ DenyWrite, DenyRead, AllowRead []string }
 		}
 	}
 	readJSONFile(t, filepath.Join(dir, runner.ClaudeSettingsFile), &settings)
 	common, _ := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
 	fs := settings.Sandbox.Filesystem
-	if !slices.Contains(fs.DenyWrite, common) || !slices.Contains(fs.DenyWrite, filepath.Join(repo, ".claude")) {
-		t.Fatalf("denyWrite %q, want %s", fs.DenyWrite, common)
+	// Every sandbox path is the real one, links resolved, so that a deny
+	// never misses under a linked HOME, data directory or worktree.
+	realRepo, _ := filepath.EvalSymlinks(repo)
+	realHome, _ := filepath.EvalSymlinks(agentHome)
+	realData, _ := filepath.EvalSymlinks(home)
+	if realHome == agentHome || realData == home {
+		t.Fatalf("the test's paths are not links: %s, %s", agentHome, home)
 	}
-	if !slices.Contains(fs.DenyRead, filepath.Join(agentHome, ".ssh")) || !slices.Contains(fs.DenyRead, home) {
-		t.Fatalf("denyRead %q, want %s/.ssh and %s", fs.DenyRead, agentHome, home)
+	if !slices.Contains(fs.DenyWrite, common) || !slices.Contains(fs.DenyWrite, filepath.Join(realRepo, ".claude")) {
+		t.Fatalf("denyWrite %q, want %s and %s/.claude", fs.DenyWrite, common, realRepo)
+	}
+	if !slices.Contains(fs.DenyRead, filepath.Join(realHome, ".ssh")) || !slices.Contains(fs.DenyRead, realData) {
+		t.Fatalf("denyRead %q, want %s/.ssh and %s", fs.DenyRead, realHome, realData)
+	}
+	if !slices.Contains(fs.AllowRead, filepath.Join(realHome, ".claude", "shell-snapshots")) {
+		t.Fatalf("allowRead %q", fs.AllowRead)
 	}
 
 	var env []string

@@ -76,7 +76,9 @@ func (s *Supervisor) runnerOf(spec engine.AttemptSpec, script []byte) (runner.Ru
 // repository's common git directory (not to be written), the data
 // directory and the home directory the agent runs with (HOME in the run's
 // captured environment, else this process's), under which its secrets are
-// not to be read.
+// not to be read. Every sandbox path, the worktree's included, is made
+// real (links resolved): the sandbox matches real paths, so a deny written
+// through a link would miss.
 func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 	if repo == "" {
 		return noStart("the attempt does not name its repository")
@@ -100,6 +102,13 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 	data, err := filepath.Abs(s.opt.Home)
 	if err != nil {
 		return fmt.Errorf("supervisor: %w", err)
+	}
+	for _, p := range []*string{&data, &home, &turn.Workdir} {
+		real, err := filepath.EvalSymlinks(*p)
+		if err != nil {
+			return noStart("resolving %s for the sandbox: %v", *p, err)
+		}
+		*p = real
 	}
 	turn.GitCommonDir, turn.DataDir, turn.HomeDir = common, data, home
 	return nil
@@ -155,14 +164,14 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 		turn.Policy = runner.Policy{Access: p.Access, Network: p.Network, Shell: slices.Clone(p.Shell),
 			BudgetUSD: p.BudgetUSD, SpentUSD: p.SpentUSD}
 	}
-	if r.Capabilities().NativeSandbox {
-		if err := s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
-			return shim.Launch{}, err
-		}
-	}
 	if p, ok := r.(runner.Preflighter); ok {
 		if err := p.Preflight(turn); err != nil {
 			return shim.Launch{}, noStart("%v", err)
+		}
+	}
+	if r.Capabilities().NativeSandbox {
+		if err := s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
+			return shim.Launch{}, err
 		}
 	}
 	l, err := r.Launch(turn)

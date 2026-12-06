@@ -212,8 +212,8 @@ and a gate stage's gate `approve.1`.
 | `attempt.started` | `{shim_pid}` |
 | `attempt.session_bound` | `{native_session, model, version}` |
 | `attempt.progress` | `{offset, usage}` |
-| `attempt.tool_requested` | `{out_seq, tool, args}` |
-| `attempt.tool_answered` | `{out_seq, answer}` |
+| `attempt.tool_requested` | `{out_seq, tool, args, args_blob`*ref*`, call_id, error}`, with cause `out:<attempt>/<out_seq>`: the agent's tool call spooled as `out/<out_seq>` in the attempt directory. `out_seq` counts from 1 per attempt with no gaps. `args` is the call's arguments, a JSON object; arguments over 262,144 bytes are stored as a blob named by `args_blob` instead. A spool file that is not a valid request is recorded with `tool` `""` and the reason in `error`. |
+| `attempt.tool_answered` | `{out_seq, answer}`: `answer` is the reply written to `in/<out_seq>`, without its `v` and `seq`: `{ok, result}` or `{ok: false, error{code, message}}` |
 | `attempt.parked` | `{gate}` |
 | `attempt.completed` | `{offset, result, structured}` |
 | `attempt.cancel_requested` | `{reason}` |

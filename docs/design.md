@@ -352,25 +352,27 @@ func NextWake(s RunState) (time.Time, bool)
 
 **Commands.** The command ID is the inbox file's ULID; `run.create` yields run `run_<ULID>`. It also carries the environment the CLI captured; the daemon writes that to `runs/<run>/env.json` (0600), stores the non-secret part as a blob and journals its digest in `run.created`. State keeps `Seen map[cause]seq`. If `cmd:<id>` is already seen, rewrite the reply from the recorded outcome and unlink. Otherwise append exactly one outcome carrying the cause (`run.created`, `gate.decided`, `run.cancel_requested`, `run.retried`, `daemon.stopping` or `command.rejected`), fsync, write the reply, unlink. Rejections are journaled too, so a redelivered command can never flip its answer. `gate.decided` requires `seen == subject.digest`. The actor is the owner uid of the command file (`fstat` on the opened fd, `O_NOFOLLOW`), `auth: "file-owner"`; names inside the JSON are untrusted. A file that still has two links is mid-publish: it is left for the next poll, and set aside only if it still has two links after ten minutes (appendix I). Commands carry `not_after` so a stale cancel cannot fire days later; a run command past it is rejected as expired. (M1's `daemon.stop` ignores it; `jackstay down` writes the `stopped` marker first and removes an unread stop file.)
 
-**Seam to the supervisor** (`engine/seam.go`, as built in M1):
+**Seam to the supervisor** (`engine/seam.go`, as built in M1, with the tool spool of M2):
 ```go
 type AttemptRef struct{ Run, Stage string; Visit, N int }           // engine/outbox.go
-type Cursor struct{ Offset int64; OutSeq uint64 }                    // engine/state.go; OutSeq is always 0 in M1
+type Cursor struct{ Offset int64; OutSeq uint64 }                    // engine/state.go; OutSeq: the last tool call journaled
 type Observation struct {
     Run  string; Ref AttemptRef
-    Kind string                       // ObsStarted | ObsProgress | ObsExited | ObsLost
+    Kind string                       // ObsStarted | ObsProgress | ObsExited | ObsLost | ObsTool
     ShimPID int                       // started
     Offset  int64                     // progress, exited: end of the last whole stdout line
     Usage   Usage                     // progress
     Code    int; Signal string        // exited
     Stdout  *blob.Ref                 // exited
-    Reason  string                    // lost
+    Reason  string                    // lost; tool: why the spool file is bad
+    OutSeq  uint64; Tool, CallID string; Args json.RawMessage; ArgsBlob *blob.Ref; At time.Time // tool
 }
 type Sink interface{ Observe(Observation) } // the engine; blocks while the run's inbox is full
 type Supervisor interface {
     StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error // idempotent per ref; follows to the end
     Reattach(ctx context.Context, ref AttemptRef, from Cursor, sink Sink) error          // follows a started attempt to the end
     CancelAttempt(ctx context.Context, ref AttemptRef) error                             // drops the cancel file; returns once durable
+    AnswerTool(ctx context.Context, ref AttemptRef, outSeq uint64, answer json.RawMessage) error // writes in/<outSeq>.json; idempotent
 }
 type Effects interface {
     Do(ctx context.Context, run string, s RunState, id string, spec EffectSpec) journal.Draft // reconciles first; one outcome draft
@@ -378,10 +380,15 @@ type Effects interface {
 ```
 The model is "observations through a sink": a supervisor never returns what it saw. `StartAttempt` and `Reattach` block until the attempt's end (exited or lost) has been reported, or `ctx` is done; cancelling `ctx` stops only the watching, never the child. Only an explicit `ObsLost` ends an attempt as lost: an error, or a return before the end, means the supervisor lost track, and the engine follows the attempt again (`StartAttempt` if not started, else `Reattach` from the journaled cursor) after 1 s doubling to 30 s. Start and watch of one attempt share one in-flight key, so there is one follower per attempt. Repeats are harmless: the engine drops a `started` for a started attempt, progress or an exit at or below the journaled offset, and anything for an ended attempt. The stream cursor is `Offset`: each `attempt.progress` or `attempt.exited` carries the end of the last whole stdout line. `exited` is reported only once `child.lock` is free (appendix E).
 
-**M2, not built.** Agent stages add to this seam; none of it exists yet:
+**Tool-call spool (M2, built).** The seam carries an agent's tool calls:
+- `Observation` has kind `ObsTool` with `OutSeq`, `Tool`, `Args` (json.Marshal's fixed-point form), `ArgsBlob`, `CallID` and `At`. While following an attempt (start and reattach), the supervisor reports only `out/<OutSeq+1>.json`, then the next, polling as it tails stdout: lower names are skipped, a gap waits for the missing file, a file still being published (a second link) is left for the next poll, and files are never deleted or renamed (the tool server numbers after the highest name). A file that is not a valid `mcp.Request` with `seq` equal to its name (or is not a regular file, or is over 8 MiB, the tool server's own bound) is reported once with an empty `Tool` and the reason. Stream and spool are both drained before the end is reported; at the end a file with a second link counts as published (its writer is gone), and a gap ends the drain. `Reattach` honours `from.OutSeq`.
+- The engine turns `ObsTool` into one `attempt.tool_requested{out_seq, tool, args, args_blob, call_id, error}` with `cause: out:<attempt>/<n>`, dropping `n <= Cursor.OutSeq` and anything for an ended attempt; a bad file is journaled with `tool: ""` and `error`. `Evolve` advances `Cursor.OutSeq` and keeps the call in `Attempt.Tools`, pending until `attempt.tool_answered{out_seq, answer}`, which is legal once per requested call of a live attempt. Arguments over `MaxInlineArgs` (256 KiB) go to the blob store as `args_blob`, so the record stays under the journal's 1 MiB. Each input yields at most one record that advances exactly one of the two cursors.
+- `AnswerTool(ctx, ref AttemptRef, outSeq uint64, answer json.RawMessage) error` writes `in/<outSeq>.json` with `mcp.WriteReply`; `answer` is the journaled `{ok, result}` or `{ok: false, error}`. It is idempotent (an identical reply already there is success; a different one is an error and is not overwritten) and fire-and-forget: `Outbox` lists an `answer_tool` intent for every answered call of a live attempt, dispatched when the answer is journaled, at daemon start, and again whenever the attempt is followed again, because `in/` is a projection of the journal.
+- What the engine answers, and the records a call produces (`note.added`, `artifact.recorded`, `attempt.completed`, a question gate), arrive with agent stages.
+
+**M2, not built.** Agent stages add the rest of this seam:
 - `ResumeAttempt(ctx, prev AttemptRef, ref AttemptRef, spec AttemptSpec, sink Sink) error`: start attempt `ref` in `prev`'s native session, following it to its end like `StartAttempt`.
-- `AnswerTool(ctx, ref AttemptRef, outSeq uint64, answer []byte) error`: write `in/<outSeq>.json`; fire-and-forget and idempotent, because `in/` is a projection of `attempt.tool_answered` and is rewritten on reattach if missing.
-- `Observation` grows `OutSeq` and the tool, session and usage kinds. `Cursor.OutSeq` is then advanced by `Evolve` on `attempt.tool_requested`. Spool: only `out/<OutSeq+1>.json` is ingested, as `attempt.tool_requested` with `cause: out:<attempt>/<n>`; lower is skipped, a gap waits, files are never deleted. Each input yields at most one record that advances exactly one of the two cursors.
+- `Observation` grows the session and usage kinds.
 - `Capabilities` come from the runner (appendix F), not the supervisor.
 
 **Store** (`engine/store.go`; the data directory now, perhaps a database later). Errors are the journal package's: `journal.ErrConflict` for a wrong `expect` or a run that already exists, `journal.ErrSealed` for an append to a sealed run, `fs.ErrNotExist` for a run that is not there.

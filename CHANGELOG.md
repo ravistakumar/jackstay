@@ -10,6 +10,11 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The daemon ingests an attempt's tool-call spool (`out/`) into the run
+  journal as `attempt.tool_requested`, exactly once and in order across
+  daemon restarts, before the attempt's exit; answers
+  (`attempt.tool_answered`) are written to the attempt's `in/` and written
+  again whenever the attempt is followed again.
 - The agent's tool server, the hidden `jackstay mcp --attempt-dir DIR`: the
   six `jackstay_*` tools over stdio MCP, checked against the attempt's
   `context.json` and spooled durably into its `out/`; the fake agent's

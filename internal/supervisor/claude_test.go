@@ -399,7 +399,8 @@ func setRunEnv(t *testing.T, home string, kv map[string]string) {
 
 // The run's captured TMPDIR, resolved, is temp space the agent's sandbox
 // lets it write (a GOCACHE the workflow passes may point there); one that
-// holds the data directory is left out, with a launch warning.
+// lies in the data directory is left out, with a launch warning. (One that
+// holds the data directory refuses the launch: TestClaudeLaunchRefusesWhatAnAgentCouldWrite.)
 func TestClaudeTempDir(t *testing.T) {
 	t.Run("writable", func(t *testing.T) {
 		s, home := newSupervisor(t)
@@ -425,10 +426,13 @@ func TestClaudeTempDir(t *testing.T) {
 			t.Fatalf("warnings %q", o.Warnings)
 		}
 	})
-	t.Run("holds the data directory", func(t *testing.T) {
+	t.Run("lies in the data directory", func(t *testing.T) {
 		s, home := newSupervisor(t)
 		spec, _, _, _ := claudeSetup(t, s, home)
-		setRunEnv(t, home, map[string]string{"TMPDIR": filepath.Dir(home)})
+		if err := os.MkdirAll(filepath.Join(home, "tmp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		setRunEnv(t, home, map[string]string{"TMPDIR": filepath.Join(home, "tmp")})
 		var k sink
 		if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 			t.Fatal(err)
@@ -461,5 +465,76 @@ func TestClaudeAttemptResumesWithOwnDir(t *testing.T) {
 	}
 	if end := k.last(t); end.Kind != engine.ObsExited || end.TurnEnded != runner.ReasonOK {
 		t.Fatalf("observations %+v", k.all())
+	}
+}
+
+// What runs outside the sandbox must not lie where a sandboxed agent may
+// write: before every launch, an attempt is refused, naming the directory,
+// when the data directory lies in the run's TMPDIR, or when jackstay's own
+// executable (the tool server) or the agent CLI does.
+func TestClaudeLaunchRefusesWhatAnAgentCouldWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tmp  func(t *testing.T, home string, spec engine.AttemptSpec) string // the run's TMPDIR
+		want string
+	}{
+		{"the data directory in TMPDIR", func(t *testing.T, home string, _ engine.AttemptSpec) string { return filepath.Dir(home) },
+			"the data directory "},
+		{"jackstay in TMPDIR", func(t *testing.T, _ string, _ engine.AttemptSpec) string { return filepath.Dir(os.Args[0]) },
+			"jackstay's own executable "},
+		{"claude in TMPDIR", func(t *testing.T, _ string, spec engine.AttemptSpec) string {
+			return filepath.Dir(spec.Context.RunnerPath)
+		},
+			"claude "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, home := newSupervisor(t)
+			spec, _, _, _ := claudeSetup(t, s, home)
+			tmp := tc.tmp(t, home, spec)
+			setRunEnv(t, home, map[string]string{"TMPDIR": tmp})
+			var k sink
+			if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, tc.want) ||
+				!strings.Contains(o.Reason, "a sandboxed agent may be able to write") || len(k.all()) != 1 {
+				t.Fatalf("observations %+v", k.all())
+			}
+			if exists(filepath.Join(AttemptDir(home, agentRef), shim.LaunchFile)) {
+				t.Fatal("launch.json was written")
+			}
+		})
+	}
+}
+
+// The agent CLI's PATH loses every directory that lies, or leads through a
+// link, in the run's TMPDIR (a version manager's per-shell bin, say):
+// the CLI runs outside its sandbox and looks programs up there. The
+// launch says so in a warning.
+func TestClaudePathLeavesOutWhatAnAgentCouldWrite(t *testing.T) {
+	s, home := newSupervisor(t)
+	spec, _, _, _ := claudeSetup(t, s, home)
+	tmp := t.TempDir()
+	shellBin := filepath.Join(tmp, "shell", "bin")
+	if err := os.MkdirAll(shellBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	via := filepath.Join(t.TempDir(), "via")
+	if err := os.Symlink(shellBin, via); err != nil {
+		t.Fatal(err)
+	}
+	setRunEnv(t, home, map[string]string{"TMPDIR": tmp, "PATH": shellBin + ":/usr/bin:" + via + ":/bin"})
+	var k sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	o := k.all()[0]
+	if o.Kind != engine.ObsStarted || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], shellBin) || !strings.Contains(o.Warnings[0], via) {
+		t.Fatalf("started %+v, want one warning naming both PATH entries", o)
+	}
+	var env []string
+	readJSONFile(t, filepath.Join(AttemptDir(home, agentRef), claudestandin.EnvFile), &env)
+	if !slices.Contains(env, "PATH=/usr/bin:/bin") {
+		t.Fatalf("the agent's environment %q, want PATH=/usr/bin:/bin", env)
 	}
 }

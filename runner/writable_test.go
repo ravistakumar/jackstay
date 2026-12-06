@@ -91,7 +91,7 @@ func TestCheckNotExposed(t *testing.T) {
 
 // The PATH an agent CLI gets drops every entry that lies, or leads through
 // a link, in an area, a missing one judged as far as it resolves, and
-// relative entries.
+// relative entries (not listed).
 func TestSafePath(t *testing.T) {
 	safe, area := t.TempDir(), t.TempDir()
 	symlink(t, area, filepath.Join(safe, "into-area"))
@@ -101,7 +101,7 @@ func TestSafePath(t *testing.T) {
 	if want := strings.Join([]string{"/usr/bin", safe, "/bin"}, sep); got != want {
 		t.Errorf("SafePath = %q, want %q", got, want)
 	}
-	if want := []string{filepath.Join(area, "bin"), ".", filepath.Join(safe, "into-area", "later")}; !slices.Equal(dropped, want) {
+	if want := []string{filepath.Join(area, "bin"), filepath.Join(safe, "into-area", "later")}; !slices.Equal(dropped, want) {
 		t.Errorf("dropped %q, want %q", dropped, want)
 	}
 }

@@ -166,11 +166,15 @@ func linksOnTheWay(p string, missing bool) (links []string, real string, err err
 // entries it dropped: an agent CLI runs outside its sandbox and looks up
 // programs on its PATH (git, node), so a directory the sandboxed agent
 // could write would let it plant one. An entry that does not exist is
-// judged by its name. Relative entries are dropped too.
+// judged as far as it resolves. Relative entries are dropped too, but not
+// listed: a run's PATH has none (run.create drops them).
 func SafePath(path string, areas []string) (safe string, dropped []string) {
 	var keep []string
 	for _, dir := range filepath.SplitList(path) {
-		if !filepath.IsAbs(dir) || exposedDir(dir, areas) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if exposedDir(dir, areas) {
 			dropped = append(dropped, dir)
 			continue
 		}

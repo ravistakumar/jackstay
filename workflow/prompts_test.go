@@ -19,9 +19,13 @@ func TestBuiltinPrompt(t *testing.T) {
 		if !bytes.HasSuffix(p, []byte("\n")) {
 			t.Errorf("BuiltinPrompt(%q) does not end with a line feed", name)
 		}
-		// Every prompt finishes its stage the one way there is.
+		// Every prompt finishes its stage the one way there is, with the
+		// statuses jackstay_complete takes (done, blocked, failed).
 		if !bytes.Contains(p, []byte("jackstay_complete")) {
 			t.Errorf("BuiltinPrompt(%q) does not say to call jackstay_complete", name)
+		}
+		if !bytes.Contains(p, []byte("status `done`")) || bytes.Contains(p, []byte("succeeded")) {
+			t.Errorf("BuiltinPrompt(%q) does not complete with status `done`, or names `succeeded`", name)
 		}
 	}
 	for _, name := range []string{"", "Spec", "builtin:spec", "spec.md", "preamble", "../spec"} {
@@ -36,7 +40,9 @@ func TestBuiltinPromptContent(t *testing.T) {
 	for name, want := range map[string][]string{
 		BuiltinSpec:      {"jackstay_artifact_write", "`spec`", "jackstay_ask_human", "Non-goals", "Test plan", "Risks"},
 		BuiltinImplement: {"`spec`", "commit", "push", "jackstay_note", "test"},
-		BuiltinReview:    {"`spec`", "jackstay_artifact_write", "`review`", "verdict", "approve", "changes_requested", "file:line"},
+		BuiltinReview: {"`spec`", "jackstay_artifact_write", "`review`", "file:line",
+			// The result field as jackstay_complete takes it.
+			"`result` `{\"verdict\": \"approve\"}`", "`{\"verdict\": \"changes_requested\"}`"},
 	} {
 		p, _ := BuiltinPrompt(name)
 		for _, w := range want {

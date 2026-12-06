@@ -14,8 +14,9 @@ Your job is to review this run's change, `base..HEAD`, against the artifact
      is wrong and why it matters.
    - **Nits**: smaller points that need not block.
    Say plainly when there are none.
-5. Call `jackstay_complete` with the result `verdict`: `approve` if nothing
-   blocks, else `changes_requested`. Add a one-line summary.
+5. Call `jackstay_complete` with status `done`, a one-line summary, and
+   `result` `{"verdict": "approve"}` if nothing blocks, else
+   `{"verdict": "changes_requested"}`.
 
 Judge the code, not the effort. Do not ask for changes the spec does not
 call for.

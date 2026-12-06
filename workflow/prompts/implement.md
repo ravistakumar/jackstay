@@ -14,7 +14,7 @@ does what it says, including its tests.
    commits your changes. Do not touch files the spec does not need.
 5. Where you depart from the spec, or find something a later stage should
    know, record it with `jackstay_note`: what, and why.
-6. Call `jackstay_complete` with status `succeeded` and a short summary of
+6. Call `jackstay_complete` with status `done` and a short summary of
    what you changed. If you cannot finish, complete with status `failed`
    and say what stopped you.
 

@@ -18,7 +18,7 @@ can implement without guessing. You do not write code.
    - **Files**: the files to add or change, and what changes in each.
    - **Test plan**: the tests that prove it works, including failure cases.
    - **Risks**: what could go wrong, and the assumptions you made.
-5. Call `jackstay_complete` with status `succeeded` and a one-line summary.
+5. Call `jackstay_complete` with status `done` and a one-line summary.
    If you cannot write a spec, complete with status `failed` and say why.
 
 Keep the spec as small as the intent allows. Prefer the repository's

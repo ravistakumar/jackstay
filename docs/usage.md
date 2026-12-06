@@ -50,7 +50,8 @@ the commit it was built from; `+dirty` means the tree had local changes.
 - A workflow is a list of **stages**. A **command** stage runs shell
   commands; a **gate** stage waits for a person. Stages can send the run
   back to an earlier stage, so a stage can be visited more than once:
-  `test.2` is the second visit of `test`.
+  `test.2` is the second visit of `test`. Each try at a visit is an
+  **attempt**: `test.2.a1` is the first attempt at `test.2`.
 - Each run works in its own **git worktree** on its own branch,
   `jackstay/<slug>-<id>`. Your checkout, index and current branch are never
   touched. After each stage jackstay **commits** what changed, with
@@ -89,8 +90,18 @@ back if the test fails, asks you to review, and then ships:
 ```
 
 In a terminal, `jackstay run` follows the run and prompts at each gate.
-This run's test fails once, so it loops back to `change` (a different
-workflow from the one above, where the test passes on the second try):
+To show a loop, the run below uses a different workflow, whose test
+passes only once `change` has run twice:
+
+```json
+{"version": 1, "stages": [
+  {"id": "change", "type": "command", "run": ["echo tried >> attempts.txt"]},
+  {"id": "test", "type": "command", "run": ["n=$(wc -l < attempts.txt); [ $n -ge 2 ] || { echo \"only $n attempt(s)\"; exit 1; }", "echo ok"], "on_fail": "change", "max_loops": 3},
+  {"id": "review", "type": "gate", "show": ["diff", "test"]}
+]}
+```
+
+The test fails once, so the run loops back to `change`:
 
 ```
 $ jackstay run "Retry until the test passes"
@@ -147,7 +158,7 @@ file later does not change a run in progress.
 | `stages` | yes | The stages, in order. At least one. |
 | `defaults.timeout` | no | Time limit of a command stage that sets none. Default `"45m"`. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. |
-| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal and every blob. They are stored only in a private file (mode 0600) that is deleted when the run ends. |
+| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run ends. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
 | `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is refused until M2. |
 | `workspace.setup` | no | Refused until M2: put setup commands in a first command stage. |
 
@@ -165,7 +176,9 @@ file later does not change a run in progress.
 
 Commands get the environment of the shell that ran `jackstay run`, limited
 to `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TZ` and the
-names in `env.pass` and `env.secret`, plus:
+names in `env.pass` and `env.secret`. Anything else your commands need,
+such as `GOCACHE` or `NODE_ENV`, must be named in `env.pass`. jackstay
+adds:
 
 | Variable | Value |
 |---|---|
@@ -234,14 +247,14 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 refused.
 ```
 
 **Exit codes:** `0` ok; `1` error (not found, I/O, a run that failed while
-you followed it); `2` usage (a wrong flag or argument); `3` refused (the
-daemon or the CLI declined: the run is over, the gate is decided, or the
-caller is inside a stage).
+you followed it, a gate that is no longer open); `2` usage (a wrong flag
+or argument); `3` refused (the daemon or the CLI declined: the run is
+over, or the caller is inside a stage).
 
-A run can be named by its full ID, or by any part of the start or the end
-of its ID that matches only one run. The end is the easy one: the last four
-characters are in the branch name, so `s5pk` names the run on
-`jackstay/make-greet-excited-s5pk`.
+A run can be named by its full ID, its branch, or any part of the start
+or the end of its ID that matches only one run. The end is the easy one:
+the last four characters are in the branch name, so `s5pk` names the run
+on `jackstay/make-greet-excited-s5pk`.
 
 Flags may come before or after the other arguments.
 
@@ -273,9 +286,9 @@ it starts from `HEAD`.
 jackstay status [--all] [--json] [run]
 ```
 
-With no run, one line per run: ID, status, current stage, open gates and
-intent. Runs that ended more than a day ago are left out unless you pass
-`--all`.
+With no run, one line per run, from every repository: ID, status, current
+stage, open gates and intent. Runs that ended more than a day ago are left
+out unless you pass `--all`.
 
 ```
 $ jackstay status
@@ -308,6 +321,11 @@ head 2358d7093056e03b6fc507ccc1f79be725b27675
 Marks: `✔` succeeded, `✖` failed, `▶` running, `⏸` waiting for you, `■`
 cancelled, `·` not reached yet. Run statuses are `running`, `failed` (it
 waits for `retry`), `completed` and `cancelled`.
+
+A failed run's `reason` names the stage and, in brackets, how it failed:
+`exit` (a command exited non-zero), `timeout` (the stage ran past its
+`timeout`) or `rejected` (a person rejected the gate). For example,
+`reason check.1 failed (exit)`.
 
 `--json` prints the same as JSON, for scripts (abridged):
 
@@ -384,7 +402,8 @@ review.1  run_01m94zzae7338mqszeq4h7s5pk  approval  e67b85ef28168a232588e0f52a06
 ```
 
 `approval` gates come from gate stages. `ambiguous` gates come from a
-run-once stage whose outcome a crash left unknown (see `decide`).
+run-once stage whose outcome a crash left unknown (see `decide`). With no
+gate open, `gates` prints nothing on stdout and `no open gates` on stderr.
 
 ### approve, reject
 
@@ -470,6 +489,25 @@ attempt test.1.a1 exited 0  14ms
 The `### jackstay:` lines are markers jackstay writes before each command,
 so you can tell which command printed what.
 
+For an attempt that failed, `show` also prints the end of its stderr,
+marked `!` (in `--json`, as `stderr_tail`):
+
+```
+$ jackstay show run_01m951jp90kq29fzgqfrdh46xr
+…
+attempt check.1.a1 exited 1  11ms
+  $ echo checking
+  $ echo 'config.yaml: no such file' >&2; exit 1
+  | ### jackstay: [1/2] echo checking
+  | checking
+  | ### jackstay: [2/2] echo 'config.yaml: no such file' >&2; exit 1
+  ! config.yaml: no such file
+```
+
+Only stdout is hashed and recorded in the journal. stderr is kept in the
+attempt's `stderr.log` (see [Where things live](#where-things-live-and-cleaning-up)),
+which `verify` does not check.
+
 ### diff
 
 ```
@@ -549,8 +587,11 @@ From the crash demo, after one byte of a journal was changed:
 run_01m94zwf9myfpdefa77p0wnkp8 FAIL runs/run_01m94zwf9myfpdefa77p0wnkp8/events.log: record seq 3 is bad: hash mismatch: frame says 54e0dfaf…, record hashes to b382262f…
 ```
 
-"Sealed" means the run is over and its journal is closed. The commits
-jackstay made carry the journal's hash at that point:
+In each line, `anchors` counts the times the run's latest hash was copied
+into the ledger (after each gate decision and each daemon start), which is
+how a journal cut short is caught. `sealed` means the run is over and its
+journal is closed; `open` means it is still going. The commits jackstay
+made carry the journal's hash at that point:
 
 ```
 $ git log --format='%h %an <%ae> %s%n%(trailers:only)' -2 jackstay/make-greet-excited-s5pk
@@ -563,8 +604,10 @@ Jackstay-Journal: 65cbb737ede5b886370a35831ce6cc7d778d774e5867b756ec69712813eb06
 44103b5 Dev <dev@example.com> jackstay workflow
 ```
 
-You are the commit's author (from your git config). A stage that changes
-nothing makes no commit, which is why only `change.1` has one here.
+The author is you, as your git config says (or as git works it out when
+the config does not say); the committer is `jackstay`. A stage that
+changes nothing makes no commit, which is why only `change.1` has one
+here.
 
 ### cancel
 
@@ -586,6 +629,8 @@ reason not today
  ■ soak.1         command  cancelled exit 143  7.3s
 ```
 
+Gates still open when a run is cancelled close as `superseded`.
+
 ### retry
 
 ```
@@ -593,7 +638,9 @@ jackstay retry <run> [--stage STAGE]
 ```
 
 Starts a failed run again: from the stage that failed, or from `STAGE`.
-The worktree is kept as it is.
+The worktree is kept as it is. A retry uses the workflow and environment
+captured when the run started: edits to `workflow.json`, or to your shell,
+since then do not apply. To use them, start a new run.
 
 ```
 $ jackstay status run_01m94zzdyc8fttry7xm91t8nqm
@@ -681,9 +728,12 @@ record.
 
 ```
 daemon.lock  daemon.log  ledger.log
-inbox/  replies/
+inbox/  replies/                 commands to the daemon and its replies
+tmp/                             the daemon's scratch space
 runs/<run>/events.log            the run's journal
-runs/<run>/attempts/<attempt>/   each step's output (stdout.log, stderr.log) and exit
+runs/<run>/env.json              the run's captured environment (0600; deleted when the run ends)
+runs/<run>/attempts/<s>.<v>.<n>/ each attempt's output (stdout.log, stderr.log) and exit;
+                                 attempt test.2.a1 is in attempts/test.2.1/
 blobs/                           stored content: workflows, outputs, gate patches
 worktrees/<run>/                 the run's working copy
 ```
@@ -694,7 +744,7 @@ delete the branches you no longer want:
 
 ```sh
 jackstay down
-rm -rf ~/.jackstay
+rm -rf "${JACKSTAY_HOME:-$HOME/.jackstay}"
 git worktree prune                                   # in each repository you used
 git branch --list 'jackstay/*'                       # review, then delete what you do not need:
 git branch -D jackstay/make-greet-excited-s5pk
@@ -714,6 +764,12 @@ repository that has at least one commit.
 **`gate review.1 is open in 2 runs (…): say which with --run`.** Gate IDs
 repeat across runs. Add `--run <run>`; the last few characters of the ID
 are enough.
+
+**A stage failed.** `jackstay show <run>` prints each attempt's commands,
+its output and the end of its stderr; the whole stderr is in the attempt's
+`stderr.log`. A command that works in your shell but not in a stage
+usually needs an environment variable: name it in `env.pass` and start a
+new run.
 
 **`refused: … (run_sealed)`, exit 3.** The run is over (completed or
 cancelled). Start a new run.
@@ -737,17 +793,13 @@ second one refuses to start.
 **A run failed with `workspace_diverged`.** Something other than jackstay
 changed the run's branch (a commit or reset in its worktree) after a gate
 showed it, so the approval no longer matched. Look at the branch, then
-`jackstay retry <run>` from the stage you want.
+retry from a stage before the gate, so the gate opens again on what the
+branch holds now: `jackstay retry <run> --stage <stage>`.
 
 **A background process started by a step outlives it.** A process that
 puts itself in a new session (`setsid`, a daemonising server) and closes
 its inherited files is invisible to jackstay once the step exits. Stop
 such processes in the step itself.
-
-**macOS: paths under `/var`.** jackstay refuses worktree paths that contain
-a symbolic link. `$TMPDIR` on macOS is under `/var`, a link to
-`/private/var`; if you point `JACKSTAY_HOME` there, use the `/private/var`
-form.
 
 ## What does not exist yet
 

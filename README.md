@@ -13,7 +13,8 @@ Each step keeps running if the orchestrator dies, and a restarted daemon
 picks the run up without running anything twice. Everything that happens
 goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
-library only, no server, no database.
+library only, no server, no database. Today a stage is a shell command or
+a human gate; running coding agents as stages is the next milestone.
 
 > **Status: early, not yet released. jackstay does not run coding agents
 > yet.** Milestone 1, the durable core, works end to end: command stages,
@@ -61,11 +62,12 @@ git clone https://github.com/ravistakumar/jackstay
 cd jackstay
 make demo                  # about 15 seconds; uses a temporary directory only
 go install ./cmd/jackstay  # puts jackstay in $(go env GOPATH)/bin
+export PATH="$(go env GOPATH)/bin:$PATH"   # if jackstay is not found
 ```
 
 Then, in any git repository of yours with at least one commit, describe
 the stages in `.jackstay/workflow.json`. Replace `go test ./...` with your
-own test command:
+own test command. The file does not need to be committed:
 
 ```sh
 mkdir -p .jackstay
@@ -84,6 +86,16 @@ In a terminal, `jackstay run` follows the run and asks you at the gate:
 ```
 gate review.1: [a]pprove [r]eject [v]iew [d]etach >
 ```
+
+This workflow changes nothing, so the gate shows an empty diff: it is a
+first check that your tests, the gate and the record work. Without a
+terminal (in a script), `run` prints the run's ID and returns at once.
+
+Commands get a reduced environment: `PATH`, `HOME`, `USER`, `SHELL`,
+`LANG`, `LC_*`, `TMPDIR` and `TZ` from the shell that ran `jackstay run`.
+If your tests need more (`GOCACHE`, `GOFLAGS`, `NODE_ENV`), name them in
+the workflow's `env.pass`. When a stage fails, `jackstay show <run>` prints
+its output and the end of its stderr.
 
 The run works in its own git worktree on a branch `jackstay/<slug>-<id>`;
 your checkout, index and current branch are never touched. Data lives in

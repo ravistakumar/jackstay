@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -537,4 +538,55 @@ func TestClaudePathLeavesOutWhatAnAgentCouldWrite(t *testing.T) {
 	if !slices.Contains(env, "PATH=/usr/bin:/bin") {
 		t.Fatalf("the agent's environment %q, want PATH=/usr/bin:/bin", env)
 	}
+}
+
+// The agent's PATH is always set explicitly, from the PATH the agent would
+// otherwise get: with no env.json that is the one the shim passes on, this
+// process's, which is sanitised too. A PATH none of whose entries is left
+// refuses the launch rather than handing over an empty or unsafe one.
+func TestClaudePathAlwaysSanitised(t *testing.T) {
+	prepare := func(t *testing.T, s *Supervisor, home string, spec engine.AttemptSpec) (shim.Launch, error) {
+		t.Helper()
+		dir := AttemptDir(home, agentRef)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return s.prepareAgent(agentRef, spec, dir)
+	}
+	t.Run("every entry left out", func(t *testing.T) {
+		s, home := newSupervisor(t)
+		spec, _, _, _ := claudeSetup(t, s, home)
+		tmp := t.TempDir()
+		setRunEnv(t, home, map[string]string{"TMPDIR": tmp, "PATH": filepath.Join(tmp, "bin") + ":" + filepath.Join(tmp, "other")})
+		if _, err := prepare(t, s, home, spec); !errors.Is(err, errNoStart) || !strings.Contains(err.Error(), "no entry of the agent's PATH") {
+			t.Fatalf("prepareAgent: %v, want a refusal", err)
+		}
+	})
+	t.Run("no env.json", func(t *testing.T) {
+		s, home := newSupervisor(t)
+		spec, _, _, _ := claudeSetup(t, s, home)
+		if err := os.Remove(envFile(home, agentRef.Run)); err != nil {
+			t.Fatal(err)
+		}
+		inData := filepath.Join(home, "bin")
+		t.Setenv("PATH", inData+":/usr/bin:/bin")
+		l, err := prepare(t, s, home, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := l.EnvSet["PATH"]; !ok || got != "/usr/bin:/bin" {
+			t.Fatalf("env_set PATH %q (%v), want /usr/bin:/bin", got, ok)
+		}
+	})
+	t.Run("nothing left out", func(t *testing.T) {
+		s, home := newSupervisor(t)
+		spec, _, _, _ := claudeSetup(t, s, home)
+		l, err := prepare(t, s, home, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.EnvSet["PATH"]; got != "/usr/bin:/bin" {
+			t.Fatalf("env_set PATH %q, want /usr/bin:/bin", got)
+		}
+	})
 }

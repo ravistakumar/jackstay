@@ -437,10 +437,11 @@ would:
 
 Other steps are `{"sleep": "200ms"}`, `{"exit": 3}`, `{"crash": true}`,
 `{"emit": {...}}` (an event of the agent's stream) and `{"wait_file":
-"path"}`. A stage whose agent completes `failed` or `blocked` fails, and
-goes to its `on_fail` stage or fails the run. An agent that stops without
-completing, exits non-zero, crashes or is lost is resumed instead (next
-section). With a script per attempt (`implement.1.1.json`,
+"path"}`. A stage whose agent completes `failed` fails, and goes to its
+`on_fail` stage or fails the run; one that completes `blocked` asks a
+person (see "Questions, results and budgets" below). An agent that stops
+without completing, exits non-zero, crashes or is lost is resumed instead
+(next section). With a script per attempt (`implement.1.1.json`,
 `implement.1.2.json`, …) you can try that too: an `{"emit": {"kind":
 "turn_ended", "reason": "transient"}}` step followed by `{"exit": 1}` is a
 transient failure, and `"reason"` can also be `limit` (with `"reset_at"`,
@@ -460,7 +461,8 @@ and Codex once they run), so the agent keeps what it had done and read:
 | Its usage limit ran out | Waits until the limit resets (the time the agent gave, else 15 min, doubling up to 2 h when it happens again in a row), then resumes. Does not count toward the 3. |
 | It could not resume its session | Starts a new session with the stage's prompt. Counts toward the 3. |
 | It is not logged in | Fails the run at once: `log in to <runner>, then jackstay retry`. |
-| Its turn ended on its budget | Fails the stage (class `budget`) and the run, without following `on_fail`; raise the stage's `budget_usd` or `jackstay retry`. |
+| Its turn ended on its budget | Opens a budget gate and waits: `jackstay decide <gate> extend` doubles the visit's budget and resumes the session; `stop` fails the stage (class `budget`), which follows `on_fail`. Does not count toward the 3. |
+| It asked a question (or completed `blocked`) and the question is still open | Waits for the answer, without a nudge; the answer resumes the session (next section). |
 | It could not be started at all (an unknown runner, a missing file) | Fails the run at once. |
 
 The wait shows in `status`, under the stage (and on its own line in the
@@ -485,6 +487,121 @@ started has exited, so two agents never work in the worktree at once. The
 wait is in the journal, so it survives the daemon stopping: a restarted
 daemon resumes on time, or at once if the time has passed.
 
+### Questions, results and budgets
+
+**An agent can ask a person.** `jackstay_ask_human` opens a gate of kind
+`question`, named `<stage>.<visit>.q<n>`. The agent's call waits for the
+answer (up to its `wait_seconds`, at most 600); a person answers with
+`jackstay answer`, from any terminal, or at `attach`'s prompt:
+
+```
+$ jackstay gates
+implement.1.q1  run_01m95v6qsa0f661ett1eg3779z  question  db1a41f9edf1a62a609821afcce6817554493a3303e949dbcd7a8d7f5fad1e80  english,french
+  asks: Greet in English or French?
+    1) english
+    2) french
+  jackstay answer implement.1.q1 english|french
+$ jackstay status run_01m95v6qsa0f661ett1eg3779z
+…
+ ⏸ implement.1    agent    active    exit 0  25ms  open: jackstay answer implement.1.q1 english|french
+   asks: Greet in English or French?
+     1) english
+     2) french
+ · review         agent    pending
+$ jackstay answer implement.1.q1 --choice 1
+answered implement.1.q1 (run run_01m95v6qsa0f661ett1eg3779z)
+```
+
+Answered while the call waits, the agent gets the answer in the same
+turn. If its turn ended first (it stopped waiting, or exited), the
+attempt is *parked* on the question: no nudge, nothing counted, no timer.
+The answer then resumes the same session, with a prompt that carries it:
+
+```
+You are working in jackstay run run_01m95v6qsa0f661ett1eg3779z, stage "implement", visit 1.
+
+A person answered your question.
+
+Question: Greet in English or French?
+
+Answer: english
+
+Continue the stage with this answer. When you are finished call
+jackstay_complete with status done, blocked or failed.
+```
+
+Every answer of the visit is also in later attempts' `jackstay_context`.
+An agent that fails while its question is open (it crashed, say) is
+resumed as usual, but only once the question is answered. Cancelling the
+run, or the stage ending anyway, withdraws an open question.
+
+**`blocked` asks too.** An agent that completes `blocked` opens a question
+gate whose question is `blocked: <its summary>`; the answer resumes it the
+same way:
+
+```
+$ jackstay gates
+implement.1.q1  run_01m95v8csbgt3zt3qdrfvmzsw2  question  a7fb3e3efcaac14b6deafe82d9cc3683f5c869ac9b37c6265bceb9eb35311b11
+  asks: blocked: which file should say hello?
+  jackstay answer implement.1.q1 "<answer>"
+$ echo "hello.txt" | jackstay answer implement.1.q1 -
+answered implement.1.q1 (run run_01m95v8csbgt3zt3qdrfvmzsw2)
+```
+
+A question with options takes one of them, by its text or its number
+(`--choice N`); one without takes any text up to 16 KiB, `-` reading it
+from stdin.
+
+**A result can send the run back.** A stage with `result` and
+`on_result` goes back to the stage its result names, after its own work
+is committed: a review that completes with `verdict: changes_requested`
+sends the run back to `implement`. Each loop counts against the stage's
+`max_loops` (default 3, shared with `on_fail`); past it the run fails with
+a reason naming the loop, and rests for `jackstay retry`.
+
+**A stage the run comes back to continues its session**, unless it says
+`session: fresh`. Its next visit resumes the previous visit's session with
+a prompt saying why it is back: the result and summary that sent the run
+back and the artifacts written (`on_result`), the failing commands and
+the end of their output (`on_fail`), a rejection's comment (`on_reject`),
+or `jackstay retry`. The same text is the `feedback` of its
+`jackstay_context`, for a fresh session too:
+
+```
+You are back in jackstay run run_01m95v6qsa0f661ett1eg3779z, stage "implement", now visit 2.
+The session holds your earlier work on this stage; the worktree may have
+changed since.
+
+Stage visit review.1 sent the run back here with its result: verdict=changes_requested.
+
+Its summary:
+needs an exclamation mark
+
+It wrote the artifacts review; read them with jackstay_context.
+
+Do the stage again with this in mind. When you are finished call
+jackstay_complete with status done, blocked or failed.
+```
+
+**A budget asks before it stops the stage.** When an agent's turn ends on
+its budget (`budget_usd`), the visit waits on a gate of kind `budget`:
+
+```
+$ jackstay gates
+implement.1.a1.budget  run_01m95v8csbgt3zt3qdrfvmzsw2  budget  1bc24d6f088d968b3c5d2b09e4f56989e6e313e2c105ad73e054ce53150fa49b  extend,stop
+  asks: implement.1.a1's turn ended on its budget of $2: extend it to $4 and resume, or stop the stage?
+  jackstay decide implement.1.a1.budget extend|stop
+$ jackstay decide implement.1.a1.budget extend
+decided implement.1.a1.budget: extend (run run_01m95v8csbgt3zt3qdrfvmzsw2)
+```
+
+`extend` doubles the visit's budget (at most $10000), journals it as
+`budget.extended`, and resumes the session with it; `stop` fails the
+stage (class `budget`), which follows `on_fail` or fails the run.
+
+A `done` completion is refused until every artifact the stage `produces`
+has been written with `jackstay_artifact_write`.
+
 ### Mistakes are reported with the line and column
 
 ```
@@ -507,7 +624,8 @@ Commands:
   gates [--json] [run]                                       list open gates
   approve <gate> [--run RUN] [--comment TEXT]                approve a gate
   reject <gate> [--run RUN] --comment "<why>"                reject a gate
-  decide <gate> <choice> [--run RUN] [--comment TEXT]        answer a gate with one of its options (succeeded, failed, rerun)
+  decide <gate> <choice> [--run RUN] [--comment TEXT]        answer a gate with one of its options (succeeded, failed, rerun; extend, stop)
+  answer <gate> <text|-> [--run RUN] [--choice N]            answer an agent's question
   show [--json] <run>                                        show a run and its attempts
   diff [--raw] <run> [gate]                                  print a gate's patch, or the run's change so far
   log [--raw] <run>                                          print a run's journal
@@ -712,7 +830,11 @@ review.1  run_01m94zzae7338mqszeq4h7s5pk  approval  e67b85ef28168a232588e0f52a06
 ```
 
 `approval` gates come from gate stages. `ambiguous` gates come from a
-run-once stage whose outcome a crash left unknown (see `decide`). With no
+run-once stage whose outcome a crash left unknown (see `decide`).
+`question` gates are an agent's questions, and `budget` gates an agent
+stage's budget running out; for these `gates` also prints what they ask,
+the options, numbered, and the command that answers them (see "Questions,
+results and budgets"). With no
 gate open, `gates` prints nothing on stdout and `no open gates` on stderr.
 
 ### approve, reject
@@ -770,6 +892,34 @@ jackstay approve: gate deploy.1.a1 takes succeeded, failed or rerun, not approve
 $ jackstay decide deploy.1.a1 rerun --comment "the deploy script is safe to repeat"
 decided deploy.1.a1: rerun (run run_01m94zzqm4rtn2a43b1jtvj7s0)
 ```
+
+Budget gates (`extend` or `stop`) are answered with `decide` too. A
+question is answered with `answer`; `decide` on one says so.
+
+### answer
+
+```
+jackstay answer <gate> <text|-> [--run RUN] [--choice N]
+```
+
+Answers an agent's question gate: with one of its options (as text, or
+its number with `--choice N` or as the text), or, for a question without
+options, with any text of at most 16 KiB (`-` reads it from stdin). The
+answer is bound to the question it answers: the CLI echoes the gate's
+digest, and an answer to a question that changed is refused. Like the
+other decisions it is refused inside an agent session.
+
+```
+$ jackstay answer implement.1.q1 green
+jackstay answer: gate implement.1.q1 takes english or french (or its number), not "green"
+usage: jackstay answer <gate> <text|-> [--run RUN] [--choice N]
+[exit 2]
+$ jackstay answer implement.1.q1 --choice 1
+answered implement.1.q1 (run run_01m95v6qsa0f661ett1eg3779z)
+```
+
+`attach` prompts at an open question even while the agent's turn runs:
+an option or its number, or free text; an empty line detaches.
 
 ### show
 
@@ -1146,14 +1296,13 @@ such processes in the step itself.
 
 Stated plainly, so you do not go looking:
 
-- **Claude Code and Codex.** Agent stages run, but only with the scripted
-  fake runner (`runner: fake`); a run whose agent would use `claude` or
-  `codex` is refused. Those adapters come next, then questions to a
-  person (`jackstay_ask_human`, and a gate for `blocked`), `result`
-  and `on_result`, and the default spec → implement → verify → review
-  pipeline: milestone 2, in progress. The design is in
+- **Claude Code and Codex.** Agent stages run, with questions, results,
+  loops and budget gates, but only with the scripted fake runner
+  (`runner: fake`); a run whose agent would use `claude` or `codex` is
+  refused. Those adapters come next, then the default spec → implement →
+  verify → review pipeline: milestone 2, in progress. The design is in
   [design.md](design.md).
-- `doctor`, `clean`, `answer` and `retry --fresh` (M2). `jackstay init`
+- `doctor`, `clean` and `retry --fresh` (M2). `jackstay init`
   exists, but the workflow it writes uses `claude` and `codex`, whose
   runners are not supported yet, so `jackstay run` refuses it.
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).

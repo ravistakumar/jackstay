@@ -205,34 +205,34 @@ and a gate stage's gate `approve.1`.
 | `run.cancelled` | `{}` |
 | `run.completed` | `{head}` |
 | `command.rejected` | `{command, reason, code}` |
-| `stage.entered` | `{kind, from{stage, visit, reason}, input_commit}` |
+| `stage.entered` | `{kind, from{stage, visit, reason, class}, input_commit}`; `from` names the stage visit a loop or retry came from: `reason` is the failure's reason (with `class`) for an `on_fail` or `on_reject` loop, `result` for an `on_result` loop, `retried` for `jackstay retry` |
 | `stage.succeeded` | `{output_commit}` |
-| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `agent_blocked`, `lost` (an accepted completion, then lost) or `budget` (its turn ended on its budget) |
-| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, resume_prompt, policy{access, network, shell, budget_usd}, prompt, preamble, script, produces, artifacts, result}, runner, model, harness, prompt, preamble, resume_prompt, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. A resumed agent attempt has `spec.resume` true, `spec.session` the session it continues, and `spec.resume_prompt` (and the top-level `resume_prompt`), the digest of the blob that is its whole prompt; `spec.prompt` stays the stage's prompt. `resume_of` names the attempt it follows (a resume, a nudge or a fresh start). |
+| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `lost` (an accepted completion, then lost) or `budget` (its turn ended on its budget and a person chose `stop`) |
+| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, resume_prompt, policy{access, network, shell, budget_usd}, prompt, preamble, script, produces, artifacts, result, feedback}, runner, model, harness, prompt, preamble, resume_prompt, feedback, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. A resumed agent attempt has `spec.resume` true, `spec.session` the session it continues, and `spec.resume_prompt` (and the top-level `resume_prompt`), the digest of the blob that is its whole prompt; `spec.prompt` stays the stage's prompt. `resume_of` names the attempt it follows (a resume, a nudge or a fresh start), or, for the first attempt of a visit that continues the stage's session, the latest attempt of the previous visit. `spec.feedback` (and the top-level `feedback`) is the digest of the visit's feedback text, for a visit after the first. |
 | `attempt.started` | `{shim_pid}` |
 | `attempt.session_bound` | `{native_session, model, version, warning}`: the agent's session, once per attempt. `warning` says when it is not the session the attempt asked for. |
 | `attempt.progress` | `{offset, usage{input_tokens, output_tokens, cost_usd}}` |
 | `attempt.tool_requested` | `{out_seq, tool, args, args_blob`*ref*`, call_id, error}`, with cause `out:<attempt>/<out_seq>`: the agent's tool call spooled as `out/<out_seq>` in the attempt directory. `out_seq` counts from 1 per attempt with no gaps. `args` is the call's arguments, a JSON object; arguments over 262,144 bytes are stored as a blob named by `args_blob` instead. A spool file that is not a valid request is recorded with `tool` `""` and the reason in `error`. For `jackstay_artifact_write` the content is stored as a blob named by `content_blob`, and `args` keeps only `{name}`. |
 | `attempt.tool_answered` | `{out_seq, answer}`: `answer` is the reply written to `in/<out_seq>`, without its `v` and `seq`: `{ok, result}` or `{ok: false, error{code, message}}` |
-| `attempt.parked` | `{gate}` |
+| `attempt.parked` | `{gate}`: an agent attempt ended with a question gate of its visit open (or its completion `blocked`), or on its budget with a budget gate open; the visit waits on the gate |
 | `attempt.completed` | `{out_seq, status, summary, result}`: the agent's accepted `jackstay_complete` call `out_seq`; `status` is `done`, `blocked` or `failed`, `result` the stage's result fields |
 | `attempt.cancel_requested` | `{reason}` |
 | `attempt.exited` | `{code, signal, offset, stdout`*ref*`, turn_ended, usage, reset_at}`; for an agent, `turn_ended` is why its turn ended, as its stream said, `usage` what it used in all, and `reset_at` (RFC 3339) when a usage limit resets, if the agent said |
 | `attempt.lost` | `{reason, cannot_start}`; `cannot_start` is true when the attempt can never start (a blob missing, an unknown runner), so it is not retried |
-| `attempt.retry_scheduled` | `{mode, at, count, class, reason, fresh}`, on an agent attempt that ended without done, before the next attempt of its visit: `mode` is `resume` (counted, `count` from 1 to 3 in the visit), `nudge` (`count` 1) or `limit` (`count` is the number of usage limits in a row); `at` (RFC 3339) is when the next attempt is due; `class` and `reason` say why; `fresh` that the next attempt starts a new session. At most one per attempt, on the visit's latest attempt. |
-| `gate.opened` | `{gate, kind, subject{kind, digest, manifest`*ref*`}, options, prompt, expires}` |
-| `gate.decided` | `{gate, choice, seen, comment}` |
+| `attempt.retry_scheduled` | `{mode, at, count, class, reason, gate, fresh}`, on an agent attempt that ended without done, before the next attempt of its visit: `mode` is `resume` (counted, `count` from 1 to 3 in the visit), `nudge` (`count` 1), `limit` (`count` is the number of usage limits in a row), `answer` (a question gate's answer resumes the session; not counted) or `budget` (a budget gate's `extend`; not counted); `gate` names the gate for `answer` and `budget`; `at` (RFC 3339) is when the next attempt is due; `class` and `reason` say why; `fresh` that the next attempt starts a new session. At most one per attempt, on the visit's latest attempt. |
+| `gate.opened` | `{gate, kind, subject{kind, digest, manifest`*ref*`}, options, prompt, out_seq, expires}`; `kind` is `approval`, `ambiguous`, `question` or `budget`. A question gate's `prompt` is the question (`blocked: <summary>` for a blocked completion), `options` its options (`null` when the answer is free text) and `out_seq` the tool call that asked it; a budget gate's options are `extend` and `stop`, and its `prompt` names the budget and what `extend` gives |
+| `gate.decided` | `{gate, choice, seen, comment}`; for a question gate `choice` is the answer: an option, or free text of at most 16 KiB |
 | `gate.expired` | `{gate}` |
 | `gate.superseded` | `{gate}` |
-| `effect.requested` | `{kind, params{path, branch, base, message, input_commit, show, head, results{<stage>: {attempt, code, stdout`*ref*`}}, artifacts}, try}`; `artifacts` (artifact name → *ref*) is what a gate material effect shows |
-| `effect.succeeded` | `{result{path, sha, empty, digest, manifest`*ref*`}, reconciled}` |
+| `effect.requested` | `{kind, params{path, branch, base, message, input_commit, show, head, results{<stage>: {attempt, code, stdout`*ref*`}}, artifacts, missing, feedback}, try}`; `artifacts` (artifact name → *ref*) is what a gate material effect shows, `missing` the artifacts it names that no stage wrote. Kind `feedback` (effect `<stage>.<visit>.feedback`, before the first attempt of an agent stage visit after the first) has `params.feedback{stage, visit, origin, from, class, reason, commands, attempt, code, signal, output`*ref*`, result, summary, artifacts}`: `origin` is `on_fail`, `on_result`, `on_reject`, `retry` or `return` |
+| `effect.succeeded` | `{result{path, sha, empty, digest, manifest`*ref*`, prompt}, reconciled}`; for a feedback effect `digest` is the feedback text's blob and `prompt` the blob of the prompt that continues the stage's session |
 | `effect.failed` | `{error, retryable}` |
 | `effect.ambiguous` | `{evidence}` |
 | `effect.resolved` | `{as, gate}` |
 | `artifact.recorded` | `{name, blob`*ref*`, out_seq}`; `out_seq` is the agent's tool call that wrote it |
 | `note.added` | `{text, out_seq}`; `out_seq` as for `artifact.recorded` |
 | `budget.exceeded` | `{scope, dim, limit, used}` |
-| `budget.extended` | `{limit, gate}` |
+| `budget.extended` | `{limit, gate}`: a person chose `extend` at budget gate `gate`; `limit` (USD) is the visit's new budget |
 
 Members marked `omitempty` in `engine/event.go` are omitted when empty
 or zero; the others are always present, even when empty. The run
@@ -302,7 +302,8 @@ reference, is tampering.
 - UTF-8 JSON, no insignificant whitespace, object keys sorted at every
   level, no HTML escaping, exactly one trailing LF;
 - members: `artifacts` (name → blob reference: the artifacts the gate
-  shows, at their latest version; empty when it shows none), `base` and
+  shows, at their latest version; empty when it shows none), `missing`
+  (the artifacts it names that are not written, sorted; omitted when none), `base` and
   `head` (full commit SHAs), `diff` (present when the gate shows `diff`:
   `{behind, conflicts, numstat: [{added, binary, deleted, old_path, path}],
   patch}`, where `patch` is a blob reference of type `text/x-diff`),
@@ -322,6 +323,11 @@ For example, shown wrapped:
 An ambiguity gate (a lost run-once attempt) has
 `{kind: "attempt", digest}`, where `digest` is the SHA-256 of
 `attempt` NUL `<run>` NUL `<attempt id>` NUL `lost`, and no manifest.
+A question gate has `{kind: "question", digest}` and a budget gate
+`{kind: "budget", digest}`. A question gate's digest is the SHA-256 of `question` NUL `<run>` NUL
+`<gate>` NUL `<question>` NUL and each option followed by NUL; a budget
+gate's is the SHA-256 of `budget` NUL `<run>` NUL `<gate>` NUL `<limit in
+cents>` NUL. Neither has a manifest.
 
 A decision, `gate.decided.seen`, MUST equal the gate's `subject.digest`:
 bare lowercase hex, with no `sha256:` prefix.
@@ -387,12 +393,13 @@ failure. The checks, in order:
 4. **Blobs.** Exactly these fields are read as blob references:
    `run.created` `workflow_blob`, `env_digest` and `files.*`;
    `attempt.requested` `spec.artifacts.*`, `spec.prompt`,
-   `spec.preamble`, `spec.script`, `spec.resume_prompt`, `prompt`,
-   `preamble` and `resume_prompt`;
+   `spec.preamble`, `spec.script`, `spec.resume_prompt`,
+   `spec.feedback`, `prompt`, `preamble`, `resume_prompt` and `feedback`;
    `attempt.exited` `stdout`; `attempt.tool_requested` `args_blob` and
    `content_blob`; `gate.opened` `subject.manifest`; `effect.requested`
-   `params.results.*.stdout` and `params.artifacts.*`;
-   `effect.succeeded` `result.manifest`; `artifact.recorded` `blob`; and inside each intact manifest (up to
+   `params.results.*.stdout`, `params.artifacts.*` and
+   `params.feedback.output`; `effect.succeeded` `result.manifest` and
+   `result.prompt`; `artifact.recorded` `blob`; and inside each intact manifest (up to
    1 MiB), `artifacts.*`, `diff.patch` and `results.*.stdout`. Anything
    else in a record, even if it looks like a reference, is not checked. A
    listed field that is absent or JSON `null` is skipped; one that holds
@@ -482,7 +489,11 @@ ledger's anchors and seal.
   `params.artifacts`, `out_seq` on `artifact.recorded` and `note.added`,
   `attempt.retry_scheduled`, `resume_prompt` on `attempt.requested`,
   `attempt.exited` `reset_at`, `attempt.lost` `cannot_start`, class
-  `budget`)
+  `budget`; and from 4c `attempt.parked`, retry modes `answer` and
+  `budget` with `gate`, question and budget gates with `out_seq`,
+  `budget.extended`, `feedback` on `attempt.requested`, the `feedback`
+  effect and `result.prompt`, manifest `missing`, `from.class`; class
+  `agent_blocked` is gone)
   and the blob fields `verify` reads among them. A journal M1 wrote has
   none of them and verifies as before; the version stays 1 until the
   first release fixes it.

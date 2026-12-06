@@ -25,8 +25,7 @@ once it does, and the journal format is versioned on its own
   `jackstay_complete`), journaling `note.added`, `artifact.recorded` and
   `attempt.completed`, and refusing a call it cannot accept. A stage
   succeeds when its agent completes `done` and exits 0; when it completes
-  `failed` or `blocked` it fails with a class naming why (`agent_failed`,
-  `agent_blocked`) and follows `on_fail`.
+  `failed` it fails (class `agent_failed`) and follows `on_fail`.
 - An agent attempt that ends without `done` is resumed in the same session
   rather than failed: after a crash, a lost shim, a non-zero exit, a
   timeout or an error, after 10 s, 1 min and 5 min, at most 3 times per
@@ -35,13 +34,37 @@ once it does, and the journal format is versioned on its own
   limit waits for its reset (or 15 min doubling to 2 h) without counting;
   a session that cannot be resumed is started afresh. A missing login
   fails the run with `log in to <runner>, then jackstay retry`; a turn
-  that ended on its budget fails the stage (class `budget`) and the run.
+  that ended on its budget opens a budget gate (below).
   Every wait is journaled as `attempt.retry_scheduled` with the time it
   ends, so it survives a restart; `status` and `attach` show it. A resumed
   attempt starts only once the previous one's `child.lock` is free. The
   journal format (still version 1) adds `attempt.retry_scheduled`,
   `resume_prompt` on `attempt.requested` (checked by `verify`),
   `attempt.exited` `reset_at` and `attempt.lost` `cannot_start`.
+- An agent can ask a person: `jackstay_ask_human` opens a question gate
+  (`<stage>.<visit>.q<n>`, options or free text) and waits up to
+  `wait_seconds`; `jackstay answer <gate> <answer>` (or `--choice N`, or
+  `-` for stdin), `attach`, `gates` and `status` answer and show it. An
+  answer while the agent waits reaches it in the same turn; an agent whose
+  turn ended with its question open is parked (`attempt.parked`, no
+  nudge), and the answer resumes its session with the question and answer
+  in the prompt. A `blocked` completion asks its summary the same way.
+  Open questions are superseded when their visit ends.
+- `on_result` loops: an agent's result can send the run back to an earlier
+  stage, counted with `on_fail` against `max_loops`. A later visit of an
+  agent stage continues its session by default (`session: fresh` starts a
+  new one) and is told why it is back: a `feedback` effect stores the
+  reason (the result and summary, the failure, a failed command's output
+  tail) for `context.json` and for the prompt that continues the session.
+- A turn that ends on its budget opens a budget gate: `extend` doubles the
+  budget (at most 10000 USD) and resumes the session, `stop` fails the
+  stage (class `budget`, which follows `on_fail`). `jackstay_complete
+  {done}` is refused until every artifact the stage produces is written,
+  and approval gates list unwritten artifacts. The journal format (still
+  version 1) adds `attempt.parked`, retry modes `answer` and `budget`,
+  `budget.extended`, the `feedback` effect, `feedback` on
+  `attempt.requested` and manifest `missing`; class `agent_blocked` is
+  gone.
 - The supervisor launches an agent attempt through its runner (writing
   `prompt.md`, `context.json` and the artifacts it needs into the attempt
   directory), decodes its stream into the session, usage and turn end,

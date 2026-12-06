@@ -94,7 +94,14 @@ func readJSONFile(t *testing.T, name string, v any) {
 func TestClaudeAttemptRuns(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "planted")
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "planted")
-	s, home := newSupervisor(t)
+	// The data directory is a link the test makes itself, so that its real
+	// path differs from its name on every system (a temporary directory is
+	// under a linked /var on macOS, but not on Linux).
+	dataLink := filepath.Join(t.TempDir(), "data-link")
+	if err := os.Symlink(t.TempDir(), dataLink); err != nil {
+		t.Fatal(err)
+	}
+	s, home := newSupervisorAt(t, dataLink)
 	spec, work, agentHome, planted := claudeSetup(t, s, home)
 	var k sink
 	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {

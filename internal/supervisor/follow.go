@@ -29,8 +29,18 @@ import (
 // reported whole with an exit). It returns nil once the end was reported, ctx's error when
 // ctx is done first, and another error only when the directory cannot be
 // read.
-func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir string, from engine.Cursor, sink engine.Sink) error {
+func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, dir string, from engine.Cursor, sink engine.Sink) error {
 	out := &tail{path: filepath.Join(dir, shim.StdoutFile), scanned: from.Offset, lineEnd: from.Offset}
+	var agent *agentStream
+	if spec.Kind == engine.AttemptKindAgent {
+		var err error
+		if agent, err = s.newAgentStream(spec, dir, from.Offset); errors.Is(err, errNoStart) {
+			// Followed without decoding: the end is still reported.
+			s.opt.Logf("supervisor: %s: the output is not decoded: %v", filepath.Base(dir), err)
+		} else if err != nil {
+			return err
+		}
+	}
 	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1}
 	reported, lastAt := from.Offset, time.Now()
 	var swept time.Time
@@ -55,7 +65,17 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 			if err := s.drainSpool(ref, sp, sink, true); err != nil {
 				return err
 			}
-			return s.reportExit(ref, dir, v.Exit, sink)
+			if agent != nil {
+				obs, _, err := agent.poll()
+				if err != nil {
+					return err
+				}
+				for _, o := range obs {
+					sink.Observe(s.obs(ref, o))
+				}
+				agent.finish(v.Exit)
+			}
+			return s.reportExit(ref, dir, v.Exit, agent, sink)
 		case shim.NotStarted:
 			// The claim is gone: the directory was removed under us.
 			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonDirRemoved}))
@@ -71,12 +91,22 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 			// The shim died, but something it started still runs and
 			// may still write output: keep following it until it ends.
 		}
-		end, err := out.lastLineEnd()
-		if err != nil {
+		var end int64
+		var usage engine.Usage
+		if agent != nil {
+			obs, e, err := agent.poll()
+			if err != nil {
+				return err
+			}
+			for _, o := range obs {
+				sink.Observe(s.obs(ref, o))
+			}
+			end, usage = e, agent.usage
+		} else if end, err = out.lastLineEnd(); err != nil {
 			return err
 		}
 		if now := time.Now(); end > reported && now.Sub(lastAt) >= s.opt.ProgressEvery {
-			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsProgress, Offset: end}))
+			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsProgress, Offset: end, Usage: usage}))
 			reported, lastAt = end, now
 		}
 		if now := time.Now(); now.Sub(swept) >= s.sweepEvery {
@@ -101,8 +131,9 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 }
 
 // reportExit reports the end recorded in exit.json: exited, with stdout.log
-// put in the blob store, or lost if the child never ran.
-func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit, sink engine.Sink) error {
+// put in the blob store (and, for an agent, its usage and why its turn
+// ended), or lost if the child never ran.
+func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit, agent *agentStream, sink engine.Sink) error {
 	if e.ExitCode == -1 {
 		reason := e.Error
 		if reason == "" {
@@ -128,13 +159,17 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 	if err != nil {
 		return fmt.Errorf("supervisor: storing the output of %s: %w", filepath.Base(dir), err)
 	}
-	sink.Observe(s.obs(ref, engine.Observation{
+	o := engine.Observation{
 		Kind:   engine.ObsExited,
 		Code:   e.ExitCode,
 		Signal: e.Signal,
 		Offset: out.Size,
 		Stdout: &out,
-	}))
+	}
+	if agent != nil {
+		o.TurnEnded, o.Usage = agent.turn, agent.usage
+	}
+	sink.Observe(s.obs(ref, o))
 	return nil
 }
 

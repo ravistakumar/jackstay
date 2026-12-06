@@ -179,6 +179,7 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 		Effects:    effects.New(effects.Options{Blobs: blobs, GitTemp: gitTemp, Worktrees: filepath.Join(home, "worktrees"), Logf: opt.Logf}),
 		Now:        opt.Now,
 		Logf:       opt.Logf,
+		Blobs:      blobs,
 	})
 }
 

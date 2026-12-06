@@ -207,8 +207,10 @@ func TestSpoolBadFilesReportedOnce(t *testing.T) {
 func TestSpoolLongArgsGoToABlob(t *testing.T) {
 	s, home := newSupervisor(t)
 	att := AttemptDir(home, ref)
-	args, _ := json.Marshal(map[string]string{"name": "spec", "content": strings.Repeat("<", engine.MaxInlineArgs/6+10)})
-	b, _ := json.Marshal(mcp.Request{V: 1, Seq: 1, Tool: "jackstay_artifact_write", Args: args})
+	// (An artifact write's content goes to a blob of its own: see
+	// TestAgentAttemptRuns.)
+	args, _ := json.Marshal(map[string]string{"text": strings.Repeat("<", engine.MaxInlineArgs/6+10)})
+	b, _ := json.Marshal(mcp.Request{V: 1, Seq: 1, Tool: "jackstay_note", Args: args})
 	if err := mailbox.PublishFlat(filepath.Join(att, mcp.OutDir), mcp.SpoolName(1), b); err != nil {
 		t.Fatal(err)
 	}

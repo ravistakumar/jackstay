@@ -117,6 +117,12 @@ func (s *Supervisor) readSpoolFile(sp *spoolTail, final bool) (engine.Observatio
 		return bad("the arguments: %v", err)
 	}
 	o := engine.Observation{Kind: engine.ObsTool, OutSeq: sp.next, Tool: r.Tool, CallID: r.CallID, At: r.At}
+	if r.Tool == mcp.ToolArtifactWrite {
+		// The content goes to the blob store and the journal names it.
+		if args, o.ContentBlob, err = s.artifactContent(args); err != nil {
+			return o, false, err
+		}
+	}
 	if len(args) <= engine.MaxInlineArgs {
 		o.Args = args
 		return o, true, nil

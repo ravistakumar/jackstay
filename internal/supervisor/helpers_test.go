@@ -17,6 +17,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // When envTestMain is set, the test binary acts as the jackstay binary, so
@@ -39,6 +40,14 @@ func TestMain(m *testing.M) {
 			}
 			syscall.Exec("/bin/sh", []string{"sh", "-c", os.Args[2]}, os.Environ())
 			os.Exit(4)
+		}
+		if len(os.Args) >= 2 && os.Args[1] == "fake-agent" {
+			// The fake agent of an agent attempt, and the tool server its
+			// tool steps start (the test binary is its os.Executable).
+			os.Exit(runner.FakeMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		}
+		if len(os.Args) >= 2 && os.Args[1] == "mcp" {
+			os.Exit(mcp.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 		if len(os.Args) == 5 && os.Args[1] == "spool" {
 			// A tool server's spooled call: out/<seq> in attempt dir

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -29,6 +30,9 @@ type Options struct {
 	ProgressEvery time.Duration
 	// Logf receives diagnostics. Nil discards them.
 	Logf func(string, ...any)
+	// Runners makes the runner of an agent attempt, by the runner's name.
+	// Nil means the fake runner alone, run by Exe.
+	Runners map[string]RunnerFor
 }
 
 // The defaults of Options and of launch.json.
@@ -55,8 +59,8 @@ const (
 	ReasonDirRemoved = "attempt directory removed"
 )
 
-// Supervisor runs command attempts in detached shims and follows them. It
-// implements engine.Supervisor and is safe for concurrent use.
+// Supervisor runs command and agent attempts in detached shims and follows
+// them. It implements engine.Supervisor and is safe for concurrent use.
 type Supervisor struct {
 	opt Options
 	// grace is launch.json's grace_ms; tests shorten it.
@@ -92,6 +96,9 @@ func New(opt Options) *Supervisor {
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
 	}
+	if opt.Runners == nil {
+		opt.Runners = defaultRunners(opt.Exe)
+	}
 	return &Supervisor{
 		opt:        opt,
 		grace:      [2]int{5000, 10000},
@@ -109,14 +116,24 @@ func New(opt Options) *Supervisor {
 // (and returns ctx's error, leaving the attempt running). It is idempotent
 // per ref: for an attempt that was started before, it starts nothing and
 // reports what it finds, from the start.
+//
+// An agent attempt is launched through its runner (Options.Runners): the
+// attempt directory gets the runner's files, prompt.md, context.json and
+// the artifacts the agent may read before the shim starts. One that can
+// never start (a blob missing, an unknown runner) is reported lost. Its
+// output is decoded by the runner's decoder, which adds the session it
+// binds, its usage and why its turn ended to what is reported.
 func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, sink engine.Sink) error {
-	if spec.Kind != engine.AttemptKindCommand {
+	if spec.Kind != engine.AttemptKindCommand && spec.Kind != engine.AttemptKindAgent {
 		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost,
 			Reason: fmt.Sprintf("attempt kind %q is not supported", spec.Kind)}))
 		return nil
 	}
 	dir := AttemptDir(s.opt.Home, ref)
-	if err := s.launch(ref, spec, dir); err != nil {
+	if err := s.launch(ref, spec, dir); errors.Is(err, errNoStart) {
+		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: err.Error()}))
+		return nil
+	} else if err != nil {
 		return err
 	}
 	st, err := s.awaitClaim(ctx, dir)
@@ -129,7 +146,7 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 	delete(s.launched, dir)
 	s.mu.Unlock()
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
-	return s.follow(ctx, ref, dir, engine.Cursor{}, sink)
+	return s.follow(ctx, ref, spec, dir, engine.Cursor{}, sink)
 }
 
 // launch writes launch.json and starts a shim, unless the attempt has been
@@ -159,7 +176,13 @@ func (s *Supervisor) launch(ref engine.AttemptRef, spec engine.AttemptSpec, dir 
 	if err := mkdirDurable(dir); err != nil {
 		return err
 	}
-	if err := shim.WriteJSONAtomic(dir, shim.LaunchFile, s.launchFor(ref, spec)); err != nil {
+	l := s.launchFor(ref, spec)
+	if spec.Kind == engine.AttemptKindAgent {
+		if l, err = s.prepareAgent(ref, spec, dir); err != nil {
+			return err
+		}
+	}
+	if err := shim.WriteJSONAtomic(dir, shim.LaunchFile, l); err != nil {
 		return fmt.Errorf("supervisor: %w", err)
 	}
 	pid, err := shim.Start(s.opt.Exe, dir)
@@ -219,7 +242,9 @@ func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, 
 // Reattach follows the attempt ref from the cursor from: it reports
 // started (the engine may never have journaled it; a repeat is dropped),
 // then progress past from.Offset and the tool calls past from.OutSeq, then
-// the end. An attempt that was never
+// the end. spec is the attempt's journaled spec: an agent's output before
+// from.Offset is fed to a new decoder again, unreported. An attempt that
+// was never
 // started is reported lost, after a cancel request has made sure that no
 // shim still on its way can start it. Like StartAttempt it blocks until the
 // end was reported or ctx is done. It must not run concurrently with
@@ -252,7 +277,7 @@ func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, spec e
 		return err
 	}
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
-	return s.follow(ctx, ref, dir, from, sink)
+	return s.follow(ctx, ref, spec, dir, from, sink)
 }
 
 // CancelAttempt asks the attempt's shim to stop its child, by creating the

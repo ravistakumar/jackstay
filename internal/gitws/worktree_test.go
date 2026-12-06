@@ -197,6 +197,29 @@ func TestEnsureWorktreeRecoversStaleRegistrationElsewhere(t *testing.T) {
 	}
 }
 
+// Recovering the run's own stale registration removes that one alone: the
+// user's worktree whose directory is missing stays registered.
+func TestEnsureWorktreeRecoversOnlyItsOwnStaleRegistration(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	mine := filepath.Join(t.TempDir(), "mine")
+	gitT(t, r.repo, "worktree", "add", "-q", "-b", "users-branch", mine)
+	if err := os.RemoveAll(mine); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(r.wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	moved := r.wt
+	moved.Path = filepath.Join(t.TempDir(), "run_01_moved")
+	if _, _, err := EnsureWorktree(t.Context(), r.repo, moved); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); !strings.Contains(out, "users-branch") {
+		t.Errorf("the user's stale registration was pruned:\n%s", out)
+	}
+}
+
 func TestEnsureWorktreeUsesEmptyLeftoverDirectory(t *testing.T) {
 	testEnv(t)
 	repo := initRepo(t)
@@ -827,15 +850,20 @@ func TestRemoveWorktreePrunesItsOwnMissingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The run's directory is gone too: its registration is the stale one that
-	// this call is for. git can only prune them together.
+	// this call is for. Only that one is removed: `git worktree prune` would
+	// drop the user's too, so it is not run.
 	if err := os.RemoveAll(r.wt.Path); err != nil {
 		t.Fatal(err)
 	}
 	if err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", true, r.wt.Branch, true); err != nil {
 		t.Fatal(err)
 	}
-	if out := gitT(t, r.repo, "worktree", "list", "--porcelain"); strings.Contains(out, "run_01") {
+	out := gitT(t, r.repo, "worktree", "list", "--porcelain")
+	if strings.Contains(out, "run_01") {
 		t.Errorf("the run's stale registration remains:\n%s", out)
+	}
+	if !strings.Contains(out, "users-branch") || !strings.Contains(out, "prunable") {
+		t.Errorf("the user's stale registration was pruned with the run's:\n%s", out)
 	}
 	if out := gitT(t, r.repo, "branch", "--list", r.wt.Branch); out != "" {
 		t.Errorf("branch kept: %s", out)

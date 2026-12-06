@@ -286,10 +286,7 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 		if !stale {
 			return "", false, err
 		}
-		if qerr := requireQuietRegistrations(common); qerr != nil {
-			return "", false, qerr
-		}
-		if _, perr := runListingAll(ctx, g, "worktree", "prune"); perr != nil {
+		if perr := pruneOwn(common, wt); perr != nil {
 			return "", false, perr
 		}
 	}
@@ -333,16 +330,47 @@ func raced(ctx context.Context, common string, wt Worktree) (bool, error) {
 // would prune is at wt's path or on wt's branch: the kind of leftover that
 // makes `worktree add` fail and that `worktree prune` clears.
 func hasStaleRegistration(common string, wt Worktree) (bool, error) {
+	regs, err := staleRegistrations(common, wt)
+	return len(regs) > 0, err
+}
+
+// staleRegistrations returns the prunable registrations that are wt's: those
+// whose recorded directory is wt.Path or whose HEAD names wt's branch.
+func staleRegistrations(common string, wt Worktree) ([]registration, error) {
 	regs, err := readRegistrations(common)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var res []registration
 	for _, r := range regs {
 		if r.prunable && ((r.raw != "" && samePath(r.raw, wt.Path)) || headRef(r.head) == "refs/heads/"+wt.Branch) {
-			return true, nil
+			res = append(res, r)
 		}
 	}
-	return false, nil
+	return res, nil
+}
+
+// pruneOwn removes the admin dirs of wt's own stale registrations, which is
+// what `git worktree prune` would do for them, and nothing else: a prune
+// also drops the registrations of the user's worktrees whose directories are
+// missing (an unmounted drive), which are not jackstay's to remove. Each
+// admin dir is a real directory under <common>/worktrees (readRegistrations
+// skips links) and RemoveAll does not follow links inside it.
+func pruneOwn(common string, wt Worktree) error {
+	regs, err := staleRegistrations(common, wt)
+	if err != nil {
+		return err
+	}
+	root := filepath.Join(common, "worktrees")
+	for _, r := range regs {
+		if filepath.Dir(r.admin) != root {
+			return fmt.Errorf("gitws: %s is not a worktree registration", r.admin)
+		}
+		if err := os.RemoveAll(r.admin); err != nil {
+			return fmt.Errorf("gitws: %w", err)
+		}
+	}
+	return nil
 }
 
 var refComponent = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
@@ -383,10 +411,10 @@ func DeleteRunRefs(ctx context.Context, repo, run string) error {
 
 // RemoveWorktree is `jackstay clean` for one run: it removes the worktree
 // (even with uncommitted changes, even if git has it locked), clears the run's
-// own stale registration if its directory was already gone, and deletes the
-// run's refs under refs/jackstay/<run>/. It prunes only for that registration
-// (see EnsureWorktree): the user's other worktrees with missing directories
-// are not its business. It is safe to call again. An invalid run is refused
+// own stale registration if its directory was already gone (removing that
+// admin dir alone, never a repository-wide prune: the user's other worktrees
+// with missing directories are not its business), and deletes the run's refs
+// under refs/jackstay/<run>/. It is safe to call again. An invalid run is refused
 // before anything is removed.
 //
 // With deleteBranch set it then deletes branch, but only if the branch is
@@ -429,19 +457,10 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 			return err
 		}
 	}
-	// Prune only to clear a leftover of this run: a prune also drops the
-	// registrations of the user's own worktrees whose directories are missing.
-	stale, err := hasStaleRegistration(common, Worktree{Path: path, Branch: branch})
-	if err != nil {
+	// Clear a leftover registration of this run, and only that: a `git
+	// worktree prune` would also drop the user's own stale registrations.
+	if err := pruneOwn(common, Worktree{Path: path, Branch: branch}); err != nil {
 		return err
-	}
-	if stale {
-		if err := requireQuietRegistrations(common); err != nil {
-			return err
-		}
-		if _, err := runListingAll(ctx, g, "worktree", "prune"); err != nil {
-			return err
-		}
 	}
 	if err := DeleteRunRefs(ctx, repo, run); err != nil {
 		return err

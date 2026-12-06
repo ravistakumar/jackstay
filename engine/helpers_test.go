@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // t0 is when every test run is created.

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // LogFile is the file under the data directory a spawned daemon's output is

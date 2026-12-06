@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // buildAttempt requests and starts build.1.a1 on a chain from startedChain.

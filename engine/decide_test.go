@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // sim drives the engine the way the actor will: Decide, append, fold, until

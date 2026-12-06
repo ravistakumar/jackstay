@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/failpoint"
-	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/id"
 )
 
 // Failpoints the daemon hits while it handles a command from the inbox. They

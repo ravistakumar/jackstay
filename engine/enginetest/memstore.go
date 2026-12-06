@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/id"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // ErrCrashed is what a MemStore that has gone down returns.

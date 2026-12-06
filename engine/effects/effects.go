@@ -7,11 +7,11 @@ import (
 	"log"
 	"strings"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/failpoint"
-	"github.com/jackstay-run/jackstay/internal/gitws"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // Options configure the executor New returns.

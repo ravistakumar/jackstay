@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // recentFor is how long a sealed run stays in `status` without --all.

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // Options configures a Supervisor.

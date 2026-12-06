@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // AttemptDir is the directory of the attempt ref under the data directory

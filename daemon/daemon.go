@@ -13,13 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/engine/effects"
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/gitws"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/mailbox"
-	"github.com/jackstay-run/jackstay/internal/supervisor"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine/effects"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
 // Defaults for Options.

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // Version is the protocol version written in the "v" field of every file.

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/id"
 )
 
 // steppingClock is a clock that moves on one millisecond with every reading,

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // follow polls the attempt directory dir until the attempt ends, reporting

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // ErrClosed is returned by an Engine that has been closed.

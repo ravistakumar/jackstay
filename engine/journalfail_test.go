@@ -7,9 +7,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/engine/enginetest"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine/enginetest"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // failingStore is a MemStore whose Anchor or Seal fails as a journal whose

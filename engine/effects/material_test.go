@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/engine/effects"
-	"github.com/jackstay-run/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine/effects"
+	"github.com/ravistakumar/jackstay/internal/blob"
 )
 
 // readBlob returns a blob's bytes, failing the test unless it is intact.

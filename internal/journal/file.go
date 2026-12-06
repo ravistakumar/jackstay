@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/failpoint"
-	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/id"
 )
 
 // Options says how Open treats a journal file and what its File writes.

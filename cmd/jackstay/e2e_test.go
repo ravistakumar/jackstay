@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // envE2E makes the test binary act as the jackstay binary when a test, the

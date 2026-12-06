@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/gitws"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // verifyCmd is `jackstay verify`: the checks of design appendix A, "What

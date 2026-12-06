@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/mailbox"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // fixtureWorkflow is the brief's workflow: build appends a line to

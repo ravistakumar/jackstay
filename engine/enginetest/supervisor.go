@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine"
 )
 
 // Script says how a pretend command behaves. The zero Script exits 0 at

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/mailbox"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // The environment a run gets: the allow-list, the workflow's pass and

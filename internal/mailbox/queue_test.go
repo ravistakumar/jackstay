@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/failpoint"
-	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/id"
 )
 
 // put places a file in dir/new the way a stranger with no regard for the

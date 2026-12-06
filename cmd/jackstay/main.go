@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/jackstay-run/jackstay/cli"
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/cli"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // version is the jackstay version, recorded by the daemon in the ledger.

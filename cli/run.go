@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/gitws"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // DefaultWorkflow is where `run` looks for the workflow, under the

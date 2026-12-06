@@ -3,7 +3,7 @@ package engine
 import (
 	"fmt"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // recover loads and starts every open run of the store.

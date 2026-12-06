@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 func TestCheckGateDecision(t *testing.T) {

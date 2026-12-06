@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
 )
 
 // commandTTL is how long a command stays valid: one read after its

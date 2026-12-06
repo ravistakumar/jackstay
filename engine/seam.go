@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // Observation kinds: what a supervisor saw happen to an attempt.

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/engine/enginetest"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine/enginetest"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // waitUntil polls cond until it holds, failing the test after 10s.

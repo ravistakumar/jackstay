@@ -6,15 +6,15 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jackstay-run/jackstay/cli"
-	"github.com/jackstay-run/jackstay/daemon"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/cli"
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/internal/shim"
 
 	// Every package that declares a failpoint, so that failpoint.Names
 	// lists them all. Most are imported anyway; the list is the contract.
-	_ "github.com/jackstay-run/jackstay/engine/effects"
-	_ "github.com/jackstay-run/jackstay/internal/journal"
-	_ "github.com/jackstay-run/jackstay/internal/mailbox"
+	_ "github.com/ravistakumar/jackstay/engine/effects"
+	_ "github.com/ravistakumar/jackstay/internal/journal"
+	_ "github.com/ravistakumar/jackstay/internal/mailbox"
 )
 
 // envMain makes the test binary act as the jackstay binary when the test, a

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // Status is a run's state (design appendix B).

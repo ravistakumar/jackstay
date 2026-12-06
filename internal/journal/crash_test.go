@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/id"
 )
 
 // The crash tests run this test binary again as a child (TestHelperChild),

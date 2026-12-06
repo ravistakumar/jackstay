@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackstay-run/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine"
 )
 
 // Without a terminal, attach prints the run's transitions so far and, at

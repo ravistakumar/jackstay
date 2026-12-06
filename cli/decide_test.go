@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/mailbox"
 )
 
 // Inside an agent session (JACKSTAY_AGENT=1) approve and reject refuse,

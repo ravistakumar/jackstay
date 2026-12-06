@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // AgentVar is the variable the harness sets in an agent's environment.

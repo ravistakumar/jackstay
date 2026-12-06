@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/shim"
-	"github.com/jackstay-run/jackstay/internal/supervisor"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
 // childLockWait is an attempt whose child has exited while a process the

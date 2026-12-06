@@ -3,7 +3,7 @@ package engine
 import (
 	"time"
 
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // NextWake returns the earliest time at which Decide would act on its own,

@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/failpoint"
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // fpAfterFork is hit right after the child starts, before child.json is

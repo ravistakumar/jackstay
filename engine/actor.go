@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // MaxSettleRounds caps how many times in a row the actor appends what Decide

@@ -1,3 +1,3 @@
-module github.com/jackstay-run/jackstay
+module github.com/ravistakumar/jackstay
 
 go 1.25.0

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
 )
 
 // Errors the package reports. Compare them with errors.Is.

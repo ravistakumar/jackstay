@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/engine/enginetest"
-	"github.com/jackstay-run/jackstay/internal/id"
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/engine/enginetest"
+	"github.com/ravistakumar/jackstay/internal/id"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // stranded is a run whose build attempt the journal calls running, in a

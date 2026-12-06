@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/jackstay-run/jackstay/engine"
-	"github.com/jackstay-run/jackstay/internal/failpoint"
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/failpoint"
 )
 
 // fpHelperEnv marks the re-executed test binary of TestEffectFailpoints; its

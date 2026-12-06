@@ -3,8 +3,8 @@ package engine
 import (
 	"fmt"
 
-	"github.com/jackstay-run/jackstay/internal/blob"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // Event types of a run's journal (design appendix B). Each has a payload

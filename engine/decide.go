@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackstay-run/jackstay/internal/journal"
-	"github.com/jackstay-run/jackstay/workflow"
+	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/workflow"
 )
 
 // MaxLostRetries is how many times a lost idempotent attempt is run again

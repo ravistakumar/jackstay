@@ -133,7 +133,8 @@ func Run(ctx context.Context, opt Options) error {
 }
 
 // start checks git, makes the inbox and replies directories, sweeps the
-// private git temp directory and opens the engine.
+// private git temp directory (a sweep that fails is logged, not fatal) and
+// opens the engine.
 func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 	if err := gitws.CheckVersion(context.Background()); err != nil {
 		return nil, err
@@ -145,13 +146,17 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 	}
 	// Harness git's private GIT_DIRs: under the data dir, which no agent
 	// may write, and emptied of what a killed daemon left there before any
-	// effect runs.
+	// effect runs. A sweep that fails is logged and the daemon goes on: a
+	// directory left behind is harmless (each operation makes its own with
+	// a fresh name), and a start that failed would write daemon.err, which
+	// stops the shims restarting a daemon. A cause is RemoveAll racing a git
+	// child of a killed daemon that is still writing in its directory.
 	gitTemp := gitws.PrivateTempDir(home)
 	if err := os.MkdirAll(gitTemp, 0o700); err != nil {
 		return nil, err
 	}
 	if err := gitws.SweepPrivate(gitTemp); err != nil {
-		return nil, err
+		opt.Logf("daemon: leftover private git directories stay: %v", err)
 	}
 	blobs := blob.New(home)
 	return engine.Open(context.Background(), engine.Options{

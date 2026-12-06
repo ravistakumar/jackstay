@@ -353,3 +353,59 @@ func TestPrivateGitDirsUnderHome(t *testing.T) {
 		t.Fatalf("tmp/git: %v %v", fi, err)
 	}
 }
+
+// A failure sweeping <home>/tmp/git is logged and the daemon starts anyway:
+// a leftover private GIT_DIR is harmless, and a start that failed would
+// write daemon.err, which stops the shims restarting a daemon.
+func TestSweepFailureIsNotFatal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	home := newHome(t, true)
+	gitTemp := filepath.Join(home, "tmp", "git")
+	stale := filepath.Join(gitTemp, "git-123")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "HEAD"), []byte("ref: refs/heads/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A directory nothing can be unlinked from: removing the stale entry
+	// fails, as it does when RemoveAll races a git child still writing.
+	if err := os.Chmod(gitTemp, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitTemp, 0o700) })
+
+	d := startInProc(t, home, nil)
+	eventually(t, 10*time.Second, "the daemon to start or fail", func() bool {
+		select {
+		case err := <-d.done:
+			d.done <- err
+			return true
+		default:
+		}
+		return d.log.count("daemon: started") > 0
+	})
+	select {
+	case err := <-d.done:
+		d.done <- err
+		t.Fatalf("the daemon stopped after a sweep failure: %v\nlog:\n%s", err, d.log)
+	default:
+	}
+	if _, err := os.Stat(filepath.Join(home, "daemon.err")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("daemon.err after a sweep failure: %v", err)
+	}
+	if d.log.count("sweeping") != 1 {
+		t.Fatalf("the sweep failure was not logged once:\n%s", d.log)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("the stale dir should have outlived the failed sweep: %v", err)
+	}
+	// It is still a working daemon: it answers a command.
+	repo, _ := initRepo(t)
+	c := sendCreate(t, home, repo, "Write a file", wfGateOnly, testVars(nil), nil)
+	if r := waitReply(t, home, c.ID, 20*time.Second); !r.OK {
+		t.Fatalf("run.create reply: %+v %+v", r, r.Error)
+	}
+}

@@ -608,8 +608,12 @@ func TestExitWaitsForChildLock(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "go")
 	finished := filepath.Join(t.TempDir(), "finished")
 	t.Cleanup(func() { os.WriteFile(gate, nil, 0o600) }) // lets the straggler end
-	bg := waitFile(gate) + "; echo done > " + finished
-	spec := cmdSpec(t.TempDir(), envTestMain+"=1 '"+os.Args[0]+"' setsid '"+bg+"' &", "echo parent done")
+	insession := filepath.Join(t.TempDir(), "insession")
+	bg := "touch " + insession + "; " + waitFile(gate) + "; echo done > " + finished
+	// The parent waits until the straggler is in its own session: before
+	// that it is in the child's process group, which the shim's sweep
+	// would kill.
+	spec := cmdSpec(t.TempDir(), envTestMain+"=1 '"+os.Args[0]+"' setsid '"+bg+"' &", waitFile(insession)+"; echo parent done")
 	var k sink
 	done := result(func() error { return s.StartAttempt(context.Background(), ref, spec, &k) })
 	dir := AttemptDir(home, ref)

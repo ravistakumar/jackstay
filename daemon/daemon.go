@@ -324,9 +324,9 @@ func startFailed(home string, err error) error {
 // by JACKSTAY_HOME (default ~/.jackstay), with this executable for shims,
 // until SIGINT or SIGTERM, a daemon.stop or idleness, logging to stderr. It
 // returns the exit code: 0 after a clean stop or when a daemon is already
-// running, 1 on an error. Of test, only Retry and Runners are used: zero
-// (the defaults) except in a test binary that re-executes itself as the
-// daemon, shortens the waits and swaps runners.
+// running, 1 on an error. Of test, only Retry, Runners and Now are used:
+// zero (the defaults) except in a test binary that re-executes itself as
+// the daemon, shortens the waits, swaps runners or moves the clock.
 func Main(version string, stderr io.Writer, test Options) int {
 	logger := log.New(stderr, "", log.LstdFlags|log.Lmicroseconds)
 	home := os.Getenv("JACKSTAY_HOME")
@@ -345,7 +345,7 @@ func Main(version string, stderr io.Writer, test Options) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: test.Retry, Runners: test.Runners})
+	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: test.Retry, Runners: test.Runners, Now: test.Now})
 	switch {
 	case errors.Is(err, journal.ErrLocked):
 		_, info, _ := journal.ProbeLock(home)

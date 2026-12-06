@@ -22,6 +22,10 @@ import (
 // CLI, a daemon or a shim re-executes it.
 const envE2E = "JACKSTAY_E2E_MAIN"
 
+// envClock, set to a duration, runs a daemon of the test binary that far
+// ahead of the real clock.
+const envClock = "JACKSTAY_E2E_CLOCK_AHEAD"
+
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
@@ -48,6 +52,17 @@ func TestMain(m *testing.M) {
 		daemonTest.Retry = engine.RetryPolicy{
 			Backoff:   []time.Duration{1500 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
 			LimitWait: 100 * time.Millisecond, LimitMax: 400 * time.Millisecond,
+		}
+		// A daemon started with envClock runs that far ahead of the real
+		// clock: a wait journaled by an earlier daemon is then over, with
+		// no test waiting it out (TestMatrixDaemonDiesDuringLimitWait).
+		if v := os.Getenv(envClock); v != "" && len(os.Args) >= 2 && os.Args[1] == "daemon" {
+			ahead, err := time.ParseDuration(v)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "e2e test: %s: %v\n", envClock, err)
+				os.Exit(2)
+			}
+			daemonTest.Now = func() time.Time { return time.Now().Add(ahead) }
 		}
 		// With a scripts directory named, the daemon runs claude and codex
 		// agents as the scripted fake agent (pipeline_e2e_test.go).

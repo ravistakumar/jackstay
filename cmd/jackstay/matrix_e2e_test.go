@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -190,6 +191,22 @@ func TestMatrixToolCallsSpooledWhileDaemonDown(t *testing.T) {
 	if out := p.file(run, "implement.1.1", "stdout.log"); !strings.Contains(out, `\"answer\":\"yes\"`) {
 		t.Fatalf("the agent never got the answer:\n%s", out)
 	}
+	// Each of the three tool calls (the write, the question, the
+	// completion) was journaled once and answered once: the spooled ones
+	// were not answered again by the restarted daemon.
+	for _, typ := range []string{"attempt.tool_requested", "attempt.tool_answered"} {
+		seen := map[uint64]int{}
+		for _, r := range p.records(run, typ) {
+			var d struct {
+				OutSeq uint64 `json:"out_seq"`
+			}
+			json.Unmarshal(r.Data, &d)
+			seen[d.OutSeq]++
+		}
+		if len(seen) != 3 || seen[1] != 1 || seen[2] != 1 || seen[3] != 1 {
+			t.Errorf("%s by out_seq: %v, want each of 1, 2 and 3 once", typ, seen)
+		}
+	}
 }
 
 // The agent is killed (its shim and its process group, by the pids the
@@ -259,9 +276,11 @@ func TestMatrixDaemonDiesWhileParked(t *testing.T) {
 
 // The daemon dies while the stage waits for the agent's usage limit to
 // reset: a restarted daemon keeps the journaled reset time, starting the
-// next attempt neither before it nor again.
+// next attempt neither before it nor again. The reset is an hour away, so
+// no machine is slow enough to pass it first; the last daemon runs with
+// its clock past it, and starts the attempt then.
 func TestMatrixDaemonDiesDuringLimitWait(t *testing.T) {
-	reset := time.Now().Add(4 * time.Second).UTC().Truncate(time.Second)
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	p, run, _ := matrixRun(t, map[string]string{
 		"implement.1.1.json": `[{"emit": {"kind": "turn_ended", "reason": "limit", "text": "limit reached", "reset_at": "` +
 			reset.Format(time.RFC3339) + `"}}, {"exit": 1}]`,
@@ -269,9 +288,16 @@ func TestMatrixDaemonDiesDuringLimitWait(t *testing.T) {
 	})
 	p.waitLog(run, "attempt.retry_scheduled implement.1.a1")
 	p.killDaemon()
-	if !time.Now().Before(reset) {
-		t.Skip("the machine is too slow: the reset passed before the daemon was killed")
+	// Before the reset, a restarted daemon waits: no attempt is requested.
+	p.ok("started", "up")
+	p.wait(run, "waiting for the usage limit until "+reset.Format(time.RFC3339))
+	time.Sleep(2 * time.Second)
+	if n := p.count(run, "attempt.requested", "implement.1.a2"); n != 0 {
+		t.Fatalf("implement.1.a2 was requested before the reset")
 	}
+	p.killDaemon()
+	// Past it (the daemon's clock is), the attempt starts, once.
+	p.env = append(p.env, envClock+"=61m")
 	p.ok("started", "up")
 	p.finish(run, 1)
 	p.once(run, "implement.1.a1", "attempt.retry_scheduled")

@@ -14,9 +14,11 @@ once it does, and the journal format is versioned on its own
   `env.secret` values kept for `retry`) with its worktree, as SECURITY.md
   said it would; a run without its worktree cannot be retried. A file
   left by an earlier clean is removed too (final M2 review, I3).
-- Claude's sandbox settings deny writing the data directory's `inbox`,
-  `replies`, `runs`, `blobs`, `ledger.log` and `tmp` on every sandboxed
-  turn. Writes there were refused only because nothing allowed them; a
+- Claude's sandbox settings deny writing every entry at the top of the
+  data directory but `worktrees` (`inbox`, `replies`, `runs`, `blobs`,
+  `ledger.log`, `tmp`, `daemon.lock`, `daemon.log`, `daemon.err`,
+  `stopped`, `locks`) on every sandboxed turn, from one list a test holds
+  to what the daemon makes. Writes there were refused only because nothing allowed them; a
   data directory inside Claude's own temp directory would have been
   writable, inbox included (final M2 review, m2).
 - Nothing that runs outside an agent's sandbox may lie where a sandboxed
@@ -30,9 +32,6 @@ once it does, and the journal format is versioned on its own
   Before, an agent could replace a link or plant `git` or `node` there,
   and the next attempt ran it outside any sandbox (final M2 review, I1,
   and its security review).
-- Claude's settings also deny writing the daemon's other entries in the
-  data directory (`daemon.lock`, `daemon.log`, `daemon.err`, `stopped`,
-  `locks`), from one list a test holds to what the daemon makes.
 - Before every Claude Code or Codex launch, the worktree's `.git` file
   must name the run's own administrative directory, and that directory
   the repository's git directory (the link-back check harness git

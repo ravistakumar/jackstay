@@ -660,9 +660,11 @@ three times, and then the run fails.
 
 A sandboxed shell may write the worktree and temporary space but not the
 repository's `.git` directory or the worktree's own `.git` file, nor
-what in jackstay's data directory carries commands and records (`inbox`,
-`replies`, `runs`, `blobs`, `ledger.log` and the daemon's `tmp`), even
-when the data directory lies in space the sandbox opens. Temporary
+any entry at the top of jackstay's data directory but `worktrees`
+(`inbox`, `replies`, `runs`, `blobs`, `ledger.log`, the daemon's `tmp`,
+lock, log and markers, the repositories' `locks`), even when the data
+directory lies in space the sandbox opens (which a launch refuses anyway:
+see [Claude Code](#claude-code)). Temporary
 space is Claude's own temporary directory and the `TMPDIR` of the shell
 that ran `jackstay run`, so a `GOCACHE` or similar you pass in `env.pass`
 under `$TMPDIR` works in the agent's shell. If that `TMPDIR` holds or

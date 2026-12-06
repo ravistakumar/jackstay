@@ -60,6 +60,10 @@ type Supervisor struct {
 
 	mu       sync.Mutex
 	starting map[string]*sync.Mutex // per attempt dir
+	// launched records when this supervisor last started a shim for an
+	// attempt dir. Until that shim takes shim.lock, Probe sees the attempt
+	// as not started; launch must not start a second shim meanwhile.
+	launched map[string]time.Time
 }
 
 var _ engine.Supervisor = (*Supervisor)(nil)
@@ -83,6 +87,7 @@ func New(opt Options) *Supervisor {
 		grace:     [2]int{5000, 10000},
 		startWait: defaultStartWait,
 		starting:  map[string]*sync.Mutex{},
+		launched:  map[string]time.Time{},
 	}
 }
 
@@ -106,6 +111,11 @@ func (s *Supervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef, sp
 	if err != nil {
 		return err
 	}
+	// Claimed: from now on Probe tells the state, so the launch record
+	// is no longer needed.
+	s.mu.Lock()
+	delete(s.launched, dir)
+	s.mu.Unlock()
 	sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: st.ShimPID}))
 	return s.follow(ctx, ref, dir, 0, sink)
 }
@@ -125,6 +135,15 @@ func (s *Supervisor) launch(ref engine.AttemptRef, spec engine.AttemptSpec, dir 
 	if v.State != shim.NotStarted {
 		return nil
 	}
+	// A shim this supervisor started recently may not have locked the
+	// attempt yet. Leave it to claim the attempt; awaitClaim gives up on it
+	// after startWait, and a later call may then start another.
+	s.mu.Lock()
+	at, ok := s.launched[dir]
+	s.mu.Unlock()
+	if ok && time.Since(at) < s.startWait {
+		return nil
+	}
 	if err := mkdirDurable(dir); err != nil {
 		return err
 	}
@@ -135,6 +154,9 @@ func (s *Supervisor) launch(ref engine.AttemptRef, spec engine.AttemptSpec, dir 
 	if err != nil {
 		return fmt.Errorf("supervisor: %w", err)
 	}
+	s.mu.Lock()
+	s.launched[dir] = time.Now()
+	s.mu.Unlock()
 	s.opt.Logf("supervisor: started shim %d for %s", pid, dir)
 	return nil
 }

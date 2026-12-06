@@ -641,3 +641,36 @@ func TestExitWaitsForChildLock(t *testing.T) {
 		t.Fatal("exited was reported before the descendant finished")
 	}
 }
+
+// Two launches of one attempt in quick succession start one shim. A shim
+// that has been started but has not yet taken shim.lock looks "not started"
+// to Probe; launching again then rewrote launch.json under the first shim
+// and left a second shim to lose the claim and exit late.
+func TestLaunchTwiceStartsOneShim(t *testing.T) {
+	s, home := newSupervisor(t)
+	var mu sync.Mutex
+	starts := 0
+	s.opt.Logf = func(format string, args ...any) {
+		if strings.HasPrefix(format, "supervisor: started shim") {
+			mu.Lock()
+			starts++
+			mu.Unlock()
+		}
+		t.Logf(format, args...)
+	}
+	spec := cmdSpec(t.TempDir(), "sleep 0.3")
+	dir := AttemptDir(home, ref)
+	for range 2 {
+		if err := s.launch(ref, spec, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.awaitClaim(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if starts != 1 {
+		t.Fatalf("started %d shims, want 1", starts)
+	}
+}

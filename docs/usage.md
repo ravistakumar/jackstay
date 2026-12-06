@@ -157,8 +157,8 @@ file later does not change a run in progress.
 | `version` | yes | Always `1`. |
 | `stages` | yes | The stages, in order. At least one. |
 | `defaults.timeout` | no | Time limit of a command stage that sets none. Default `"45m"`. |
-| `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. |
-| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run ends. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
+| `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
+| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
 | `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is refused until M2. |
 | `workspace.setup` | no | Refused until M2: put setup commands in a first command stage. |
 
@@ -742,7 +742,7 @@ daemon.lock  daemon.log  ledger.log
 inbox/  replies/                 commands to the daemon and its replies
 tmp/                             the daemon's scratch space
 runs/<run>/events.log            the run's journal
-runs/<run>/env.json              the run's captured environment (0600; deleted when the run ends)
+runs/<run>/env.json              the run's captured environment (0600; deleted when the run completes or is cancelled)
 runs/<run>/attempts/<s>.<v>.<n>/ each attempt's output (stdout.log, stderr.log) and exit;
                                  attempt test.2.a1 is in attempts/test.2.1/
 blobs/                           stored content: workflows, outputs, gate patches

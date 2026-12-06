@@ -152,10 +152,10 @@ func TestFakeAdminDirInsideWorktreeIsRefused(t *testing.T) {
 			if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 				t.Errorf("Commit: err = %v, want ErrDiverged", err)
 			}
-			if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
+			if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
 				t.Errorf("ResetHard: err = %v, want ErrDiverged", err)
 			}
-			if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
+			if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
 				t.Errorf("SnapshotFailed: err = %v, want ErrDiverged", err)
 			}
 
@@ -219,10 +219,10 @@ func TestTamperedWorktreeLinksAreRefused(t *testing.T) {
 			if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 				t.Errorf("Commit: err = %v, want ErrDiverged", err)
 			}
-			if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
+			if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
 				t.Errorf("ResetHard: err = %v, want ErrDiverged", err)
 			}
-			if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
+			if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
 				t.Errorf("SnapshotFailed: err = %v, want ErrDiverged", err)
 			}
 			sameFingerprint(t, "the user's repository", mainBefore, fingerprint(t, r.repo, nil))
@@ -278,7 +278,7 @@ func TestWorktreeConfigCannotRedirectTheWorkTree(t *testing.T) {
 		t.Errorf("run branch = %s, want %s", got, sha)
 	}
 
-	snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+	snap, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestWorktreeConfigCannotRedirectTheWorkTree(t *testing.T) {
 		t.Errorf("snapshot parent = %s, want %s", got, sha)
 	}
 	writeFile(t, r.wt.Path, "later.txt", "later\n")
-	if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+	if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 		t.Fatal(err)
 	}
 	for _, gone := range []string{"agent.txt", "later.txt"} {
@@ -339,10 +339,10 @@ func TestUnregisteredPathsAreRefused(t *testing.T) {
 			if _, _, _, err := Commit(t.Context(), spec); err == nil {
 				t.Error("Commit: want an error")
 			}
-			if err := ResetHard(t.Context(), r.repo, dir, r.wt.Branch, r.base); err == nil {
+			if err := ResetHard(t.Context(), testTmp(t), r.repo, dir, r.wt.Branch, r.base); err == nil {
 				t.Error("ResetHard: want an error")
 			}
-			if _, err := SnapshotFailed(t.Context(), r.repo, dir, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
+			if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, dir, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
 				t.Error("SnapshotFailed: want an error")
 			}
 			sameFingerprint(t, "the user's repository", mainBefore, fingerprint(t, r.repo, nil))
@@ -375,10 +375,10 @@ func TestRepoMustNotBeInsideTheWorktree(t *testing.T) {
 			if _, _, _, err := Commit(t.Context(), spec); err == nil {
 				t.Error("Commit: want an error")
 			}
-			if err := ResetHard(t.Context(), repo, r.wt.Path, r.wt.Branch, r.base); err == nil {
+			if err := ResetHard(t.Context(), testTmp(t), repo, r.wt.Path, r.wt.Branch, r.base); err == nil {
 				t.Error("ResetHard: want an error")
 			}
-			if _, err := SnapshotFailed(t.Context(), repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
+			if _, err := SnapshotFailed(t.Context(), testTmp(t), repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
 				t.Error("SnapshotFailed: want an error")
 			}
 		})
@@ -395,10 +395,10 @@ func TestCommitSpecNeedsARepo(t *testing.T) {
 	if _, _, _, err := Commit(t.Context(), spec); err == nil {
 		t.Error("Commit without a repository: want an error")
 	}
-	if err := ResetHard(t.Context(), "", r.wt.Path, r.wt.Branch, r.base); err == nil {
+	if err := ResetHard(t.Context(), testTmp(t), "", r.wt.Path, r.wt.Branch, r.base); err == nil {
 		t.Error("ResetHard without a repository: want an error")
 	}
-	if _, err := SnapshotFailed(t.Context(), "", r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
+	if _, err := SnapshotFailed(t.Context(), testTmp(t), "", r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err == nil {
 		t.Error("SnapshotFailed without a repository: want an error")
 	}
 }
@@ -417,7 +417,7 @@ func TestRelativeWorktreePathsAreAccepted(t *testing.T) {
 	if link := mustRead(t, filepath.Join(wt.Path, ".git")); strings.HasPrefix(link, "gitdir: /") {
 		t.Skipf("this git writes absolute worktree links: %q", link)
 	}
-	r := run{repo: repo, base: base, wt: wt}
+	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t)}
 	writeFile(t, wt.Path, "f.txt", "f\n")
 	sha, empty, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
 	if err != nil || empty {
@@ -426,7 +426,7 @@ func TestRelativeWorktreePathsAreAccepted(t *testing.T) {
 	if got := gitT(t, repo, "rev-parse", wt.Branch); got != sha {
 		t.Errorf("branch = %s, want %s", got, sha)
 	}
-	if err := ResetHard(t.Context(), repo, wt.Path, wt.Branch, base); err != nil {
+	if err := ResetHard(t.Context(), testTmp(t), repo, wt.Path, wt.Branch, base); err != nil {
 		t.Errorf("ResetHard: %v", err)
 	}
 }
@@ -446,7 +446,7 @@ func TestWorktreeReachedThroughASymlink(t *testing.T) {
 	if _, empty, _, err := Commit(t.Context(), spec); err != nil || empty {
 		t.Fatalf("Commit through a symlink: %v (empty %v)", err, empty)
 	}
-	if err := ResetHard(t.Context(), r.repo, link, r.wt.Branch, r.base); err != nil {
+	if err := ResetHard(t.Context(), testTmp(t), r.repo, link, r.wt.Branch, r.base); err != nil {
 		t.Errorf("ResetHard through a symlink: %v", err)
 	}
 }

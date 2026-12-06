@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -11,29 +12,66 @@ import (
 // privateGit runs harness git on a run worktree under a GIT_DIR the harness
 // made for one operation, never under the agent's admin dir.
 //
-// The directory comes from os.MkdirTemp (mode 0700, in the harness's temp
-// dir, which the agent cannot write) and holds only what the harness puts
-// there: commondir, naming the repository's common dir; HEAD, written as
-// `ref: refs/heads/<branch>`; and, once git has written it, a private index.
-// With commondir in place GIT_COMMON_DIR is not needed: objects, refs and
-// config come from <common>. GIT_WORK_TREE and the working directory are the
-// resolved caller path. A config.worktree is read, when the repository has
-// extensions.worktreeConfig on, from GIT_DIR, which here has none, so the one
-// in the agent's admin dir is never read.
+// The directory is made with os.MkdirTemp (mode 0700) in the temp
+// directory the caller names: the daemon's <home>/tmp/git (see
+// PrivateTempDir), inside the data dir, which no agent sandbox may write.
+// It is never made in the OS temp directory: agents may write there, and a
+// process of the same uid could plant a symbolic link in place of the index
+// or HEAD between the directory's creation and its use. It holds only what
+// the harness puts there: commondir, naming the repository's common dir;
+// HEAD, written as `ref: refs/heads/<branch>`; and, once git has written it,
+// a private index. With commondir in place GIT_COMMON_DIR is not needed:
+// objects, refs and config come from <common>. GIT_WORK_TREE and the working
+// directory are the resolved caller path. A config.worktree is read, when the
+// repository has extensions.worktreeConfig on, from GIT_DIR, which here has
+// none, so the one in the agent's admin dir is never read.
 //
 // What harness git writes under it: the private index, its lock and the
 // private HEAD reflog (all in the private dir, removed by close), objects and
-// refs in <common>, and files in the work tree.
+// refs in <common>, and files in the work tree. A daemon killed mid-operation
+// leaves its directory behind; the next daemon removes it (SweepPrivate).
 type privateGit struct {
 	call
 	dir  string
 	repo string // the user's repository, where identity is looked up
 }
 
+// PrivateTempDir is where the daemon whose data directory is home makes
+// private GIT_DIRs: <home>/tmp/git.
+func PrivateTempDir(home string) string { return filepath.Join(home, "tmp", "git") }
+
+// SweepPrivate removes everything in dir, the private GIT_DIRs a killed
+// daemon left behind. The daemon calls it at start, under its lock, before
+// any effect runs. A dir that does not exist is not an error.
+func SweepPrivate(dir string) error {
+	es, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("gitws: sweeping %s: %w", dir, err)
+	}
+	var errs []error
+	for _, e := range es {
+		errs = append(errs, os.RemoveAll(filepath.Join(dir, e.Name())))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("gitws: sweeping %s: %w", dir, err)
+	}
+	return nil
+}
+
 // openPrivate makes the private GIT_DIR for an operation on b's worktree,
-// with HEAD on branch. The caller must close it.
-func (b binding) openPrivate(branch string) (privateGit, error) {
-	dir, err := os.MkdirTemp("", "jackstay-git-")
+// with HEAD on branch, in tmp (created 0700 if missing). The caller must
+// close it.
+func (b binding) openPrivate(tmp, branch string) (privateGit, error) {
+	if tmp == "" || !filepath.IsAbs(tmp) {
+		return privateGit{}, fmt.Errorf("gitws: private git directory: the temp dir %q is not an absolute path", tmp)
+	}
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return privateGit{}, fmt.Errorf("gitws: private git directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(tmp, "git-")
 	if err != nil {
 		return privateGit{}, fmt.Errorf("gitws: private git directory: %w", err)
 	}

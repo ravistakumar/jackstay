@@ -143,7 +143,7 @@ func newFixture(t *testing.T) *fixture {
 		branch: "jackstay/test-ab12",
 		blobs:  blob.New(t.TempDir()),
 	}
-	f.x = effects.New(effects.Options{Blobs: f.blobs, Logf: t.Logf})
+	f.x = effects.New(effects.Options{Blobs: f.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf})
 	f.s = engine.RunState{
 		Run: testRun, Status: engine.StatusPreparing,
 		Created: engine.RunCreated{
@@ -255,7 +255,7 @@ func TestOptionsRepoIsUsed(t *testing.T) {
 	f := newFixture(t)
 	var calls atomic.Int32
 	f.s.Created.Repo = filepath.Join(t.TempDir(), "not-a-repo")
-	x := effects.New(effects.Options{Blobs: f.blobs, Logf: t.Logf, Repo: func(run string, s engine.RunState) string {
+	x := effects.New(effects.Options{Blobs: f.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf, Repo: func(run string, s engine.RunState) string {
 		calls.Add(1)
 		if run != testRun || s.Run != testRun {
 			t.Errorf("Repo(%q, run %q)", run, s.Run)

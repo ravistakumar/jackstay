@@ -25,8 +25,10 @@
 //     harness already has; none of them is used as a path.
 //   - read the agent's HEAD once, only if it is a regular file, and return
 //     ErrDiverged unless it names the run's branch.
-//   - run git with GIT_DIR set to a private directory the harness makes in its
-//     own temp dir for the one operation (commondir naming the repository,
+//   - run git with GIT_DIR set to a private directory the harness makes for
+//     the one operation in the temp dir its caller names, the daemon's
+//     <home>/tmp/git (never the OS temp dir, which agents may write)
+//     (commondir naming the repository,
 //     HEAD on the run branch, a private index) and GIT_WORK_TREE set to the
 //     resolved caller path. These commands never see the agent's
 //     administrative directory, so they neither read nor write anything there:

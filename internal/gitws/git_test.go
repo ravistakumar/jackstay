@@ -133,6 +133,7 @@ type run struct {
 	repo string
 	base string
 	wt   Worktree
+	tmp  string // where private GIT_DIRs are made
 }
 
 func newRun(t *testing.T) run {
@@ -143,7 +144,7 @@ func newRun(t *testing.T) run {
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
 		t.Fatalf("EnsureWorktree: %v", err)
 	}
-	return run{repo: repo, base: base, wt: wt}
+	return run{repo: repo, base: base, wt: wt, tmp: filepath.Join(t.TempDir(), "tmp", "git")}
 }
 
 func (r run) spec(effect string) CommitSpec {
@@ -157,6 +158,7 @@ func (r run) spec(effect string) CommitSpec {
 		Stage:       "implement",
 		Journals:    []string{"ab12cd34"},
 		Branch:      r.wt.Branch,
+		TempDir:     r.tmp,
 	}
 }
 
@@ -376,3 +378,7 @@ func TestRunIndexLockIsRetryable(t *testing.T) {
 		t.Errorf("lock file was removed: %v", statErr)
 	}
 }
+
+// testTmp is a fresh directory for private GIT_DIRs, as <home>/tmp/git is
+// for the daemon.
+func testTmp(t *testing.T) string { return filepath.Join(t.TempDir(), "tmp", "git") }

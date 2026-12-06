@@ -50,7 +50,7 @@ func TestCommitIdentityFollowsIncludeIfGitdir(t *testing.T) {
 	}
 
 	writeFile(t, r.wt.Path, "g.txt", "y\n")
-	snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+	snap, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestSplitIndexLeavesTheAgentIndexUsable(t *testing.T) {
 		t.Errorf("status after Commit:\n%s", st)
 	}
 	writeFile(t, r.wt.Path, "g.txt", "y\n")
-	if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+	if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 		t.Fatal(err)
 	}
 	if st := gitT(t, r.wt.Path, "status", "--porcelain"); st != "" {
@@ -136,13 +136,13 @@ func TestSiblingFifoDoesNotStallOtherRuns(t *testing.T) {
 				t.Errorf("Commit: %v", err)
 			}
 			if err := bounded("SnapshotFailed", func(ctx context.Context) error {
-				_, err := SnapshotFailed(ctx, r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+				_, err := SnapshotFailed(ctx, testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 				return err
 			}); err != nil {
 				t.Errorf("SnapshotFailed: %v", err)
 			}
 			if err := bounded("ResetHard", func(ctx context.Context) error {
-				return ResetHard(ctx, r.repo, r.wt.Path, r.wt.Branch, r.base)
+				return ResetHard(ctx, testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base)
 			}); err != nil {
 				t.Errorf("ResetHard: %v", err)
 			}

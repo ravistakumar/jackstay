@@ -16,7 +16,7 @@ func TestCheckGateClean(t *testing.T) {
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "ignore build")
 	head := gitT(t, r.wt.Path, "rev-parse", "HEAD")
 	writeFile(t, r.wt.Path, "build/out", "x\n")
-	tip, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: head})
+	tip, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: head, TempDir: r.tmp})
 	if err != nil || tip != head {
 		t.Fatalf("CheckGate = %q, %v; want %s", tip, err, head)
 	}
@@ -30,7 +30,7 @@ func TestCheckGateBranchMoved(t *testing.T) {
 	writeFile(t, r.wt.Path, "sneaky.txt", "x\n")
 	gitT(t, r.wt.Path, "add", "-A")
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "behind the harness's back")
-	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base})
+	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base, TempDir: r.tmp})
 	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "moved") {
 		t.Fatalf("err = %v, want ErrDiverged (moved)", err)
 	}
@@ -42,7 +42,7 @@ func TestCheckGateWorktreeChanged(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
 	writeFile(t, r.wt.Path, "late.txt", "x\n")
-	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base})
+	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base, TempDir: r.tmp})
 	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "changes") {
 		t.Fatalf("err = %v, want ErrDiverged (changes)", err)
 	}
@@ -56,7 +56,7 @@ func TestCheckGateOtherBranch(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
 	gitT(t, r.wt.Path, "checkout", "-q", "-b", "elsewhere")
-	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base})
+	_, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: r.base, TempDir: r.tmp})
 	if !errors.Is(err, ErrDiverged) {
 		t.Fatalf("err = %v, want ErrDiverged", err)
 	}

@@ -83,7 +83,7 @@ func newWorld(t *testing.T, hook func(workdir string) error) *world {
 func (w *world) open(fx engine.Effects) {
 	w.t.Helper()
 	if fx == nil {
-		fx = effects.New(effects.Options{Blobs: w.blobs, Logf: w.t.Logf})
+		fx = effects.New(effects.Options{Blobs: w.blobs, GitTemp: filepath.Join(w.t.TempDir(), "git"), Logf: w.t.Logf})
 	}
 	eng, err := engine.Open(context.Background(), engine.Options{Store: w.store, Supervisor: w.sup, Effects: fx, Logf: w.t.Logf})
 	if err != nil {
@@ -291,7 +291,7 @@ func (c *crashAfterDo) Do(ctx context.Context, run string, s engine.RunState, id
 
 func testCrashAfter(t *testing.T, kind, effectID string) {
 	w := newWorld(t, nil)
-	fx := &crashAfterDo{inner: effects.New(effects.Options{Blobs: w.blobs, Logf: t.Logf}), store: w.store, kind: kind, hit: make(chan struct{})}
+	fx := &crashAfterDo{inner: effects.New(effects.Options{Blobs: w.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf}), store: w.store, kind: kind, hit: make(chan struct{})}
 	w.open(fx)
 	w.create()
 	select {
@@ -373,7 +373,7 @@ func TestWiringIndexLockIsRetried(t *testing.T) {
 			fx.setLock(p)
 			return os.WriteFile(p, nil, 0o644)
 		})
-		fx.inner = effects.New(effects.Options{Blobs: w.blobs, Logf: t.Logf})
+		fx.inner = effects.New(effects.Options{Blobs: w.blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf})
 		w.open(fx)
 		w.create()
 		head := w.approveAndFinish()

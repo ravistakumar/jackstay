@@ -376,7 +376,7 @@ func TestEnsureWorktreeLeavesUserCheckoutAlone(t *testing.T) {
 	writeFile(t, wt.Path, "work.txt", "w\n")
 	if _, _, _, err := Commit(t.Context(), CommitSpec{
 		Repo: repo, Worktree: wt.Path, Message: "work", InputCommit: base, EffectID: "e.1",
-		Run: "run_01", Stage: "implement", Journals: []string{"j1"}, Branch: wt.Branch,
+		Run: "run_01", Stage: "implement", Journals: []string{"j1"}, Branch: wt.Branch, TempDir: testTmp(t),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestRemoveWorktreeDirtyAndRunRefs(t *testing.T) {
 	r := newRun(t)
 	// Uncommitted work and a failed-attempt snapshot: both go with `clean`.
 	writeFile(t, r.wt.Path, "wip.txt", "wip\n")
-	if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
+	if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
 		t.Fatal(err)
 	}
 	gitT(t, r.repo, "update-ref", "refs/jackstay/run_02/failed/x", r.base) // another run's ref
@@ -569,7 +569,7 @@ func TestRemoveWorktreeUsesTheRunItIsGiven(t *testing.T) {
 	if _, _, err := EnsureWorktree(t.Context(), r.repo, sib); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SnapshotFailed(t.Context(), r.repo, sib.Path, sib.Branch, "run_77", "implement.1.a1"); err != nil {
+	if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, sib.Path, sib.Branch, "run_77", "implement.1.a1"); err != nil {
 		t.Fatal(err)
 	}
 	gitT(t, r.repo, "update-ref", "refs/jackstay/run_01/failed/x", r.base)

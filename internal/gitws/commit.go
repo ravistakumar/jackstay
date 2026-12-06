@@ -64,6 +64,9 @@ type CommitSpec struct {
 	// can check out another branch in its worktree, so the harness checks that
 	// HEAD is this branch before it stages or commits anything.
 	Branch string
+	// TempDir is where the private GIT_DIR is made: an absolute path the
+	// agent cannot write, the daemon's <home>/tmp/git (PrivateTempDir).
+	TempDir string
 }
 
 // validate rejects a spec whose values could not round-trip through a trailer.
@@ -117,7 +120,7 @@ func (c CommitSpec) message() []byte {
 // the author is the user's identity and the committer is jackstay with the
 // user's committer email, both as git resolves them in repo, the user's
 // repository (`git var`, which reads config and the environment and runs
-// nothing). Harness git itself runs under a private GIT_DIR in the temp dir,
+// nothing). Harness git itself runs under a private GIT_DIR in the data dir,
 // which an includeIf "gitdir:" pattern for the user's repository does not
 // match, so the identity is looked up where it does: a pattern naming the
 // repository's directory, or a tree above it, matches both the user's .git and
@@ -164,8 +167,9 @@ func harnessIdentity(ctx context.Context, repo string) ([]string, error) {
 //     the effect's result: it is returned with reconciled true. A commit that
 //     merely copies some of those trailers (the agent can commit with any
 //     message) does not count.
-//  4. Otherwise, in a private GIT_DIR (see privateGit), old's tree is read
-//     into a private index and everything in the worktree is staged over it
+//  4. Otherwise, in a private GIT_DIR made in c.TempDir (see privateGit),
+//     old's tree is read into a private index and everything in the worktree
+//     is staged over it
 //     (`add -A`). If the tree is old's tree, nothing changed: it looks for the
 //     effect's commit once more (a git child of a killed daemon may have just
 //     made it) and, finding none, returns old with empty true. Otherwise it
@@ -204,7 +208,7 @@ func Commit(ctx context.Context, c CommitSpec) (sha string, empty bool, reconcil
 	if err := b.requireIndexUnlocked(); err != nil {
 		return "", false, false, err
 	}
-	g, err := b.openPrivate(c.Branch)
+	g, err := b.openPrivate(c.TempDir, c.Branch)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -356,8 +360,9 @@ func trailers(ctx context.Context, g call, sha string) (map[string]string, error
 //
 // It is safe to repeat: if the ref already exists its commit is returned and
 // nothing is rewritten, so a snapshot taken before a crash is never replaced
-// by one of the clean tree that follows ResetHard.
-func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt string) (sha string, err error) {
+// by one of the clean tree that follows ResetHard. tmp is where the private
+// GIT_DIR is made, as CommitSpec.TempDir.
+func SnapshotFailed(ctx context.Context, tmp, repo, worktree, branch, run, attempt string) (sha string, err error) {
 	if err := checkRefComponent("run", run); err != nil {
 		return "", err
 	}
@@ -371,7 +376,7 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 	if err := b.requireOnBranch(branch); err != nil {
 		return "", err
 	}
-	g, err := b.openPrivate(branch)
+	g, err := b.openPrivate(tmp, branch)
 	if err != nil {
 		return "", err
 	}
@@ -424,8 +429,9 @@ func SnapshotFailed(ctx context.Context, repo, worktree, branch, run, attempt st
 // with `update-ref refs/heads/<branch> <sha> <old>` (ErrDiverged if it moved
 // meanwhile), runs `clean`, and gives the agent the resulting index by a
 // rename. Nothing in the agent's admin dir is written but that index, and the
-// agent's HEAD is not what moves.
-func ResetHard(ctx context.Context, repo, worktree, branch, sha string) error {
+// agent's HEAD is not what moves. tmp is where the private GIT_DIR is made,
+// as CommitSpec.TempDir.
+func ResetHard(ctx context.Context, tmp, repo, worktree, branch, sha string) error {
 	if sha == "" || strings.HasPrefix(sha, "-") {
 		return fmt.Errorf("gitws: invalid commit %q", sha)
 	}
@@ -439,7 +445,7 @@ func ResetHard(ctx context.Context, repo, worktree, branch, sha string) error {
 	if err := b.requireIndexUnlocked(); err != nil {
 		return err
 	}
-	g, err := b.openPrivate(branch)
+	g, err := b.openPrivate(tmp, branch)
 	if err != nil {
 		return err
 	}

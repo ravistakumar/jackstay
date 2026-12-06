@@ -18,6 +18,8 @@ type GateCheck struct {
 	Branch string
 	// Head is the commit the gate showed (the head of its base..head diff).
 	Head string
+	// TempDir is where the private GIT_DIR is made (see CommitSpec).
+	TempDir string
 }
 
 // CheckGate checks, after a person approved a gate that showed g.Head, that
@@ -41,7 +43,7 @@ func CheckGate(ctx context.Context, g GateCheck) (tip string, err error) {
 	if err := b.requireOnBranch(g.Branch); err != nil {
 		return "", err
 	}
-	p, err := b.openPrivate(g.Branch)
+	p, err := b.openPrivate(g.TempDir, g.Branch)
 	if err != nil {
 		return "", err
 	}

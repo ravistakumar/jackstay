@@ -97,7 +97,7 @@ func TestAdminDirSymlinksDoNotRedirectHarnessWrites(t *testing.T) {
 					t.Errorf("agent.txt in the commit = %q", got)
 				}
 			case "ResetHard":
-				if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+				if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 					t.Fatalf("ResetHard: %v", err)
 				}
 				if got := gitT(t, r.repo, "rev-parse", "refs/heads/"+r.wt.Branch); got != r.base {
@@ -109,7 +109,7 @@ func TestAdminDirSymlinksDoNotRedirectHarnessWrites(t *testing.T) {
 					}
 				}
 			case "SnapshotFailed":
-				snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+				snap, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 				if err != nil {
 					t.Fatalf("SnapshotFailed: %v", err)
 				}
@@ -170,14 +170,14 @@ func TestAdminDirWorktreeConfigFilterIsNotRun(t *testing.T) {
 	}
 
 	writeFile(t, r.wt.Path, "a.txt", "changed by the agent\n")
-	if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
+	if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); err != nil {
 		t.Errorf("SnapshotFailed: %v", err)
 	}
 	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); err != nil {
 		t.Errorf("Commit: %v", err)
 	}
 	writeFile(t, r.wt.Path, "b.txt", "more\n")
-	if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+	if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 		t.Errorf("ResetHard: %v", err)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -222,14 +222,14 @@ func TestHeadSwappedAfterTheCheckDoesNotMoveMain(t *testing.T) {
 					t.Errorf("the commit's parent = %s, want %s", got, tip)
 				}
 			case "ResetHard":
-				if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+				if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 					t.Fatalf("ResetHard: %v", err)
 				}
 				if got := gitT(t, r.repo, "rev-parse", "refs/heads/"+r.wt.Branch); got != r.base {
 					t.Errorf("run branch = %s, want %s", got, r.base)
 				}
 			case "SnapshotFailed":
-				snap, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
+				snap, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1")
 				if err != nil {
 					t.Fatalf("SnapshotFailed: %v", err)
 				}
@@ -293,7 +293,7 @@ func TestPrivateGitDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := b.openPrivate(r.wt.Branch)
+	g, err := b.openPrivate(r.tmp, r.wt.Branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,5 +331,56 @@ func TestPrivateGitDir(t *testing.T) {
 	g.close()
 	if _, err := os.Stat(g.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("private GIT_DIR left behind: %v", err)
+	}
+}
+
+// The private GIT_DIR is made in the temp directory the caller names (the
+// daemon's <home>/tmp/git, outside every agent sandbox's write set), never
+// in the OS temp directory, which agents may write; and it is removed after.
+func TestPrivateGitDirIsInTheCallersTempDir(t *testing.T) {
+	// Serial: afterBranchCheck is package state.
+	r := newRun(t)
+	writeFile(t, r.wt.Path, "f.txt", "x\n")
+	spec := r.spec("implement.1.commit")
+	var during []string
+	afterBranchCheck = func() {
+		es, _ := os.ReadDir(spec.TempDir)
+		for _, e := range es {
+			during = append(during, e.Name())
+		}
+	}
+	t.Cleanup(func() { afterBranchCheck = nil })
+	if _, _, _, err := Commit(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(during) != 1 || !strings.HasPrefix(during[0], "git-") {
+		t.Fatalf("entries of the temp dir during the commit: %q", during)
+	}
+	if es, _ := os.ReadDir(spec.TempDir); len(es) != 0 {
+		t.Fatalf("left behind: %v", es)
+	}
+	for _, bad := range []string{"", "relative/tmp"} {
+		spec.TempDir = bad
+		if _, _, _, err := Commit(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "temp") {
+			t.Fatalf("TempDir %q: err = %v", bad, err)
+		}
+	}
+}
+
+// SweepPrivate removes what a killed daemon left in the temp directory.
+func TestSweepPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tmp", "git")
+	if err := os.MkdirAll(filepath.Join(dir, "git-123", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "git-123"), "HEAD", "ref: refs/heads/x\n")
+	if err := SweepPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if es, err := os.ReadDir(dir); err != nil || len(es) != 0 {
+		t.Fatalf("after the sweep: %v, %v", es, err)
+	}
+	if err := SweepPrivate(filepath.Join(t.TempDir(), "absent")); err != nil {
+		t.Fatalf("sweeping a directory that is not there: %v", err)
 	}
 }

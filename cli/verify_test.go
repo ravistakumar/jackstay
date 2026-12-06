@@ -200,7 +200,7 @@ func (x *engineRun) open(t *testing.T, commit commitFunc) {
 	x.dir = dir
 	x.sup = enginetest.NewFakeSupervisor()
 	blobs := blob.New(x.home)
-	fx := someEffects{real: effects.New(effects.Options{Blobs: blobs, Logf: t.Logf}), commit: commit}
+	fx := someEffects{real: effects.New(effects.Options{Blobs: blobs, GitTemp: filepath.Join(t.TempDir(), "git"), Logf: t.Logf}), commit: commit}
 	eng, err := engine.Open(context.Background(), engine.Options{
 		Store: engine.NewDirStore(dir, x.home), Supervisor: x.sup, Effects: fx, Logf: t.Logf,
 	})

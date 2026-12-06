@@ -315,3 +315,41 @@ func assertNoSecret(t *testing.T, home, secret string) {
 		}
 	}
 }
+
+// Harness git's private GIT_DIRs live under <home>/tmp/git, never in the OS
+// temp directory (here unusable, so a commit made there would fail), and
+// what a killed daemon left there is swept when the next one starts.
+func TestPrivateGitDirsUnderHome(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "no-such-dir"))
+	home := newHome(t, true)
+	stale := filepath.Join(home, "tmp", "git", "git-123")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "HEAD"), []byte("ref: refs/heads/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo, base := initRepo(t)
+	startInProc(t, home, nil)
+	c := sendCreate(t, home, repo, "Write a file", wfCommand("echo hi > f.txt"), testVars(nil), nil)
+	if r := waitReply(t, home, c.ID, 20*time.Second); !r.OK {
+		t.Fatalf("run.create reply: %+v %+v", r, r.Error)
+	}
+	run, _ := engine.RunIDFor(c.ID)
+	eventually(t, 30*time.Second, "the run to end", func() bool {
+		return runState(t, home, run).Status.Terminal() || runState(t, home, run).Status == engine.StatusFailed
+	})
+	if s := runState(t, home, run); s.Status != engine.StatusCompleted {
+		t.Fatalf("status %s: %s", s.Status, s.Reason)
+	}
+	if n := len(strings.Fields(gitT(t, repo, "rev-list", base+".."+runState(t, home, run).Created.Branch))); n != 1 {
+		t.Fatalf("%d commits, want 1", n)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the stale private GIT_DIR is still there: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(home, "tmp", "git"))
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("tmp/git: %v %v", fi, err)
+	}
+}

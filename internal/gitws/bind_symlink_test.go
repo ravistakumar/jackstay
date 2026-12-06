@@ -26,10 +26,10 @@ func requireAllRefused(t *testing.T, r run) {
 	if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 		t.Errorf("Commit: err = %v, want ErrDiverged", err)
 	}
-	if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
+	if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); !errors.Is(err, ErrDiverged) {
 		t.Errorf("ResetHard: err = %v, want ErrDiverged", err)
 	}
-	if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
+	if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", "implement.1.a1"); !errors.Is(err, ErrDiverged) {
 		t.Errorf("SnapshotFailed: err = %v, want ErrDiverged", err)
 	}
 }
@@ -169,7 +169,7 @@ func TestWorktreeSpelledThroughSymlinksStillWorks(t *testing.T) {
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
 		t.Fatal(err)
 	}
-	r := run{repo: repo, base: base, wt: wt}
+	r := run{repo: repo, base: base, wt: wt, tmp: testTmp(t)}
 	admin := gitT(t, filepath.Join(realDir, "run_01"), "rev-parse", "--path-format=absolute", "--git-dir")
 
 	n := 0
@@ -179,14 +179,14 @@ func TestWorktreeSpelledThroughSymlinksStillWorks(t *testing.T) {
 				writeFile(t, admin, "gitdir", filepath.Join(spelling, "run_01", ".git")+"\n")
 				r.wt.Path = filepath.Join(dir, "run_01")
 				n++
-				if _, err := SnapshotFailed(t.Context(), r.repo, r.wt.Path, r.wt.Branch, "run_01", fmt.Sprintf("implement.1.a%d", n)); err != nil {
+				if _, err := SnapshotFailed(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, "run_01", fmt.Sprintf("implement.1.a%d", n)); err != nil {
 					t.Errorf("SnapshotFailed: %v", err)
 				}
 				writeFile(t, r.wt.Path, fmt.Sprintf("f%d.txt", n), "f\n")
 				if _, _, _, err := Commit(t.Context(), r.spec(fmt.Sprintf("implement.%d.commit", n))); err != nil {
 					t.Errorf("Commit: %v", err)
 				}
-				if err := ResetHard(t.Context(), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
+				if err := ResetHard(t.Context(), testTmp(t), r.repo, r.wt.Path, r.wt.Branch, r.base); err != nil {
 					t.Errorf("ResetHard: %v", err)
 				}
 			})

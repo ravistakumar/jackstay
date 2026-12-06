@@ -22,6 +22,11 @@ type Options struct {
 	// Blobs is where gate material (the manifest and the patch) is stored.
 	// Without it every gate_material effect fails.
 	Blobs *blob.Store
+	// GitTemp is where harness git makes its private GIT_DIRs: the daemon's
+	// <home>/tmp/git (gitws.PrivateTempDir), which no agent may write. It
+	// must be an absolute path; without it every commit and gate_check
+	// effect fails. The OS temp directory is never used.
+	GitTemp string
 	// Logf logs what an outcome record cannot carry. It defaults to
 	// log.Printf.
 	Logf func(string, ...any)
@@ -86,11 +91,11 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 		case engine.EffectWorktree:
 			res, reconciled, err = worktree(ctx, repo, spec)
 		case engine.EffectCommit:
-			res, reconciled, err = commit(ctx, repo, run, s, id, spec)
+			res, reconciled, err = commit(ctx, x.opt.GitTemp, repo, run, s, id, spec)
 		case engine.EffectGateMaterial:
 			res, err = x.material(ctx, repo, spec)
 		case engine.EffectGateCheck:
-			res, err = gateCheck(ctx, repo, s, spec)
+			res, err = gateCheck(ctx, x.opt.GitTemp, repo, s, spec)
 		}
 		if err == nil {
 			fpAfterDo.Hit()
@@ -150,9 +155,9 @@ func worktree(ctx context.Context, repo string, spec engine.EffectSpec) (engine.
 // gateCheck checks, after an approval, that the run branch is still at the
 // head the gate showed and the worktree holds nothing more (gitws.CheckGate).
 // A mismatch is ErrDiverged, which fails the run as workspace_diverged.
-func gateCheck(ctx context.Context, repo string, s engine.RunState, spec engine.EffectSpec) (engine.EffectResult, error) {
+func gateCheck(ctx context.Context, tmp, repo string, s engine.RunState, spec engine.EffectSpec) (engine.EffectResult, error) {
 	tip, err := gitws.CheckGate(ctx, gitws.GateCheck{
-		Repo: repo, Worktree: s.Worktree, Branch: spec.Params.Branch, Head: spec.Params.Head,
+		Repo: repo, Worktree: s.Worktree, Branch: spec.Params.Branch, Head: spec.Params.Head, TempDir: tmp,
 	})
 	if err != nil {
 		return engine.EffectResult{}, err
@@ -164,7 +169,7 @@ func gateCheck(ctx context.Context, repo string, s engine.RunState, spec engine.
 // the effect's requests. repo is the user's repository, which registered
 // the worktree: gitws binds git to it rather than trusting the worktree's
 // own .git file.
-func commit(ctx context.Context, repo, run string, s engine.RunState, id string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
+func commit(ctx context.Context, tmp, repo, run string, s engine.RunState, id string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
 	e, ok := s.Effects[id]
 	if !ok || len(e.RequestedHashes) == 0 {
 		return engine.EffectResult{}, false, fmt.Errorf("effects: commit %s has no effect.requested record in the run's state", id)
@@ -179,6 +184,7 @@ func commit(ctx context.Context, repo, run string, s engine.RunState, id string,
 		Stage:       e.Stage,
 		Branch:      s.Created.Branch,
 		Journals:    e.RequestedHashes,
+		TempDir:     tmp,
 	})
 	if err != nil {
 		return engine.EffectResult{}, false, err

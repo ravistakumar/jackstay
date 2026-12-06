@@ -21,6 +21,9 @@ func FuzzFakeDecoder(f *testing.F) {
 		"{\"kind\":\"tool_call\",\"tool\":\"t\",\"input\":{ \"a\" : [1, 2] }}\npartial",
 		"{\"kind\":\"usage\",\"usage\":{\"in\":1,\"cost_usd\":1e308}}\n\xff\xfe\n",
 		"{\"kind\":\"turn_ended\",\"reason\":\"ok\",\"reset_at\":\"0001-01-01T00:00:00Z\"}\n",
+		"{\"kind\":\"tool_call\",\"tool\":\"t\",\"input\":{\"a\":\"<b>&\u2028\u2029\"}}\n",
+		"{\"kind\":\"turn_ended\",\"reason\":\"limit\",\"reset_at\":\"9999-12-31T23:00:00-02:00\"}\n",
+		"{\"kind\":\"turn_ended\",\"reason\":\"limit\",\"reset_at\":\"0000-01-01T00:30:00+01:00\"}\n",
 		strings.Repeat("a\xff", MaxRawBytes) + "\n",
 	} {
 		f.Add([]byte(s))

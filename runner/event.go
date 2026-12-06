@@ -82,7 +82,8 @@ type Event struct {
 	Text string `json:"text,omitempty"`
 
 	// ToolID, Tool and Input: tool_call. ToolID pairs a call with its
-	// tool_result; Input is the call's arguments, compact JSON.
+	// tool_result; Input is the call's arguments, compact JSON as
+	// json.Marshal writes it.
 	ToolID string          `json:"tool_id,omitempty"`
 	Tool   string          `json:"tool,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`

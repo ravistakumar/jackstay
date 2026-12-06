@@ -93,7 +93,10 @@ type fakeDecoder struct {
 // the fields of its kind. Anything else is a raw event: a line that is not
 // exactly one JSON object of the right types, a kind other than the
 // decodable ones (raw included), or an event missing what its kind needs
-// (a session ID, a tool name, usage figures, a known reason).
+// (a session ID, a tool name, usage figures, a known reason). A tool call's
+// input is kept in the form json.Marshal produces, and a reset time is made
+// UTC and dropped if its year falls outside 0 to 9999, so that every event
+// returned marshals and reads back unchanged.
 func (d *fakeDecoder) Decode(line []byte, off int64) []Event {
 	d.off = off
 	e, ok := decodeFake(line)
@@ -129,11 +132,14 @@ func decodeFake(line []byte) (Event, bool) {
 		}
 		out.ToolID, out.Tool = in.ToolID, in.Tool
 		if len(in.Input) > 0 {
-			var b bytes.Buffer
-			if json.Compact(&b, in.Input) != nil {
+			// The form json.Marshal gives a RawMessage (compact, with <, >,
+			// &, U+2028 and U+2029 escaped) is its fixed point, so the
+			// event marshals back to the same bytes.
+			b, err := json.Marshal(in.Input)
+			if err != nil {
 				return Event{}, false
 			}
-			out.Input = b.Bytes()
+			out.Input = b
 		}
 	case KindToolResult:
 		out.ToolID, out.Output, out.IsError = in.ToolID, in.Output, in.IsError
@@ -147,9 +153,13 @@ func decodeFake(line []byte) (Event, bool) {
 			return Event{}, false
 		}
 		out.Reason, out.Text = in.Reason, in.Text
+		// A reset time outside years 0 to 9999 in UTC cannot be marshalled,
+		// so it is dropped: the turn still ends, as if the agent had not
+		// said when the window opens again.
 		if in.ResetAt != nil {
-			utc := in.ResetAt.UTC()
-			out.ResetAt = &utc
+			if utc := in.ResetAt.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
+				out.ResetAt = &utc
+			}
 		}
 	default:
 		return Event{}, false

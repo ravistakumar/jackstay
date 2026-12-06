@@ -48,6 +48,12 @@ func TestFakeDecoder(t *testing.T) {
 			[]Event{{Kind: KindUsage, Usage: &Usage{In: 1, Out: 2, CacheRead: 3, CacheWrite: 4, CostUSD: 0.5, Cumulative: true}}}},
 		{"turn_ended ok", `{"kind":"turn_ended","reason":"ok"}`,
 			[]Event{{Kind: KindTurnEnded, Reason: ReasonOK}}},
+		{"tool_call input in json.Marshal's form", "{\"kind\":\"tool_call\",\"tool\":\"t\",\"input\":{\"a\": \"<b>&\u2028\u2029\"}}",
+			[]Event{{Kind: KindToolCall, Tool: "t", Input: json.RawMessage(`{"a":"\u003cb\u003e\u0026\u2028\u2029"}`)}}},
+		{"reset time past year 9999 dropped", `{"kind":"turn_ended","reason":"limit","reset_at":"9999-12-31T23:00:00-02:00"}`,
+			[]Event{{Kind: KindTurnEnded, Reason: ReasonLimit}}},
+		{"reset time before year 0 dropped", `{"kind":"turn_ended","reason":"limit","reset_at":"0000-01-01T00:30:00+01:00"}`,
+			[]Event{{Kind: KindTurnEnded, Reason: ReasonLimit}}},
 		{"turn_ended limit, reset time made UTC", `{"kind":"turn_ended","reason":"limit","reset_at":"2026-12-06T10:00:00+02:00","text":"5-hour limit"}`,
 			[]Event{{Kind: KindTurnEnded, Reason: ReasonLimit, ResetAt: &reset, Text: "5-hour limit"}}},
 		{"warning", `{"kind":"warning","text":"careful"}`,
@@ -85,6 +91,13 @@ func TestFakeDecoder(t *testing.T) {
 			got := NewFake("jackstay", nil).NewDecoder().Decode([]byte(c.line), off)
 			if !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("Decode(%.80q):\n got %+v\nwant %+v", c.line, got, c.want)
+			}
+			for _, e := range got {
+				b, err := json.Marshal(e)
+				var back Event
+				if err != nil || json.Unmarshal(b, &back) != nil || !reflect.DeepEqual(back, e) {
+					t.Fatalf("%+v does not round-trip: %s, %v", e, b, err)
+				}
 			}
 		})
 	}

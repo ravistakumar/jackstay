@@ -3,7 +3,9 @@ package supervisor
 import (
 	"bytes"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -81,23 +83,36 @@ func TestScriptQuoting(t *testing.T) {
 }
 
 // An interrupt to the script's shell stops it after the running command:
-// the next command never starts.
+// the next command never starts. The interrupt is sent while the first
+// command is known to run (it waits for the test), not after a fixed time,
+// which a loaded machine could stretch past the command's end.
 func TestScriptInterruptStopsBeforeNextCommand(t *testing.T) {
+	dir := t.TempDir()
+	running, release := filepath.Join(dir, "running"), filepath.Join(dir, "release")
 	var out bytes.Buffer
-	cmd := exec.Command("/bin/sh", "-c", Script([]string{"echo one; sleep 1", "echo two"}))
+	cmd := exec.Command("/bin/sh", "-c", Script([]string{
+		"echo one; touch " + running + "; while [ ! -e " + release + " ]; do sleep 0.02; done", "echo two"}))
 	cmd.Stdout = &out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	time.Sleep(300 * time.Millisecond)
-	cmd.Process.Signal(syscall.SIGINT)
+	waitFor(t, 10*time.Second, "the first command to run", func() bool {
+		_, err := os.Stat(running)
+		return err == nil
+	})
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd.Wait()
 	if strings.Contains(out.String(), "two") {
 		t.Fatalf("the next command ran after an interrupt: %q", out.String())
 	}
-	if code := cmd.ProcessState.ExitCode(); code == 0 {
-		t.Fatalf("exit code 0 after an interrupt; out %q", out.String())
+	if code := cmd.ProcessState.ExitCode(); code != 130 {
+		t.Fatalf("exit code %d after an interrupt, want 130; out %q", code, out.String())
 	}
 }

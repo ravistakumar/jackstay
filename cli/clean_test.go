@@ -379,3 +379,41 @@ func TestCleanFailedRun(t *testing.T) {
 		t.Fatalf("clean: %+v", r)
 	}
 }
+
+// Cleaning a failed run removes its env.json, where the values the
+// workflow's env.secret names are kept for retry: once the worktree is
+// gone the run cannot be retried, so nothing needs them. --dry-run says
+// so and keeps it; a clean whose worktree is already gone still removes
+// one left behind.
+func TestCleanFailedRunRemovesItsSecrets(t *testing.T) {
+	f := failedRun(t)
+	env := filepath.Join(f.home, "runs", f.run, "env.json")
+	if _, err := os.Stat(env); err != nil {
+		t.Fatalf("a failed run keeps its env.json: %v", err)
+	}
+	r := cliRun(t, f.env, "clean", "--dry-run", f.run)
+	if r.code != ExitOK || !strings.Contains(r.out, "would remove "+env) {
+		t.Fatalf("clean --dry-run: %+v", r)
+	}
+	if _, err := os.Stat(env); err != nil {
+		t.Fatalf("--dry-run removed env.json: %v", err)
+	}
+	r = cliRun(t, f.env, "clean", f.run)
+	if r.code != ExitOK || !strings.Contains(r.out, "removed the worktree") || !strings.Contains(r.out, "removed "+env) {
+		t.Fatalf("clean: %+v", r)
+	}
+	if _, err := os.Lstat(env); !os.IsNotExist(err) {
+		t.Fatalf("env.json is still there: %v", err)
+	}
+	// Left by a clean before this one (an older jackstay's): removed.
+	if err := os.WriteFile(env, []byte(`{"TOKEN":"s3cret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = cliRun(t, f.env, "clean", f.run)
+	if r.code != ExitOK || !strings.Contains(r.out, "removed "+env) {
+		t.Fatalf("clean again: %+v", r)
+	}
+	if _, err := os.Lstat(env); !os.IsNotExist(err) {
+		t.Fatalf("env.json is still there: %v", err)
+	}
+}

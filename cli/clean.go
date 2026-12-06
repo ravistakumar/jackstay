@@ -13,6 +13,7 @@ import (
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
@@ -24,8 +25,10 @@ const cleanTimeout = 2 * time.Minute
 // run in the ledger) that has ended, completed or cancelled, or that failed
 // and rests, it removes the worktree, deletes the run's refs under
 // refs/jackstay/<run>/ and deletes the branch if it is merged into the
-// repository's HEAD (or with --force). A live run is refused by name
-// (--all skips it). It never touches the journal, the ledger or the blobs,
+// repository's HEAD (or with --force), and removes the run's env.json if a
+// failed run left it (the env.secret values kept for retry, which a run
+// without its worktree cannot use). A live run is refused by name (--all
+// skips it). It never touches the journal, the ledger or the blobs,
 // and records nothing: the audit trail stays as it was. --dry-run says what
 // it would do. It is idempotent.
 func cleanCmd(c *cmd, args []string) int {
@@ -186,10 +189,21 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 	if err != nil {
 		return c.fail("%s: %v", run, err)
 	}
+	env, hasEnv := envFile(c.env.Home, run)
 	if !plan.Worktree && len(plan.Refs) == 0 && (!plan.Branch || !plan.Merged && !force) {
-		if plan.Branch {
-			c.out("%s: nothing to clean but the branch %s, which is not merged into %s's HEAD (--force deletes it)", run, branch, repo)
-		} else {
+		// The worktree is gone (an earlier clean's), but not env.json.
+		switch {
+		case hasEnv && dry:
+			c.out("%s: would remove %s", run, env)
+		case hasEnv:
+			if err := removeEnv(c, run, env); err != nil {
+				return c.fail("%s: %v", run, err)
+			}
+		}
+		switch {
+		case plan.Branch:
+			c.out("%s: nothing %sto clean but the branch %s, which is not merged into %s's HEAD (--force deletes it)", run, ifStr(hasEnv, "else "), branch, repo)
+		case !hasEnv:
 			c.out("%s: nothing to clean", run)
 		}
 		return ExitOK
@@ -206,6 +220,9 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 		}
 		if n := len(plan.Refs); n > 0 {
 			c.out("%s: would delete %s under refs/jackstay/%s/", run, plural(n, "ref"), run)
+		}
+		if hasEnv {
+			c.out("%s: would remove %s", run, env)
 		}
 		cleanBranchLine(c, run, repo, branch, plan, force, verb)
 		return ExitOK
@@ -239,8 +256,43 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 	if n := len(plan.Refs); n > 0 {
 		c.out("%s: deleted %s under refs/jackstay/%s/", run, plural(n, "ref"), run)
 	}
+	if hasEnv {
+		if err := removeEnv(c, run, env); err != nil {
+			return c.fail("%s: %v", run, err)
+		}
+	}
 	cleanBranchLine(c, run, repo, branch, plan, force, verb)
 	return ExitOK
+}
+
+// ifStr returns s if b, else "".
+func ifStr(b bool, s string) string {
+	if b {
+		return s
+	}
+	return ""
+}
+
+// envFile returns the path of run's env.json and whether it is there. Only
+// a failed run has one by the time it can be cleaned: a sealed run's is
+// removed by the daemon.
+func envFile(home, run string) (string, bool) {
+	p := filepath.Join(home, "runs", run, daemon.EnvFile)
+	_, err := os.Lstat(p)
+	return p, err == nil
+}
+
+// removeEnv removes run's env.json, p, durably (its directory fsynced), and
+// says so.
+func removeEnv(c *cmd, run, p string) error {
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := journal.SyncDir(filepath.Dir(p)); err != nil {
+		return err
+	}
+	c.out("%s: removed %s", run, p)
+	return nil
 }
 
 // cleanBranchLine says what happens to the run's branch.
@@ -274,6 +326,11 @@ func cleanOrphan(c *cmd, s engine.RunState, force, dry bool) int {
 		return c.fail("%s: %v", s.Run, err)
 	}
 	c.out("%s: removed the worktree %s (its repository %s is gone)", s.Run, wt, s.Created.Repo)
+	if env, ok := envFile(c.env.Home, s.Run); ok {
+		if err := removeEnv(c, s.Run, env); err != nil {
+			return c.fail("%s: %v", s.Run, err)
+		}
+	}
 	return ExitOK
 }
 

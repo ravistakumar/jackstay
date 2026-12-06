@@ -89,8 +89,8 @@ roadmap; it is not a vulnerability.
 
 - Values named in `env.secret` are kept only in `runs/<run>/env.json`
   (mode 0600), removed when the run completes or is cancelled. A failed run
-  keeps the file so that `retry` can use it; cancel the run to remove it.
-  (`jackstay clean`, due in M2, will do it too.)
+  keeps the file so that `retry` can use it; `jackstay clean` removes it
+  with the run's worktree (the run cannot be retried after that).
 - Output is stored as the stage wrote it. jackstay does not mask secrets: a
   command that prints one (`set -x`, `curl -v`, an error message) records it
   in the stage's stdout blob or `stderr.log`.

@@ -1838,7 +1838,10 @@ Removes what runs that have ended left in your repository: the run's
 worktree (`git worktree remove`), its refs under
 `refs/jackstay/<run>/` (the snapshots `retry --fresh` keeps), and its
 branch if it is merged into the repository's `HEAD`. `--force` deletes an
-unmerged branch too. A run that completed or was cancelled can be
+unmerged branch too. For a failed run it also removes
+`runs/<run>/env.json`, where the values your workflow's `env.secret`
+names were kept so that `retry` could use them: without its worktree the
+run cannot be retried. A run that completed or was cancelled can be
 cleaned, and one that failed and rests; a run that is still going is
 refused by name, as is a failed run while a process it started still
 holds one of its attempts open. `--all` takes every run in the data
@@ -2015,7 +2018,7 @@ daemon.lock  daemon.log  ledger.log
 inbox/  replies/                 commands to the daemon and its replies
 tmp/                             the daemon's scratch space
 runs/<run>/events.log            the run's journal
-runs/<run>/env.json              the run's captured environment (0600; deleted when the run completes or is cancelled)
+runs/<run>/env.json              the run's captured environment (0600; deleted when the run completes or is cancelled, or by clean)
 runs/<run>/attempts/<s>.<v>.<n>/ each attempt's output (stdout.log, stderr.log) and exit;
                                  attempt test.2.a1 is in attempts/test.2.1/
 blobs/                           stored content: workflows, outputs, gate patches

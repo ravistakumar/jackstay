@@ -10,6 +10,10 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `jackstay clean` removes a failed run's `runs/<run>/env.json` (the
+  `env.secret` values kept for `retry`) with its worktree, as SECURITY.md
+  said it would; a run without its worktree cannot be retried. A file
+  left by an earlier clean is removed too (final M2 review, I3).
 - Ready to release: `make dist VERSION=vX.Y.Z` (`scripts/dist.sh`)
   builds `jackstay_<version>_<os>_<arch>.tar.gz` for Linux and macOS on
   amd64 and arm64, each with `jackstay`, `LICENSE`, `README.md` and

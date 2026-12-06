@@ -1,6 +1,6 @@
 # Set GOCACHE in the environment where Go's default cache directory is not writable.
 
-.PHONY: check fmt fmt-check vet test soak build cross demo e2e vulncheck
+.PHONY: check fmt fmt-check vet test soak build cross demo e2e vulncheck dist
 
 check: fmt-check vet test cross
 
@@ -41,6 +41,13 @@ e2e:
 GOVULNCHECK_VERSION = v1.10.0
 vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+# The release archives and SHA256SUMS in dist/, for linux and darwin,
+# amd64 and arm64: make dist VERSION=v1.2.3 (see docs/releasing.md). make
+# exports VERSION to the script, which checks it; it is not put in the
+# command line here.
+dist:
+	sh scripts/dist.sh
 
 cross:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./...

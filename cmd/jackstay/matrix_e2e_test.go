@@ -310,3 +310,93 @@ func TestMatrixDaemonDiesDuringLimitWait(t *testing.T) {
 		t.Fatalf("%d attempts were requested, want 3", n)
 	}
 }
+
+// stragglerScript is an agent script that leaves a process behind, in a
+// session of its own and holding child.lock, until release is written (or
+// tmp is gone), then does rest.
+func stragglerScript(tmp, release, rest string) string {
+	insession := filepath.Join(tmp, "insession")
+	return `[{"spawn": "touch ` + insession + `; while [ ! -e ` + release + ` ] && [ -d ` + tmp + ` ]; do sleep 0.05; done"},
+  {"wait_file": "` + insession + `"}, ` + rest + `]`
+}
+
+// waitGates polls `jackstay gates run` until it lists want.
+func (p *pipeline) waitGates(run, want string) string {
+	p.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, out, _ := p.js("gates", run)
+		if strings.Contains(out, want) {
+			return out
+		}
+		if time.Now().After(deadline) {
+			_, log, _ := p.js("log", run)
+			p.t.Fatalf("gates never listed %q:\n%s\n%s", want, out, log)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// An agent stage whose agent completed but left a process holding
+// child.lock: past the stage timeout its straggler gate opens, naming the
+// lock, and the attempt is asked to stop for the timeout; once the process
+// is stopped, recheck lets the end be reported, and the stage fails as
+// timed out, as a command stage's does (the stage timeout applies to an
+// end reported after it), so the run rests failed.
+func TestMatrixAgentStraggler(t *testing.T) {
+	tmp := t.TempDir()
+	release := filepath.Join(tmp, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
+	wf := strings.Replace(wfMatrix, `"produces": ["report"]}`, `"produces": ["report"], "timeout": "5s"}`, 1)
+	home, repo := agentRepo(t, wf, map[string]string{"implement.json": stragglerScript(tmp, release, matrixDone)})
+	p := &pipeline{t: t, home: home, repo: repo, env: []string{"PATH=" + standin.PathWithoutAgents()}}
+	code, out, errOut := p.js("run", "Add hello.txt")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+	lock := filepath.Join(p.attemptDir(run, "implement.1.1"), shim.ChildLockFile)
+	gates := p.waitGates(run, "implement.1.a1.straggler")
+	if !strings.Contains(gates, "lsof "+lock) {
+		t.Fatalf("gates does not name the lock:\n%s", gates)
+	}
+	os.WriteFile(release, nil, 0o600)
+	if code, _, errOut := p.js("decide", "implement.1.a1.straggler", "recheck"); code != 0 && !strings.Contains(errOut, "superseded") {
+		t.Fatalf("recheck: %d %q", code, errOut)
+	}
+	failed := p.wait(run, "status failed")
+	if !strings.Contains(failed, "timeout") {
+		t.Fatalf("status:\n%s", failed)
+	}
+	p.once(run, "implement.1.a1", "attempt.held", "attempt.completed", "attempt.exited")
+	if n := p.count(run, "gate.opened", "implement.1.a1"); n != 1 {
+		t.Fatalf("%d straggler gates opened, want 1", n)
+	}
+}
+
+// A cancel held up by a process the agent left behind: the straggler gate
+// opens at once, and fail gives the attempt up so the run is cancelled.
+func TestMatrixAgentStragglerCancel(t *testing.T) {
+	tmp := t.TempDir()
+	release := filepath.Join(tmp, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
+	home, repo := agentRepo(t, wfMatrix, map[string]string{"implement.json": stragglerScript(tmp, release, `{"wait_file": "never"}`)})
+	p := &pipeline{t: t, home: home, repo: repo, env: []string{"PATH=" + standin.PathWithoutAgents()}}
+	code, out, errOut := p.js("run", "Add hello.txt")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+	p.waitFile(filepath.Join(tmp, "insession"))
+	p.ok("cancel requested", "cancel", run)
+	gates := p.waitGates(run, "implement.1.a1.straggler")
+	if !strings.Contains(gates, "cancel") {
+		t.Fatalf("the gate does not say the cancel waits on it:\n%s", gates)
+	}
+	p.ok("", "decide", "implement.1.a1.straggler", "fail")
+	p.wait(run, "status cancelled")
+	if n := p.count(run, "attempt.lost", "implement.1.a1"); n != 1 {
+		t.Fatalf("%d attempt.lost, want 1", n)
+	}
+	os.WriteFile(release, nil, 0o600)
+}

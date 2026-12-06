@@ -603,6 +603,10 @@ type AttemptHeld struct {
 	Signal string `json:"signal,omitempty"`
 	// ChildLock is the path of the held child.lock.
 	ChildLock string `json:"child_lock"`
+	// ShimDied: the shim died without writing exit.json, so the child's
+	// exit is unknown (Code and Signal are zero); what holds child.lock
+	// may be the child itself.
+	ShimDied bool `json:"shim_died,omitempty"`
 }
 
 // AttemptCompleted records an agent's accepted jackstay_complete: tool call

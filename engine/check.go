@@ -56,7 +56,9 @@ func CheckGateDecision(s RunState, gateID, choice, seen string) error {
 	}
 	// A gate that is gone or closed says so first: "gate expired" tells a
 	// person more than "the run is failed" once the expiry failed the run.
-	if g, ok := s.Gates[gateID]; ok && g.Status == GateStatusOpen && s.Status != StatusRunning {
+	// A straggler gate is decided while cancelling too: the cancel waits on it.
+	if g, ok := s.Gates[gateID]; ok && g.Status == GateStatusOpen && s.Status != StatusRunning &&
+		!(s.Status == StatusCancelling && g.Kind == GateStraggler) {
 		return fmt.Errorf("%w: the run is %s", ErrIllegal, s.Status)
 	}
 	return checkDecision(s, gateID, choice, seen)

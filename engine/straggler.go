@@ -65,28 +65,39 @@ func decideStraggler(s RunState, cur workflow.Stage, now time.Time) []journal.Dr
 	if dl, ok := attemptDeadline(a); !ok || now.Before(dl) {
 		return nil
 	}
-	ids := stragglerGates(s, a)
-	if len(ids) == 0 {
-		return openStraggler(s, a, 1)
-	}
-	g := s.Gates[ids[len(ids)-1]]
-	if g.Status != GateStatusDecided {
-		return nil
-	}
-	switch g.Choice {
-	case ChoiceFail:
-		reason := fmt.Sprintf("%s chose fail while a process still held %s", g.ID, a.Held.ChildLock)
+	open, reason := stragglerNext(s, a, now)
+	if reason != "" {
 		return superseding(s, cur, []journal.Draft{
 			attemptDraft(EventAttemptLost, a.Stage, a.Visit, a.N, AttemptLost{Reason: "abandoned: " + reason}),
 			stageDraft(EventStageFailed, cur.ID, s.Visit, StageFailed{Class: ClassStraggler,
 				Reason: "a straggler outlived attempt " + a.ID + ": " + reason}),
 		})
-	case ChoiceRecheck:
-		if !now.Before(g.DecidedAt.Add(StragglerRecheck)) {
-			return openStraggler(s, a, len(ids)+1)
-		}
 	}
-	return nil
+	return open
+}
+
+// stragglerNext is what the straggler gates of attempt a, live and held,
+// call for: the gate to open (the first; the next once a recheck's wait is
+// over; the next after one a cancel superseded), or, after fail, the
+// reason the attempt is given up (failed). It returns nothing while a gate
+// is open or a recheck waits.
+func stragglerNext(s RunState, a Attempt, now time.Time) (open []journal.Draft, failed string) {
+	ids := stragglerGates(s, a)
+	if len(ids) == 0 {
+		return openStraggler(s, a, 1), ""
+	}
+	g := s.Gates[ids[len(ids)-1]]
+	switch {
+	case g.Status == GateStatusSuperseded:
+		return openStraggler(s, a, len(ids)+1), ""
+	case g.Status != GateStatusDecided:
+		return nil, ""
+	case g.Choice == ChoiceFail:
+		return nil, fmt.Sprintf("%s chose fail while a process still held %s", g.ID, a.Held.ChildLock)
+	case g.Choice == ChoiceRecheck && !now.Before(g.DecidedAt.Add(StragglerRecheck)):
+		return openStraggler(s, a, len(ids)+1), ""
+	}
+	return nil, ""
 }
 
 // openStraggler opens the k-th straggler gate of attempt a.
@@ -94,10 +105,23 @@ func openStraggler(s RunState, a Attempt, k int) []journal.Draft {
 	id := StragglerGateID(a.ID, k)
 	sum := sha256.Sum256([]byte("straggler\x00" + s.Run + "\x00" + id + "\x00" + a.Held.ChildLock))
 	exit := fmt.Sprintf("code %d", a.Held.Code)
-	if a.Held.Signal != "" {
+	switch {
+	case a.Held.ShimDied:
+		exit = "its shim died, so how is unknown"
+	case a.Held.Signal != "":
 		exit = "signal " + a.Held.Signal
 	}
 	lock := a.Held.ChildLock
+	prompt := fmt.Sprintf("attempt %s exited (%s), but a process it started still holds %s past the stage timeout (%s), "+
+		"so nothing can run in the worktree. Find it with: lsof %s, stop it, then choose recheck; "+
+		"or choose fail to fail the stage and the run now (jackstay retry later runs beside it if it still runs)",
+		a.ID, exit, lock, a.Spec.Timeout, shellQuote(lock))
+	if s.Status == StatusCancelling {
+		prompt = fmt.Sprintf("attempt %s exited (%s) when the cancel stopped it, but a process it started still holds %s, "+
+			"so the cancel cannot finish. Find it with: lsof %s, stop it, then choose recheck; "+
+			"or choose fail to give it up and let the cancel finish (the process may still change the worktree)",
+			a.ID, exit, lock, shellQuote(lock))
+	}
 	return []journal.Draft{{
 		Type: EventGateOpened, Stage: a.Stage, Visit: a.Visit, Attempt: a.N,
 		Data: GateOpened{
@@ -105,10 +129,7 @@ func openStraggler(s RunState, a Attempt, k int) []journal.Draft {
 			Kind:    GateStraggler,
 			Subject: GateSubject{Kind: GateStraggler, Digest: hex.EncodeToString(sum[:])},
 			Options: []string{ChoiceRecheck, ChoiceFail},
-			Prompt: fmt.Sprintf("attempt %s exited (%s), but a process it started still holds %s past the stage timeout (%s), "+
-				"so nothing can run in the worktree. Find it with: lsof %s, stop it, then choose recheck; "+
-				"or choose fail to fail the stage and the run now (jackstay retry later runs beside it if it still runs)",
-				a.ID, exit, lock, a.Spec.Timeout, shellQuote(lock)),
+			Prompt:  prompt,
 		},
 	}}
 }

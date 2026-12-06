@@ -54,7 +54,7 @@ func DecideWith(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 	var ds []journal.Draft
 	switch s.Status {
 	case StatusCancelling:
-		ds = decideCancelling(s)
+		ds = decideCancelling(s, now)
 	case StatusPreparing:
 		ds = decidePreparing(s, now)
 	case StatusRunning:
@@ -79,7 +79,7 @@ var stageDeciders = map[string]stageDecider{
 	workflow.TypeAgent:   decideAgent,
 }
 
-func decideCancelling(s RunState) []journal.Draft {
+func decideCancelling(s RunState, now time.Time) []journal.Draft {
 	var ds []journal.Draft
 	for _, id := range s.LiveAttempts() {
 		a := s.Attempts[id]
@@ -90,11 +90,31 @@ func decideCancelling(s RunState) []journal.Draft {
 	}
 	for _, id := range s.OpenGates() {
 		g := s.Gates[id]
+		if g.Kind == GateStraggler && s.Attempts[AttemptID(g.Stage, g.Visit, g.Attempt)].Status.Live() {
+			continue // what the cancel waits on: a person decides it
+		}
 		ds = append(ds, journal.Draft{Type: EventGateSuperseded, Stage: g.Stage, Visit: g.Visit, Attempt: g.Attempt,
 			Data: GateSuperseded{Gate: id}})
 	}
 	if len(ds) > 0 {
 		return ds
+	}
+	// An attempt asked to stop whose child exited while a process it
+	// started still holds child.lock holds up the cancel: its straggler
+	// gate opens at once, the stage timeout no longer mattering, and fail
+	// gives the attempt up as lost so that the cancel can finish.
+	for _, id := range s.LiveAttempts() {
+		a := s.Attempts[id]
+		if a.Held == nil {
+			continue
+		}
+		open, failed := stragglerNext(s, a, now)
+		if failed != "" {
+			return []journal.Draft{attemptDraft(EventAttemptLost, a.Stage, a.Visit, a.N, AttemptLost{Reason: "abandoned: " + failed})}
+		}
+		if len(open) > 0 {
+			return open
+		}
 	}
 	if len(s.LiveAttempts()) == 0 && len(s.EffectsInFlight()) == 0 {
 		return []journal.Draft{{Type: EventRunCancelled, Data: RunCancelled{}}}

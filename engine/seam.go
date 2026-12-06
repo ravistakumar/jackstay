@@ -36,7 +36,8 @@ const (
 	// ObsHeld: the child exited (exit.json is written and the shim let go
 	// of shim.lock), but a process it started still holds child.lock, so
 	// the end is not reported yet. Code, Signal and ChildLock are set.
-	// Reported once per follow.
+	// Also for a shim that died with no exit.json while child.lock is
+	// held: ShimDied, and no Code or Signal. Reported once per follow.
 	ObsHeld = "held"
 )
 
@@ -60,8 +61,10 @@ type Observation struct {
 	Usage    Usage  // progress, exited: an agent's cumulative usage
 	Code     int    // exited, held
 	Signal   string // exited, held
-	// ChildLock is the held child.lock's path, on held.
+	// ChildLock is the held child.lock's path, on held; ShimDied says the
+	// shim died with no exit.json, so the child's exit is unknown.
 	ChildLock string
+	ShimDied  bool
 	Stdout    *blob.Ref // exited
 	Reason    string    // lost; tool: why the spool file is not a valid request
 	// TurnEnded is why an agent's last turn ended (runner.Reason*), on

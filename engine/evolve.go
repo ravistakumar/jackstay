@@ -916,8 +916,12 @@ func applyAttemptRetryScheduled(s *RunState, r journal.Record, d AttemptRetrySch
 // --- gate ---
 
 func applyGateOpened(s *RunState, r journal.Record, d GateOpened) error {
-	if err := wantStatus(s, r, StatusRunning); err != nil {
-		return err
+	// A cancel that a straggler holds up opens a straggler gate; no other
+	// gate opens while cancelling.
+	if s.Status != StatusCancelling || d.Kind != GateStraggler {
+		if err := wantStatus(s, r, StatusRunning); err != nil {
+			return err
+		}
 	}
 	if d.Gate == "" || d.Kind == "" || len(d.Options) == 0 && d.Kind != GateQuestion {
 		return illegal(r, "a gate needs an ID, a kind and options")
@@ -940,8 +944,10 @@ func applyGateOpened(s *RunState, r journal.Record, d GateOpened) error {
 }
 
 func applyGateDecided(s *RunState, r journal.Record, d GateDecided) error {
-	if err := wantStatus(s, r, StatusRunning); err != nil {
-		return err
+	if s.Status != StatusCancelling || s.Gates[d.Gate].Kind != GateStraggler {
+		if err := wantStatus(s, r, StatusRunning); err != nil {
+			return err
+		}
 	}
 	if err := checkDecision(*s, d.Gate, d.Choice, d.Seen); err != nil {
 		return illegal(r, "%v", err)

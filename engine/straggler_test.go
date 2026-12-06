@@ -137,3 +137,80 @@ func slicesEqual(a, b []string) bool {
 	}
 	return true
 }
+
+// A cancel that a straggler holds up: the attempt, asked to stop, exits
+// but a process it started still holds child.lock. The straggler gate
+// opens at once (the stage timeout no longer matters: the run is ending),
+// recheck opens it again after the wait, and fail ends the attempt as
+// lost, so the run is cancelled.
+func TestStragglerWhileCancelling(t *testing.T) {
+	m := newSim(t, wfStraggle)
+	m.prepare()
+	m.runAttempt("prep.1.a1", 0)
+	m.start("build.1.a1")
+	m.cancel()
+	m.settle()
+	if a := m.attempt("build.1.a1"); a.Status != AttemptStatusCancelling {
+		t.Fatalf("attempt %s, want cancelling", a.Status)
+	}
+	m.held("build.1.a1")
+	m.settle()
+	m.wantStatus(StatusCancelling)
+	g, ok := m.s.Gates["build.1.a1.straggler"]
+	if !ok || g.Status != GateStatusOpen || g.Kind != GateStraggler {
+		t.Fatalf("gates %+v", m.s.Gates)
+	}
+	if !strings.Contains(g.Prompt, "cancel") {
+		t.Errorf("the prompt does not say the cancel waits: %s", g.Prompt)
+	}
+	m.decideGate("build.1.a1.straggler", ChoiceRecheck, "")
+	decided := m.now
+	m.settle()
+	if w, ok := NextWake(m.s); !ok || !w.Equal(decided.Add(StragglerRecheck)) {
+		t.Fatalf("wake %v %v, want the recheck", w, ok)
+	}
+	m.now = decided.Add(StragglerRecheck)
+	m.settle()
+	if g := m.s.Gates["build.1.a1.straggler.2"]; g.Status != GateStatusOpen {
+		t.Fatalf("no second gate: %+v", m.s.Gates)
+	}
+	m.decideGate("build.1.a1.straggler.2", ChoiceFail, "")
+	m.settle()
+	m.wantStatus(StatusCancelled)
+	if a := m.attempt("build.1.a1"); a.Status != AttemptStatusLost || !strings.Contains(a.LostReason, "child.lock") {
+		t.Fatalf("attempt %+v", a)
+	}
+}
+
+// A straggler gate opened while the run ran stays open through a cancel,
+// and is decided then; other gates are superseded as before. While
+// cancelling only straggler gates may open or be decided.
+func TestStragglerGateSurvivesCancel(t *testing.T) {
+	m := stragglingSim(t)
+	m.cancel()
+	m.settle()
+	if g := m.s.Gates["build.1.a1.straggler"]; g.Status != GateStatusOpen {
+		t.Fatalf("the straggler gate after the cancel: %+v", g)
+	}
+	m.illegal(m.at(onAttempt(dr(EventGateOpened, GateOpened{Gate: "other", Kind: GateApproval, Options: []string{ChoiceApprove}}), "build", 1, 0)))
+	m.decideGate("build.1.a1.straggler", ChoiceFail, "")
+	m.settle()
+	m.wantStatus(StatusCancelled)
+}
+
+// A dead shim's held attempt (no exit.json) opens the same gate past the
+// timeout; its prompt says the exit is unknown.
+func TestStragglerDeadShim(t *testing.T) {
+	m := newSim(t, wfStraggle)
+	m.prepare()
+	m.runAttempt("prep.1.a1", 0)
+	m.start("build.1.a1")
+	a := m.attempt("build.1.a1")
+	m.must(m.at(onAttempt(dr(EventAttemptHeld, AttemptHeld{ShimDied: true, ChildLock: "/data/l"}), a.Stage, a.Visit, a.N)))
+	m.now = m.head.TS.Add(10 * time.Minute)
+	m.settle()
+	g, ok := m.s.Gates["build.1.a1.straggler"]
+	if !ok || !strings.Contains(g.Prompt, "shim died") || strings.Contains(g.Prompt, "code 0") {
+		t.Fatalf("gate %+v", g)
+	}
+}

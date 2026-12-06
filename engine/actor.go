@@ -441,7 +441,7 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		if !started || at.Held != nil || o.ChildLock == "" {
 			return journal.Draft{}, false
 		}
-		typ, data = EventAttemptHeld, AttemptHeld{Code: o.Code, Signal: o.Signal, ChildLock: o.ChildLock}
+		typ, data = EventAttemptHeld, AttemptHeld{Code: o.Code, Signal: o.Signal, ChildLock: o.ChildLock, ShimDied: o.ShimDied}
 	case ObsLost:
 		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason, CannotStart: o.CannotStart}
 	case ObsSessionBound:

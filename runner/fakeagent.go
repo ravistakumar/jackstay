@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -165,6 +166,7 @@ const (
 	stepExit      = "exit"
 	stepCrash     = "crash"
 	stepTool      = "tool"
+	stepSpawn     = "spawn"
 )
 
 // fakeStep is one checked step of a script; kind says which fields count.
@@ -177,6 +179,7 @@ type fakeStep struct {
 	code    int           // exit
 	tool    string        // tool: the tool's name
 	args    []byte        // tool: its arguments, a JSON object
+	command string        // spawn: a shell command
 }
 
 // parseScript checks a whole script and returns its steps.
@@ -245,6 +248,10 @@ func parseStep(r json.RawMessage) (fakeStep, error) {
 		if json.Unmarshal(v, &s.code) != nil || s.code < 0 || s.code > 255 {
 			return s, errors.New("exit must be an integer from 0 to 255")
 		}
+	case stepSpawn:
+		if json.Unmarshal(v, &s.command) != nil || strings.TrimSpace(s.command) == "" {
+			return s, errors.New("spawn must be a shell command")
+		}
 	case stepCrash:
 		var crash bool
 		if json.Unmarshal(v, &crash) != nil || !crash {
@@ -302,6 +309,16 @@ func (a *fakeAgent) run(s fakeStep) (code int, done bool, err error) {
 		return 128 + int(syscall.SIGKILL), true, nil
 	case stepTool:
 		return 0, false, a.callTool(s)
+	case stepSpawn:
+		// Left behind in a session of its own, as a background tool would
+		// be: it keeps the descriptors it inherits (child.lock among them)
+		// and outlives the shim's sweep of the agent's process group.
+		cmd := exec.Command("/bin/sh", "-c", s.command)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return 0, false, fmt.Errorf("spawn: %w", err)
+		}
+		go cmd.Wait() // reaped if it ends while the agent runs
 	}
 	return 0, false, nil
 }

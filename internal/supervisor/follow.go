@@ -100,6 +100,16 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 			}
 			// The shim died, but something it started still runs and
 			// may still write output: keep following it until it ends.
+			// That is reported as held, once, like an exit a straggler
+			// outlives, so that past the stage timeout (or during a
+			// cancel) the engine opens a straggler gate rather than wait
+			// without end: what holds the lock may be the child itself or
+			// a descendant, and with the shim gone nothing tells which.
+			if !heldSaid {
+				heldSaid = true
+				sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsHeld, ShimDied: true,
+					ChildLock: filepath.Join(dir, shim.ChildLockFile)}))
+			}
 		}
 		var end int64
 		var usage engine.Usage

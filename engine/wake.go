@@ -23,6 +23,12 @@ func NextWake(s RunState) (time.Time, bool) {
 				wakes = append(wakes, at)
 			}
 		}
+	case s.Status == StatusCancelling:
+		for _, id := range s.LiveAttempts() {
+			if at, ok := stragglerWake(s, s.Attempts[id]); ok {
+				wakes = append(wakes, at)
+			}
+		}
 	case s.Status == StatusRunning && s.RetryStage != "" && s.RetryFresh:
 		for _, id := range []string{RetrySnapshotEffectID(s.RetriedSeq), RetryResetEffectID(s.RetriedSeq)} {
 			if at, ok := effectRetryAt(s.Effects[id]); ok {

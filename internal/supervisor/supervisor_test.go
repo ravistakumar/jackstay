@@ -720,3 +720,56 @@ func TestStdoutLinkIsNotFollowed(t *testing.T) {
 		t.Fatal("the link's target was stored as the step's output")
 	}
 }
+
+// A shim that died with no exit.json while a process from the attempt
+// still holds child.lock: the wait is reported as held, once, marked as a
+// dead shim's (its exit is unknown), so the engine's straggler gate can
+// open; the attempt is lost once child.lock is free.
+func TestDeadShimWithStragglerIsHeld(t *testing.T) {
+	s, home := newSupervisor(t)
+	dir := AttemptDir(home, ref)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{
+		shim.StartedFile: shim.Started{V: shim.Version, ShimPID: 1},
+		shim.ChildFile:   shim.Child{},
+	} {
+		if err := shim.WriteJSONAtomic(dir, name, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, shim.ChildLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	var k sink
+	re := result(func() error {
+		return s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k)
+	})
+	k.wait(t, engine.ObsHeld, 5*time.Second)
+	time.Sleep(200 * time.Millisecond) // ten polls
+	held := 0
+	for _, o := range k.all() {
+		if o.Kind == engine.ObsHeld {
+			held++
+			if !o.ShimDied || o.ChildLock != filepath.Join(dir, shim.ChildLockFile) {
+				t.Fatalf("held = %+v", o)
+			}
+		}
+	}
+	if held != 1 {
+		t.Fatalf("held reported %d times, want 1", held)
+	}
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if err := await(t, re, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if end := k.last(t); end.Kind != engine.ObsLost || end.Reason != ReasonShimDied {
+		t.Fatalf("end = %+v", end)
+	}
+}

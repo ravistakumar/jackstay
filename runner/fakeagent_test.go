@@ -135,6 +135,34 @@ func TestFakeAgentWaitFileExisting(t *testing.T) {
 	}
 }
 
+// spawn starts a shell command in a session of its own and goes on without
+// waiting for it: a process the agent leaves behind.
+func TestFakeAgentSpawn(t *testing.T) {
+	dir := t.TempDir()
+	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
+	script := writeScript(t, `[{"spawn": "touch `+started+`; while [ ! -e `+release+` ]; do sleep 0.02; done; touch `+release+`.seen"},
+	  {"wait_file": "`+started+`"}, {"emit": {"kind": "message", "text": "left it"}}]`)
+	code, stdout, stderr, _ := fakeRun(t, "", "--script", script)
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "left it") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(release + ".seen"); err == nil {
+		t.Fatal("the agent waited for what it spawned")
+	}
+	os.WriteFile(release, nil, 0o600)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(release + ".seen"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the spawned process never ended")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // crash kills the agent; in process the kill is replaced.
 func TestFakeAgentCrashInProcess(t *testing.T) {
 	crashed := 0
@@ -187,6 +215,7 @@ func TestFakeAgentErrors(t *testing.T) {
 		{"exit not an integer", nil, `[{"exit": 1.5}]`, "runner: fake agent: step 1: exit must be an integer from 0 to 255"},
 		{"exit out of range", nil, `[{"exit": 256}]`, "runner: fake agent: step 1: exit must be an integer from 0 to 255"},
 		{"crash false", nil, `[{"crash": false}]`, "runner: fake agent: step 1: crash must be true"},
+		{"spawn empty", nil, `[{"spawn": ""}]`, "runner: fake agent: step 1: spawn must be a shell command"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

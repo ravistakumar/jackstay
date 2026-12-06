@@ -8,11 +8,12 @@ lines are cut with `…` and marked as abridged.
 > **What exists today.** jackstay runs workflows of **command** stages
 > (shell commands it runs and records), **gate** stages (a person
 > approves or rejects) and **agent** stages run by Claude Code
-> (`runner: claude`) or by a scripted fake agent (`runner: fake`, for
-> trying workflows end to end). **The Claude Code runner has so far been
-> tested only against a stand-in program, never against a live Claude
-> Code session**; that comes before the milestone ends. Codex is not
-> supported yet. See [What does not exist yet](#what-does-not-exist-yet).
+> (`runner: claude`), by the Codex CLI (`runner: codex`) or by a scripted
+> fake agent (`runner: fake`, for trying workflows end to end). **The
+> Claude Code and Codex runners have so far been tested only against
+> recorded transcripts and stand-in programs, never against a live
+> session of either**; that comes before the milestone ends. See
+> [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
 - [Concepts in one minute](#concepts-in-one-minute)
@@ -160,8 +161,8 @@ wrote /home/ada/greet/.jackstay/prompts/review.md
 checks (detected: go):
   go build ./...
   go test ./...
-The workflow's agents use Claude Code: Claude Code (claude) must be on your PATH when you run
-jackstay run. Codex's runner is not supported yet, so the reviewer falls back to claude.
+The workflow's builder uses Claude Code: Claude Code (claude) must be on your PATH when you run
+jackstay run. The reviewer runs on Codex (codex) when codex is on your PATH, and on claude when it is not.
 next: read and edit /home/ada/greet/.jackstay/workflow.yaml and the prompts, then commit .jackstay/.
 ```
 
@@ -182,13 +183,17 @@ repository, first match winning:
 If none matches, name the checks yourself: `jackstay init --check "make
 ci" --check "./lint.sh"`. A file that is a symbolic link is not followed.
 
-**The workflow `init` writes runs on Claude Code.** Its builder is
-`claude`; its reviewer is `codex` with `claude` as fallback, and since the
-Codex runner is not supported yet the reviewer runs on Claude Code too (a
-fresh session). `jackstay run` refuses it when `claude` is not on your
-`PATH`. Read [Claude Code](#claude-code) before you run it: the runner has
-not yet been run against a live Claude Code session, and every agent turn
-spends money on your Claude account.
+**The workflow `init` writes runs on Claude Code, and on Codex for the
+review when you have it.** Its builder is `claude`; its reviewer is
+`codex` with `claude` as fallback: a run uses Codex for the review when
+`codex` is on the `PATH` that `jackstay run` captured, and Claude Code (a
+fresh session) when it is not. Which one a run chose is in its first
+record (`runners`). `jackstay run` refuses the workflow when `claude` is
+not on your `PATH`. Read [Claude Code](#claude-code) and [Codex](#codex)
+before you run it: neither runner has yet been run against a live
+session, and every agent turn spends money on your account with that
+agent. The workflow's `budget_usd` is not enforced for a stage Codex runs
+(see [Codex](#codex)).
 
 ## Writing a workflow
 
@@ -267,7 +272,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner cannot run: `"codex"` is not supported yet, and `"claude"` runs only when an executable `claude` is in an absolute directory of the `PATH` that `jackstay run` captured, outside the data directory; that path is recorded with the run and launched by every attempt (see [Claude Code](#claude-code)). An agent whose runner and fallback both cannot run makes `jackstay run` refuse the workflow, saying why for each; the runner chosen is in the run's first record. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). The runners that run today are `"claude"` and `"fake"`. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner cannot run: `"claude"` and `"codex"` each run only when an executable of that name is in an absolute directory of the `PATH` that `jackstay run` captured, outside the data directory; that path is recorded with the run and launched by every attempt (see [Claude Code](#claude-code) and [Codex](#codex)). An agent whose runner and fallback both cannot run makes `jackstay run` refuse the workflow, saying why for each; the runner chosen is in the run's first record. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). The runners are `"claude"`, `"codex"` and `"fake"`. |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
@@ -322,11 +327,13 @@ starts from the last commit, and its job is to change it.
 ### Agent stages
 
 Agent stages run with Claude Code (`runner: claude`, see [Claude
-Code](#claude-code)) or the fake runner. The Codex runner (`codex`) comes
-later in this milestone; until then the daemon refuses a run whose agent
-would use it, with `runner "codex" is not supported yet`, unless its
-`fallback` can run. In the example below the reviewer falls back to
-Claude Code.
+Code](#claude-code)), the Codex CLI (`runner: codex`, see
+[Codex](#codex)) or the fake runner. A runner whose CLI is not on the
+`PATH` that `jackstay run` captured cannot run: the run uses the agent's
+`fallback` instead, or is refused, with `runner "codex" is not installed
+(no codex on the PATH jackstay run captured)`, when there is none. In the
+example below the reviewer runs on Codex when `codex` is installed, and
+on Claude Code when it is not.
 
 ```yaml
 version: 1
@@ -571,6 +578,170 @@ time Claude gives); the budget; a login problem (`auth`: the run fails,
 and waits for you to log in and `jackstay retry`); a transient API error
 (resumed); or an error.
 
+### Codex
+
+`runner: codex` runs the Codex CLI's non-interactive mode, one invocation
+per attempt, with the prompt on stdin:
+
+```
+/path/to/codex exec --json --ignore-user-config --ignore-rules --skip-git-repo-check
+  --disable plugins --disable apps --disable hooks --disable memories
+  --disable remote_plugin --disable plugin_discovery_prefetch
+  --disable skill_search --disable shell_snapshot
+  -c skills.include_instructions=false -c skills.bundled.enabled=false
+  -c allow_login_shell=false -c shell_environment_policy.inherit="core"
+  -C <worktree> <sandbox for the stage's access>
+  -c mcp_servers.jackstay.command="<jackstay>"
+  -c mcp_servers.jackstay.args=["mcp","--attempt-dir","<attempt>"]
+  -c mcp_servers.jackstay.default_tools_approval_mode="approve"
+  -c mcp_servers.jackstay.tool_timeout_sec=900 - < prompt.md
+```
+
+A resumed turn is `codex exec -C <worktree> resume <the same flags>
+<thread> -`.
+
+> **Not yet run live.** Everything here is built from recorded
+> transcripts of Codex CLI 0.167.0 (a short spike), from what its binary
+> says, and from `codex features list` loading the configuration jackstay
+> writes; it is tested against a stand-in program. No live Codex session
+> has run under jackstay yet. **In particular the sandbox profile below
+> has only been checked as far as Codex accepting it**: that it denies
+> what it says has not been watched happening. The items marked *untested
+> live* are where a live run could still differ.
+
+**Which codex.** As for `claude`: `jackstay run` looks `codex` up once,
+when it creates the run (the first regular executable file of that name in
+an absolute directory of your `PATH`, outside jackstay's data directory),
+records the path in the run's first record (`runner_paths`), and every
+attempt launches exactly it.
+
+**Your login, not your setup.** Codex uses your own login (`codex login`,
+as `codex` on your machine does), and a turn spends what a `codex exec`
+turn would. It does not load your `~/.codex/config.toml`
+(`--ignore-user-config`) or your execpolicy rules (`--ignore-rules`), and
+your plugins, apps, hooks, memories and skills are turned off one by one,
+since `--ignore-user-config` alone leaves them on. Its shell is not a
+login shell (your dotfiles are not sourced), takes no shell snapshot, and
+inherits only the core environment variables. No `CODEX_*`, `OPENAI_*`,
+`CLAUDE_*` or `ANTHROPIC_*` variable of the shell that ran `jackstay run`
+reaches it (the run's environment is the allow-list of [run](#run)). Its
+only MCP server is jackstay's tool server, with every tool approved
+(`codex exec` refuses a tool call that would need a prompt).
+
+**The repository's `AGENTS.md` is read.** Codex reads `AGENTS.md` (and
+`AGENTS.override.md`) from the worktree, as it does anywhere; that is the
+repository telling the agent how to work, like the stage's prompt.
+*Untested live:* whether a personal `~/.codex/AGENTS.md` is still read
+under `--ignore-user-config`.
+
+**Access and the sandbox.** Codex sandboxes the commands its agent runs
+(Seatbelt on macOS, its own Linux sandbox on Linux). Its three sandbox modes
+cannot deny reading a file, so for `read` and `write` jackstay does not
+pass `-s`: it defines a permissions profile, `jackstay`, in `-c`
+overrides, and selects it (`default_permissions="jackstay"`).
+
+| `access` | Sandbox |
+|---|---|
+| `read` | The profile, extending Codex's built-in `:read-only`: nothing is writable |
+| `write` | The profile, extending `:workspace`: the worktree and temporary space are writable |
+| `full` | `-s danger-full-access`: **no sandbox** |
+
+The profile's filesystem table then says, by real path (links resolved):
+
+- **read-only:** the repository's `.git` directory, the worktree's own
+  `.git` file, and `.codex` and `.agents` in the worktree (Codex protects
+  these three names under a writable root by itself too);
+- **denied, reading included:** the same secrets under your home
+  directory as for Claude Code (the list under [Claude
+  Code](#claude-code): `~/.ssh`, `~/.aws`, `~/.netrc` and the rest), the
+  agents' own logins and transcripts (`~/.codex`, `~/.claude` whole,
+  `~/.claude.json`), each also where a link leads and where links inside
+  it lead, found by the same search with the same limits and the same
+  warning when a directory is too big to search whole; and jackstay's
+  whole data directory, with only the stage's own worktree given back.
+
+Codex itself runs outside its sandbox, so its own login in `~/.codex`
+still works. Network is off unless the stage says `network: on`
+(`permissions.jackstay.network.enabled`).
+
+A path in that table that holds `*`, `?`, `[`, `]`, `{` or `}` would be
+read by Codex as a pattern, not a name, so jackstay refuses the attempt
+and names the path: rename the directory (your home, the repository, the
+data directory or a secret's link target).
+
+`access: full` is as for Claude Code: no sandbox at all, refused unless
+the workflow says `allow_full_access: true`. The shell allow-list mode is
+not used with Codex either.
+
+**A `.codex` or `.agents` in the worktree stops the stage.** Codex reads
+project configuration, hooks, rules, agents and skills from `.codex`, and
+skills and plugin marketplaces from `.agents`. Before every launch
+jackstay refuses the attempt when anything in the worktree, at any depth
+and in any letter case, has one of those names, or a link could lead to
+one, by the same walk and the same rules as for `.claude` (see [Claude
+Code](#claude-code)): links that leave the worktree or cannot be resolved
+are refused too, so **a dangling link anywhere in the worktree blocks
+Codex stages**. The run fails with `… the worktree has .codex; …`.
+Remove it from the branch, then `jackstay retry`. (A `.claude` directory
+does not stop a Codex stage, nor `.codex` a Claude one: each runner
+refuses what its own agent reads.)
+
+**What still reaches a sandboxed agent (residue):**
+
+- Everything the sandbox was not told to deny is readable: the rest of
+  your home directory, credentials kept outside the listed paths, other
+  repositories. The macOS keychain is guarded by the system, not by this
+  list.
+- Temporary space (`$TMPDIR`, `/tmp`) is writable under `access: write`:
+  builds and tests need it, and Claude Code's sandbox leaves it writable
+  too.
+- The agent can read any file of the repository's history that git can.
+- *Untested live:* that `codex exec` and `exec resume` apply the profile
+  when no `-s` is given; that a denied path cannot be read, and that the
+  worktree stays usable inside the denied data directory (the more
+  specific entry must win); that `:workspace` keeps `.git` read-only and
+  temporary space writable; that `network.enabled` opens and closes the
+  network; that `--disable shell_snapshot` and the denied `~/.codex` do
+  not break the agent's shell; and where `-s danger-full-access` must
+  stand on a resume.
+
+**Threads and resumes.** Codex names its own thread: jackstay learns the
+thread ID from the first line of the turn's output (`thread.started`) and
+journals it (`attempt.session_bound`). A crash, an interrupt or a clean
+stop without `jackstay_complete` resumes that thread with `exec resume`.
+An attempt that ended before any thread was reported starts a fresh one.
+A thread Codex no longer has (`no rollout found for thread id …`, which
+Codex prints on its standard error only) starts again fresh.
+
+**No budget.** Codex reports the tokens a turn used, which are journaled
+and shown, but no cost, and it has no way to stop itself at an amount. A
+stage Codex runs with a `budget_usd` (its own or `defaults.budget_usd`)
+**runs with the budget unenforced**: the budget gate never opens for it.
+Each such attempt says so, in its `attempt.started` record (`warnings`)
+and under the attempt in `jackstay show`:
+
+```
+attempt review.1.a1 exited 0  3m40s
+  warning: budget_usd 5 is not enforced for this stage: codex reports no cost and cannot cap its own spending (its tokens are still counted)
+```
+
+Budgets that jackstay enforces by itself come in milestone 3. Until then,
+bound a Codex stage with its `timeout`.
+
+**How a turn ends** is read from the turn's last `turn.completed`,
+`turn.failed` or `error` line, not from the exit status: success; a
+usage limit (`You've hit your usage limit…`: the run waits until the time
+in `Try again at …` when the message has one, read in the daemon's time
+zone, else 15 minutes, doubling); a login problem (`auth`: the run fails,
+and waits for you to `codex login` and `jackstay retry`); a network or
+API failure after Codex's own retries (resumed); or an error. A turn that
+was interrupted or killed prints none of these and is resumed as a crash
+is. What Codex and the tools it runs print on standard error (on macOS,
+`xcodebuild` and `xcrun` noise) is never read as a failure; it is in the
+attempt's `stderr.log`. *Untested live:* the usage-limit and login
+messages are taken from the binary, not from a recorded failure, and the
+reset time's format and zone with them.
+
 ### The fake runner
 
 `runner: fake` is a testing aid: an agent that follows a script instead of
@@ -648,8 +819,8 @@ an RFC 3339 time), `auth`, `budget`, `error` or `resume_unavailable`.
 
 An agent that ends its turn without calling `jackstay_complete` with
 status `done` is not simply failed. jackstay picks it up again, in the same
-session where the runner can resume one (the fake runner and Claude Code,
-and Codex once it runs), so the agent keeps what it had done and read:
+session where the runner can resume one (the fake runner, Claude Code and
+Codex), so the agent keeps what it had done and read:
 
 | What happened | What jackstay does |
 |---|---|
@@ -797,6 +968,11 @@ decided implement.1.a1.budget: extend (run run_01m95v8csbgt3zt3qdrfvmzsw2)
 `extend` doubles the visit's budget (at most $10000), journals it as
 `budget.extended`, and resumes the session with it; `stop` fails the
 stage (class `budget`), which follows `on_fail` or fails the run.
+
+The budget gate opens on what the agent reports it spent, so it never
+opens for a stage Codex runs: Codex reports tokens but no cost. Such a
+stage runs with its `budget_usd` unenforced, and each of its attempts is
+warned of it (see [Codex](#codex)).
 
 A `done` completion is refused until every artifact the stage `produces`
 has been written with `jackstay_artifact_write`.
@@ -1501,11 +1677,14 @@ such processes in the step itself.
 
 Stated plainly, so you do not go looking:
 
-- **A live Claude Code run, and Codex.** The Claude Code runner is built
-  and tested against a stand-in, not yet against a live session (see
-  [Claude Code](#claude-code)). A run whose agent would use `codex` is
-  refused unless its fallback can run. Both are milestone 2, in progress.
-  The design is in [design.md](design.md).
+- **A live Claude Code or Codex run.** Both runners are built and tested
+  against recorded transcripts and stand-in programs, not yet against a
+  live session (see [Claude Code](#claude-code) and [Codex](#codex),
+  which list what could still differ). Live runs are milestone 2, in
+  progress. The design is in [design.md](design.md).
+- **A budget for a Codex stage.** Codex reports no cost, so `budget_usd`
+  is not enforced for a stage it runs; budgets the harness enforces by
+  itself are milestone 3.
 - `doctor`, `clean` and `retry --fresh` (M2).
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).

@@ -10,6 +10,31 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The Codex runner (`runner: codex`), built and tested against recorded
+  transcripts and a stand-in program and **not yet run live**: `codex exec
+  --json` with the user's configuration, rules, plugins, apps, hooks,
+  memories and skills off, no login shell, jackstay's tool server as its
+  only MCP server, and no `CODEX_*`, `OPENAI_*`, `CLAUDE_*` or
+  `ANTHROPIC_*` variable of the calling shell. `access: read` and `write`
+  run under a Codex permissions profile (over `:read-only` and
+  `:workspace`) that keeps `.git`, `.codex` and `.agents` read-only and
+  denies reading the same home secrets as for Claude Code and jackstay's
+  data directory; that Codex enforces the profile is not yet checked by
+  a live run. `access: full` is `-s danger-full-access`. An attempt whose
+  worktree has a `.codex` or `.agents` (any case, or a link to one) does
+  not start; the repository's `AGENTS.md` is read. A thread is bound from
+  Codex's first event and resumed with `codex exec resume <thread>`; an
+  unknown thread (reported on stderr only) starts fresh. Its stream is
+  decoded into messages, tool calls, token usage and turn ends (limit
+  with its reset time when the message has one, auth, transient, error).
+  `jackstay run` chooses `codex` when it is installed, by the rule for
+  `claude`, else the agent's fallback, so the default workflow's reviewer
+  runs on Codex where it is installed; `runner "codex" is not supported
+  yet` is gone, and `jackstay init` says which agent reviews.
+- Codex reports no cost and cannot cap itself: a stage it runs with a
+  `budget_usd` runs with the budget **not enforced**, and each attempt's
+  start is warned of it (`attempt.started` `warnings`, `jackstay show`).
+  Its tokens are journaled.
 - The Claude Code runner (`runner: claude`), tested against a stand-in
   program and **not yet run against a live Claude Code session**:
   `claude -p` with stream-json output, a preset session resumed with
@@ -30,16 +55,15 @@ once it does, and the journal format is versioned on its own
   resume unavailable). Each attempt is given the visit's budget less what
   its earlier attempts spent (`spent_usd` in the attempt's policy), and
   the budget gate opens once that spend reaches the budget. `jackstay
-  init` says what its workflow needs. Codex is still refused. Home
+  init` says what its workflow needs. Home
   secrets that are links, and links inside secret directories, are denied
   where they lead; a secret directory too big to search whole (more than
   4,096 directories below its top) does not stop the attempt but is
   warned of in `attempt.started` (`warnings`) and by `jackstay show`.
 - Agent stages run, with the scripted fake agent (`runner: fake` and
   `scripts`, a directory under `.jackstay/` of per-stage scripts; see
-  "The fake runner" in [docs/usage.md](docs/usage.md)). Codex is refused
-  with `runner "codex" is not supported yet` until its adapter lands; an
-  agent whose fallback can run uses it.
+  "The fake runner" in [docs/usage.md](docs/usage.md)). An agent whose
+  runner cannot run uses its fallback, if that can.
   `jackstay run` sends prompt files and scripts with the run, and the
   daemon stores them, and the built-in prompts the workflow uses, as blobs
   before `run.created`.

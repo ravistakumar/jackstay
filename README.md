@@ -16,20 +16,21 @@ picks the run up without running anything twice. Everything that happens
 goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
 library only, no server, no database. Today a stage is a shell command, a
-human gate, or an agent stage run by Claude Code or by a scripted test
-agent; Codex, and a first live Claude Code run, are the milestone in
+human gate, or an agent stage run by Claude Code, by Codex or by a
+scripted test agent; a first live run of either agent is the milestone in
 progress.
 
-> **Status: early, not yet released. The Claude Code runner is built but
-> has not yet been run against a live Claude Code session; Codex is not
-> supported yet.** Milestone 1, the durable core, works end to end: command
-> stages, human gates, commits, crash recovery and `verify`. Milestone 2,
-> which runs Claude Code and Codex as stages, is in progress: agent stages
-> run end to end through the tool server, artifacts, notes and gates, an
-> agent that crashes or stops early is resumed in its session, and the
-> Claude Code runner (`runner: claude`, sandboxed per the stage's access)
-> is tested against a stand-in program; a live run and the Codex adapter
-> come next. See [Status and roadmap](#status-and-roadmap).
+> **Status: early, not yet released. The Claude Code and Codex runners are
+> built and tested against recorded transcripts and stand-in programs;
+> neither has yet been run live.** Milestone 1, the durable core, works end
+> to end: command stages, human gates, commits, crash recovery and
+> `verify`. Milestone 2, which runs Claude Code and Codex as stages, is in
+> progress: agent stages run end to end through the tool server,
+> artifacts, notes and gates, an agent that crashes or stops early is
+> resumed in its session, and both runners (`runner: claude`, `runner:
+> codex`, sandboxed per the stage's access) are tested against stand-in
+> programs; live runs come next. See
+> [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`
 
@@ -128,10 +129,10 @@ shell: `jackstay status`, `jackstay gates`, `jackstay approve review.1`,
 prompts in `.jackstay/prompts/`, for you to edit. It detects the checks
 from `go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`,
 `pytest.ini` or a `Makefile`; `--check CMD` names them instead. Its
-agents use Claude Code (the reviewer's runner is `codex`, which is not
-supported yet, so it falls back to `claude`), so `jackstay run` needs
-`claude` on your `PATH`. The Claude Code runner has not yet been run
-against a live session: read "Claude Code" in
+builder uses Claude Code, so `jackstay run` needs `claude` on your `PATH`;
+its reviewer runs on Codex when `codex` is on your `PATH` too, and on
+`claude` when it is not. Neither runner has yet been run against a live
+session: read "Claude Code" and "Codex" in
 [docs/usage.md](docs/usage.md) first.
 
 **[Read the usage guide](docs/usage.md)** for every command with real
@@ -219,11 +220,19 @@ written so that others can build independent verifiers.
 - The Claude Code runner (`runner: claude`): command line, sandbox
   settings per `access`, and decoding of its output. It is tested against
   recorded transcripts and a stand-in program only.
+- The Codex runner (`runner: codex`): command line, a permissions profile
+  per `access`, resume of the same thread, and decoding of its output. It
+  is built and tested against recorded transcripts and a stand-in; not
+  yet run live.
 
 **Not yet:**
 
-- A run with a live Claude Code session.
-- Codex as a runner.
+- A run with a live Claude Code or Codex session. Until then, what the
+  Codex sandbox profile denies (your home's secrets, jackstay's data
+  directory) is checked only as far as Codex loading the profile, not by
+  a real agent trying to read them.
+- A budget for a Codex stage: Codex reports tokens but no cost, so
+  `budget_usd` is not enforced there (the run says so).
 - An end-to-end test of the default pipeline that `jackstay init` writes.
 - `jackstay doctor`, `clean` and `retry --fresh`.
 - Release binaries.

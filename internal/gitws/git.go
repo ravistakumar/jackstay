@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -124,9 +125,27 @@ type call struct {
 	stdin []byte
 }
 
+// maxStderr bounds what is kept of git's stderr: its last 64 KiB. Messages
+// worth reading are short; a git that prints without end (or a repository
+// set up to make it) must not exhaust the daemon's memory.
+const maxStderr = 64 << 10
+
 // run runs `git <harnessArgs> <args...>` and returns its stdout. On failure it
-// still returns what git wrote to stdout, with an *Error.
+// still returns what git wrote to stdout, with an *Error. Use it for commands
+// whose output is small; stream sends the rest to a writer.
 func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
+	var stdout bytes.Buffer
+	err := c.exec(ctx, &stdout, args)
+	return stdout.Bytes(), err
+}
+
+// stream runs `git <harnessArgs> <args...>` and writes its stdout to w as it
+// comes. An error from w stops git and is returned (wrapped in an *Error).
+func (c call) stream(ctx context.Context, w io.Writer, args ...string) error {
+	return c.exec(ctx, w, args)
+}
+
+func (c call) exec(ctx context.Context, w io.Writer, args []string) error {
 	full := make([]string, 0, len(harnessArgs)+len(c.args)+len(args))
 	full = append(full, harnessArgs...)
 	full = append(full, c.args...)
@@ -138,9 +157,10 @@ func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
 	if c.stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.stdin)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &firstErrWriter{w: w}
+	stderr := &tailBuffer{max: maxStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	// git runs in a process group of its own. When the context ends, ask
 	// the whole group to stop: git removes its lock files on SIGTERM, and
 	// anything git started (an alias's shell, a hook, a filter) goes with it
@@ -150,17 +170,60 @@ func (c call) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Cancel = func() error { return signalGroup(cmd.Process, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil || stdout.err != nil {
+		if stdout.err != nil {
+			// git most likely died of the closed pipe; the writer's
+			// error is the cause worth reporting.
+			err = stdout.err
+		}
 		ge := &Error{Args: args, ExitCode: -1, Stderr: strings.TrimSpace(stderr.String()), cause: err, ctxErr: ctx.Err()}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			ge.ExitCode = ee.ExitCode()
 		}
 		ge.retryable = isIndexLockBusy(ge.Stderr)
-		return stdout.Bytes(), ge
+		return ge
 	}
-	return stdout.Bytes(), nil
+	return nil
 }
+
+// firstErrWriter passes writes to w and remembers the first error.
+type firstErrWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (f *firstErrWriter) Write(p []byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	n, err := f.w.Write(p)
+	if err != nil {
+		f.err = err
+	}
+	return n, err
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) >= t.max {
+		t.b = append(t.b[:0], p[len(p)-t.max:]...)
+		return n, nil
+	}
+	if over := len(t.b) + len(p) - t.max; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	t.b = append(t.b, p...)
+	return n, nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
 
 // gitEnv builds a git child's environment: the caller's, minus variables that
 // redirect git, plus the settings every harness call needs. LC_ALL=C keeps

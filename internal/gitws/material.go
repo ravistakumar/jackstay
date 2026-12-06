@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,11 +28,6 @@ type Material struct {
 	Base, Head string
 	// Numstat has one entry per changed file, with renames detected.
 	Numstat []FileStat
-	// Patch is the whole change as `git diff --binary --full-index -M`, so that
-	// `git apply --binary` on a checkout of Base reproduces Head's tree. The
-	// bytes are independent of the user's diff settings: they are what gets
-	// stored as a blob and hashed.
-	Patch []byte
 	// Behind counts the commits on the base branch since Base. It is zero when
 	// GateMaterial was given no base ref.
 	Behind int
@@ -76,8 +72,13 @@ func resolveCommit(ctx context.Context, repo, rev string) (string, error) {
 }
 
 // GateMaterial computes what a gate shows for the change base..head in repo:
-// the per-file numstat with renames detected, and the patch. Base and head are
-// resolved to full SHAs.
+// the per-file numstat with renames detected, and, when patch is not nil, the
+// patch, streamed to patch as git writes it so that no change, however large,
+// is held in memory. The patch is the whole change as `git diff --binary
+// --full-index -M`, so that `git apply --binary` on a checkout of Base
+// reproduces Head's tree; its bytes are independent of the user's diff
+// settings, since they are what gets stored as a blob and hashed. Base and
+// head are resolved to full SHAs.
 //
 // repo must be the user's repository, not the run's worktree. Git reads
 // attributes (-diff, binary, merge=union) from the checkout it runs in, and
@@ -93,7 +94,7 @@ func resolveCommit(ctx context.Context, repo, rev string) (string, error) {
 // `git merge-tree --write-tree` for head against the tip of baseRef, which
 // needs git 2.38 (2.40 is required anyway). The probe writes objects but
 // changes no ref, index or working tree.
-func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Material, error) {
+func GateMaterial(ctx context.Context, repo, base, head, baseRef string, patch io.Writer) (Material, error) {
 	if err := CheckVersion(ctx); err != nil {
 		return Material{}, err
 	}
@@ -120,8 +121,10 @@ func GateMaterial(ctx context.Context, repo, base, head, baseRef string) (Materi
 	if m.Numstat, err = parseNumstat(stat); err != nil {
 		return Material{}, err
 	}
-	if m.Patch, err = g.run(ctx, append(append(append([]string{}, diffFlags...), patchFlags...), m.Base, m.Head, "--")...); err != nil {
-		return Material{}, err
+	if patch != nil {
+		if err := g.stream(ctx, patch, append(append(append([]string{}, diffFlags...), patchFlags...), m.Base, m.Head, "--")...); err != nil {
+			return Material{}, err
+		}
 	}
 
 	if baseRef == "" {

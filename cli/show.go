@@ -263,14 +263,16 @@ func diffCmd(c *cmd, args []string) int {
 	defer cancel()
 	// The branch's tip is the change as it is now; before the worktree
 	// exists, the run's head is.
-	mat, err := gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, "refs/heads/"+s.Created.Branch, "")
+	var patch bytes.Buffer
+	_, err = gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, "refs/heads/"+s.Created.Branch, "", &patch)
 	if err != nil {
-		mat, err = gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, s.Head, "")
+		patch.Reset()
+		_, err = gitws.GateMaterial(ctx, s.Created.Repo, s.BaseCommit, s.Head, "", &patch)
 	}
 	if err != nil {
 		return c.fail("%v", err)
 	}
-	c.writePatch(mat.Patch)
+	c.writePatch(patch.Bytes())
 	return ExitOK
 }
 

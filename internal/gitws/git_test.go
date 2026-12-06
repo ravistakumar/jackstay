@@ -281,6 +281,50 @@ func TestRunErrorNamesCommandAndStderr(t *testing.T) {
 	}
 }
 
+// What git prints to stderr is kept only up to maxStderr bytes, the end of
+// it, so a git that prints without end (or a repository that makes it) cannot
+// exhaust the daemon's memory.
+func TestRunBoundsStderr(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	// ls-files reports every pathspec that matches nothing, each on a line
+	// of its own: 3*maxStderr bytes of them, the last one marked.
+	args := []string{"ls-files", "--error-unmatch", "--"}
+	for i := 0; i < 3*maxStderr/1000; i++ {
+		args = append(args, fmt.Sprintf("%04d-%s", i, strings.Repeat("x", 1000)))
+	}
+	args = append(args, "TAIL")
+	_, err := call{dir: repo}.run(t.Context(), args...)
+	var ge *Error
+	if !errors.As(err, &ge) {
+		t.Fatalf("want *Error, got %v", err)
+	}
+	if len(ge.Stderr) > maxStderr || !strings.Contains(ge.Stderr, "TAIL") {
+		t.Fatalf("stderr is %d bytes (cap %d), tail kept: %v", len(ge.Stderr), maxStderr, strings.Contains(ge.Stderr, "TAIL"))
+	}
+}
+
+// stream writes git's stdout to w as it comes, instead of collecting it.
+func TestStreamWritesStdout(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	var b strings.Builder
+	if err := (call{dir: repo}).stream(t.Context(), &b, "rev-parse", "--git-dir"); err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != ".git\n" {
+		t.Fatalf("stdout %q", b.String())
+	}
+	boom := errors.New("boom")
+	if err := (call{dir: repo}).stream(t.Context(), failWriter{boom}, "rev-parse", "--git-dir"); !errors.Is(err, boom) {
+		t.Fatalf("a failing writer gave %v", err)
+	}
+}
+
+type failWriter struct{ err error }
+
+func (w failWriter) Write([]byte) (int, error) { return 0, w.err }
+
 func TestRunHonoursContext(t *testing.T) {
 	testEnv(t)
 	repo := initRepo(t)

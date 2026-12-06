@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/ravistakumar/jackstay/engine"
@@ -109,13 +110,25 @@ func (x *executor) material(ctx context.Context, repo string, spec engine.Effect
 	p := spec.Params
 	m := Manifest{V: ManifestVersion, Base: p.Base, Head: p.Head}
 	if slices.Contains(p.Show, ShowDiff) {
-		mat, err := gitws.GateMaterial(ctx, repo, p.Base, p.Head, "")
-		if err != nil {
-			return engine.EffectResult{}, err
+		// git writes the patch into the blob store through a pipe, so a
+		// change of any size passes through without being held in memory.
+		pr, pw := io.Pipe()
+		var mat gitws.Material
+		var gitErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mat, gitErr = gitws.GateMaterial(ctx, repo, p.Base, p.Head, "", pw)
+			pw.CloseWithError(gitErr) // nil: the reader sees EOF
+		}()
+		patch, putErr := x.opt.Blobs.Put(pr, PatchType)
+		pr.CloseWithError(errors.New("effects: the blob store stopped reading the patch"))
+		<-done
+		if gitErr != nil {
+			return engine.EffectResult{}, gitErr
 		}
-		patch, err := x.opt.Blobs.PutBytes(mat.Patch, PatchType)
-		if err != nil {
-			return engine.EffectResult{}, fmt.Errorf("effects: storing the patch: %w", err)
+		if putErr != nil {
+			return engine.EffectResult{}, fmt.Errorf("effects: storing the patch: %w", putErr)
 		}
 		m.Base, m.Head = mat.Base, mat.Head
 		m.Diff = &Diff{Behind: mat.Behind, Conflicts: mat.Conflicts, Patch: patch, Numstat: make([]FileStat, 0, len(mat.Numstat))}

@@ -2,6 +2,7 @@ package gitws
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -90,14 +91,14 @@ func byPath(m Material) map[string]FileStat {
 func TestGateMaterialNumstat(t *testing.T) {
 	testEnv(t)
 	fx := newMaterialFixture(t)
-	m, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "")
+	m, err := gateMaterial(t, fx.r.repo, fx.base, fx.head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m.Base != fx.base || m.Head != fx.head {
 		t.Errorf("Base/Head = %s/%s, want %s/%s", m.Base, m.Head, fx.base, fx.head)
 	}
-	got := byPath(m)
+	got := byPath(m.Material)
 	want := map[string]FileStat{
 		"new.txt":         {Path: "new.txt", Added: 3},
 		"mod.txt":         {Path: "mod.txt", Added: 2, Deleted: 1},
@@ -123,11 +124,11 @@ func TestGateMaterialNumstat(t *testing.T) {
 func TestGateMaterialPatch(t *testing.T) {
 	testEnv(t)
 	fx := newMaterialFixture(t)
-	m, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "")
-	if err != nil {
+	var buf bytes.Buffer
+	if _, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "", &buf); err != nil {
 		t.Fatal(err)
 	}
-	patch := string(m.Patch)
+	patch := buf.String()
 	fullIndex := regexp.MustCompile(`(?m)^index [0-9a-f]{40}\.\.[0-9a-f]{40}`)
 	for _, want := range []string{
 		"diff --git a/new.txt b/new.txt\nnew file mode 100644\n",
@@ -150,7 +151,7 @@ func TestGateMaterialPatch(t *testing.T) {
 	scratch := filepath.Join(t.TempDir(), "scratch")
 	gitT(t, fx.r.repo, "worktree", "add", "-q", "--detach", scratch, fx.base)
 	patchFile := filepath.Join(t.TempDir(), "gate.patch")
-	if err := os.WriteFile(patchFile, m.Patch, 0o644); err != nil {
+	if err := os.WriteFile(patchFile, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitT(t, scratch, "apply", "--binary", "--index", patchFile)
@@ -182,7 +183,7 @@ func TestGateMaterialPatchIgnoresUserDiffConfig(t *testing.T) {
 	cfg := isolatedEnv(t)
 	fx := newMaterialFixture(t)
 	head := addNestedRepo(t, fx)
-	plain, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
+	plain, err := gateMaterial(t, fx.r.repo, fx.base, head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestGateMaterialPatchIgnoresUserDiffConfig(t *testing.T) {
 		"[color]\n\tui = always\n\tdiff = always\n[core]\n\tquotepath = false\n"); err != nil {
 		t.Fatal(err)
 	}
-	withConfig, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
+	withConfig, err := gateMaterial(t, fx.r.repo, fx.base, head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,7 @@ func TestGateMaterialPatchIgnoresUserDiffConfig(t *testing.T) {
 	if !reflect.DeepEqual(plain.Numstat, withConfig.Numstat) {
 		t.Errorf("user diff config changed the numstat:\n%+v\n%+v", plain.Numstat, withConfig.Numstat)
 	}
-	if byPath(withConfig)["sub/ren_new.txt"].OldPath != "ren_old.txt" || byPath(withConfig)["vendor/lib"].Added != 1 {
+	if byPath(withConfig.Material)["sub/ren_new.txt"].OldPath != "ren_old.txt" || byPath(withConfig.Material)["vendor/lib"].Added != 1 {
 		t.Errorf("user diff config hid a rename or a submodule change: %+v", withConfig.Numstat)
 	}
 }
@@ -232,15 +233,15 @@ func TestGateMaterialIgnoresAttributesCommittedByTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fromUser, err := GateMaterial(t.Context(), fx.r.repo, fx.base, head, "")
+	fromUser, err := gateMaterial(t, fx.r.repo, fx.base, head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromWorktree, err := GateMaterial(t.Context(), fx.r.wt.Path, fx.base, head, "")
+	fromWorktree, err := gateMaterial(t, fx.r.wt.Path, fx.base, head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := byPath(fromWorktree)["mod.txt"]; got.Binary || got.Added != 2 || got.Deleted != 1 {
+	if got := byPath(fromWorktree.Material)["mod.txt"]; got.Binary || got.Added != 2 || got.Deleted != 1 {
 		t.Errorf("mod.txt = %+v: the run's attributes changed what the gate shows", got)
 	}
 	if p := string(fromWorktree.Patch); !strings.Contains(p, "+MODIFIED\n") || strings.Count(p, "GIT binary patch") != 1 {
@@ -265,7 +266,7 @@ func TestGateMaterialConflictProbeIgnoresMergeAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, repo := range map[string]string{"user repo": fx.r.repo, "run worktree": fx.r.wt.Path} {
-		m, err := GateMaterial(t.Context(), repo, fx.base, head, "main")
+		m, err := gateMaterial(t, repo, fx.base, head, "main")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -278,7 +279,7 @@ func TestGateMaterialConflictProbeIgnoresMergeAttributes(t *testing.T) {
 func TestGateMaterialEmptyDiff(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	m, err := GateMaterial(t.Context(), r.repo, r.base, r.base, "")
+	m, err := gateMaterial(t, r.repo, r.base, r.base, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestGateMaterialEmptyDiff(t *testing.T) {
 func TestGateMaterialResolvesRevisions(t *testing.T) {
 	testEnv(t)
 	fx := newMaterialFixture(t)
-	m, err := GateMaterial(t.Context(), fx.r.repo, fx.base[:10], fx.r.wt.Branch, "")
+	m, err := gateMaterial(t, fx.r.repo, fx.base[:10], fx.r.wt.Branch, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +316,7 @@ func TestGateMaterialBaseMoved(t *testing.T) {
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "main 2")
 
-	m, err := GateMaterial(t.Context(), repo, fx.base, fx.head, "main")
+	m, err := gateMaterial(t, repo, fx.base, fx.head, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +330,7 @@ func TestGateMaterialBaseMoved(t *testing.T) {
 	gitT(t, repo, "commit", "-q", "-m", "main 3")
 	stateBefore := user()
 
-	m, err = GateMaterial(t.Context(), repo, fx.base, fx.head, "main")
+	m, err = gateMaterial(t, repo, fx.base, fx.head, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +346,7 @@ func TestGateMaterialBaseMoved(t *testing.T) {
 	}
 
 	// And the run's own numbers are unaffected by where main went.
-	if got := byPath(m)["mod.txt"]; got.Added != 2 || got.Deleted != 1 {
+	if got := byPath(m.Material)["mod.txt"]; got.Added != 2 || got.Deleted != 1 {
 		t.Errorf("mod.txt = %+v", got)
 	}
 }
@@ -353,7 +354,7 @@ func TestGateMaterialBaseMoved(t *testing.T) {
 func TestGateMaterialBaseRefAtBase(t *testing.T) {
 	testEnv(t)
 	fx := newMaterialFixture(t)
-	m, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "main")
+	m, err := gateMaterial(t, fx.r.repo, fx.base, fx.head, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +373,7 @@ func TestGateMaterialErrors(t *testing.T) {
 		"empty base":   {"", fx.head, ""},
 		"option head":  {fx.base, "--output=/tmp/x", ""},
 	} {
-		if _, err := GateMaterial(t.Context(), fx.r.repo, args[0], args[1], args[2]); err == nil {
+		if _, err := gateMaterial(t, fx.r.repo, args[0], args[1], args[2]); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -385,4 +386,27 @@ func mustRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// materialAndPatch is a Material with the patch GateMaterial streamed.
+type materialAndPatch struct {
+	Material
+	Patch []byte
+}
+
+func gateMaterial(t *testing.T, repo, base, head, baseRef string) (materialAndPatch, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	m, err := GateMaterial(t.Context(), repo, base, head, baseRef, &buf)
+	return materialAndPatch{m, buf.Bytes()}, err
+}
+
+// A patch writer that fails stops GateMaterial with its error.
+func TestGateMaterialReportsAFailingPatchWriter(t *testing.T) {
+	testEnv(t)
+	fx := newMaterialFixture(t)
+	boom := errors.New("disk full")
+	if _, err := GateMaterial(t.Context(), fx.r.repo, fx.base, fx.head, "", failWriter{boom}); !errors.Is(err, boom) {
+		t.Fatalf("got %v, want the writer's error", err)
+	}
 }

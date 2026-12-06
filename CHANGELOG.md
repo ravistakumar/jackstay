@@ -23,6 +23,8 @@ once it does, and the journal format is versioned on its own
   - Attempt files, stdout.log and the repository's workflow file are read
     without following links or blocking on FIFOs, and with size limits.
   - The CLI prints a blob from the same read that checked it.
+  - A gate's patch streams from git into the blob store instead of being
+    held in memory, and only the last 64 KiB of git's stderr is kept.
 - `make e2e` (`scripts/e2e.sh`) runs the documented CLI flows end to end
   with a built binary; CI runs it and `make demo` on Linux and macOS, and
   runs `govulncheck` (`make vulncheck`).

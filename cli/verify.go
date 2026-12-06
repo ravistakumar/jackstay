@@ -216,7 +216,8 @@ type refField struct {
 var blobFields = map[string][]refField{
 	engine.EventRunCreated: {{"workflow_blob", refBlob}, {"env_digest", refDigest}, {"files.*", refDigest}},
 	engine.EventAttemptRequested: {{"spec.artifacts.*", refBlob}, {"spec.prompt", refDigest}, {"spec.preamble", refDigest},
-		{"spec.script", refDigest}, {"prompt", refDigest}, {"preamble", refDigest}},
+		{"spec.script", refDigest}, {"spec.resume_prompt", refDigest}, {"prompt", refDigest}, {"preamble", refDigest},
+		{"resume_prompt", refDigest}},
 	engine.EventAttemptExited:        {{"stdout", refBlob}},
 	engine.EventAttemptToolRequested: {{"args_blob", refBlob}, {"content_blob", refBlob}},
 	engine.EventGateOpened:           {{"subject.manifest", refManifest}},

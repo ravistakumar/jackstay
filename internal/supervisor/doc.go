@@ -26,7 +26,11 @@
 // past it. A Reattach streams the output up to the journaled offset through
 // the same capped reader into a new decoder first, reporting none of it
 // again. An agent attempt that
-// can never start (a blob missing, an unknown runner) is reported lost.
+// can never start (a blob missing, an unknown runner) is reported lost,
+// with CannotStart. A resumed attempt (spec.Resume) gets the resume
+// prompt's blob as its whole prompt.md and resumes spec.Session; an agent
+// attempt after the first of its visit waits to start while the previous
+// attempt's child.lock is held.
 //
 // While it follows an attempt it also ingests the attempt's tool-call
 // spool, out/ (written by the agent's tool server, package mcp): it reports

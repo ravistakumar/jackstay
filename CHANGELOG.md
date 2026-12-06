@@ -16,6 +16,17 @@ once it does, and the journal format is versioned on its own
   that process.
 - A failure to clean the daemon's private git directory at start is logged
   and no longer stops the daemon.
+- A daemon that a shim restarts after a crash now logs to `daemon.log`;
+  before, its output was lost.
+- `status` shows an open ambiguity gate on its stage with the `jackstay
+  decide` command that answers it, says which gates a blocked run waits on,
+  shows a stage cut short by `cancel` as cancelled, and no longer repeats
+  the exit code as "exit exit status 1".
+- A refused command reads `refused: <why> (<code>)` instead of the
+  engine's error chain.
+- `jackstay version` (and `--version`) prints the version, from the build's
+  module and VCS information when no release version was set.
+- `diff` with no changes says "no changes" on stderr.
 
 ### M1: the durable core
 

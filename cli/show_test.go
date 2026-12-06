@@ -80,3 +80,18 @@ func TestLog(t *testing.T) {
 		t.Fatalf("--raw differs from the file (code %d)", raw.code)
 	}
 }
+
+// A diff with no changes prints nothing on stdout, so a pipe stays empty,
+// and says so on stderr, so a person is not left wondering.
+func TestDiffEmptySaysSo(t *testing.T) {
+	f := newFixtureWith(t, `{"version": 1, "stages": [
+  {"id": "build", "type": "command", "run": ["echo nothing to change"]},
+  {"id": "approve", "type": "gate", "show": ["diff"]}
+]}`, "Change nothing", false)
+	for _, args := range [][]string{{"diff", f.run, "approve.1"}, {"diff", f.run}} {
+		r := cliRun(t, f.env, args...)
+		if r.code != 0 || r.out != "" || !strings.Contains(r.errOut, "no changes") {
+			t.Fatalf("%v: %+v", args, r)
+		}
+	}
+}

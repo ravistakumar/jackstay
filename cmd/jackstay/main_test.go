@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,24 @@ func TestDaemonStartFailureExitsOne(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "ledger") {
 		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+// version and --version print one line naming the build; help lists them.
+func TestVersion(t *testing.T) {
+	for _, arg := range []string{"version", "--version"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{arg}, &out, &errOut); code != 0 {
+			t.Fatalf("%s: exit %d, stderr %q", arg, code, errOut.String())
+		}
+		got := out.String()
+		if !strings.HasPrefix(got, "jackstay ") || strings.Count(got, "\n") != 1 || !strings.Contains(got, runtime.Version()) {
+			t.Fatalf("%s printed %q", arg, got)
+		}
+	}
+	var out, errOut bytes.Buffer
+	run([]string{"help"}, &out, &errOut)
+	if !strings.Contains(out.String(), "version") {
+		t.Fatalf("help does not mention version:\n%s", out.String())
 	}
 }

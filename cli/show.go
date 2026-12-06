@@ -236,7 +236,7 @@ func diffCmd(c *cmd, args []string) int {
 		if patch == nil {
 			return c.fail("gate %s shows no diff", pos[1])
 		}
-		c.write(patch)
+		c.writePatch(patch)
 		return ExitOK
 	}
 	if s.Status == engine.StatusNone {
@@ -253,8 +253,18 @@ func diffCmd(c *cmd, args []string) int {
 	if err != nil {
 		return c.fail("%v", err)
 	}
-	c.write(mat.Patch)
+	c.writePatch(mat.Patch)
 	return ExitOK
+}
+
+// writePatch writes a patch to stdout, or, when it is empty, says so on
+// stderr and leaves stdout empty.
+func (c *cmd) writePatch(patch []byte) {
+	if len(patch) == 0 {
+		c.note("no changes")
+		return
+	}
+	c.write(patch)
 }
 
 // logCmd is `jackstay log`.

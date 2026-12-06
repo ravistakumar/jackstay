@@ -8,14 +8,48 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"runtime/debug"
 
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
-// version is the jackstay version, recorded by the daemon in the ledger.
+// version is the jackstay version, recorded by the daemon in the ledger. A
+// release build sets it with -ldflags "-X main.version=v1.2.3"; otherwise
+// buildVersion reads it from the module and VCS information Go embeds.
 var version = "dev"
+
+// buildVersion returns version, or, for a build that did not set it, what
+// the build information says: the module version (a tag or a
+// pseudo-version) when there is one, else the VCS revision, with
+// "+dirty" for an uncommitted tree.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return version
+	}
+	if v := bi.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	var rev, dirty string
+	for _, s := range bi.Settings {
+		switch {
+		case s.Key == "vcs.revision" && len(s.Value) >= 12:
+			rev = s.Value[:12]
+		case s.Key == "vcs.modified" && s.Value == "true":
+			dirty = "+dirty"
+		}
+	}
+	if rev == "" {
+		return version
+	}
+	return "dev-" + rev + dirty
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -27,6 +61,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
+	case "version", "--version":
+		fmt.Fprintf(stdout, "jackstay %s (%s %s/%s)\n", buildVersion(), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		return 0
 	case "shim":
 		if len(args) != 2 {
 			fmt.Fprintln(stderr, "usage: jackstay shim <attempt-dir>")
@@ -38,7 +75,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "usage: jackstay daemon")
 			return 2
 		}
-		return daemon.Main(version, stderr)
+		return daemon.Main(buildVersion(), stderr)
 	}
 	if cli.Has(args[0]) {
 		env, err := cli.FromOS(os.Stdin, stdout, stderr)
@@ -57,6 +94,7 @@ var usage = `usage: jackstay <command> [arguments]
 Commands:
 
 ` + cli.Usage() + `
+  version                                                    print the version
 
 Run by jackstay itself:
 

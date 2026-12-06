@@ -575,9 +575,12 @@ refused, and Claude is told so):
 | `write` | `acceptEdits` | On |
 | `full` | `--dangerously-skip-permissions` | **Off** |
 
-If the sandbox cannot start on your machine (on Linux it needs
-`bubblewrap` and `socat`), Claude exits at once and the stage fails,
-rather than run commands unsandboxed (`failIfUnavailable`).
+Every sandboxed turn sets `failIfUnavailable`, which asks Claude to exit
+at startup if the sandbox cannot start (on Linux it needs `bubblewrap`
+and `socat`), rather than run commands unsandboxed. That has not been
+seen live (see "Untested live" below); an attempt that exits that way
+without a result is resumed like any agent that exits non-zero, at most
+three times, and then the run fails.
 
 A sandboxed shell may write the worktree and temporary space but not the
 repository's `.git` directory or the worktree's own `.git` file. Temporary
@@ -714,8 +717,9 @@ macOS and Linux.
   budget reach Claude; `--resume` continues the session.
 - *Untested live:* that `network: on` (`allowedDomains: ["*"]`) opens the
   network; that `autoMemoryEnabled` from a `--settings` file is honoured;
-  that the `Edit(...)` deny rule covers Write and NotebookEdit; and that
-  the repository's `CLAUDE.md` is skipped.
+  that `failIfUnavailable` from a `--settings` file makes Claude exit when
+  its sandbox cannot start; that the `Edit(...)` deny rule covers Write and
+  NotebookEdit; and that the repository's `CLAUDE.md` is skipped.
 
 **Sessions and resumes.** jackstay chooses the session ID before launch
 and journals it; a crash, an interrupt or a clean stop without

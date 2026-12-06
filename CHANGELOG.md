@@ -39,8 +39,9 @@ once it does, and the journal format is versioned on its own
   shell command (`dontAsk` denied even sandboxed ones). Bash is now
   allowed by name there; it still runs in the sandbox, which lets it
   write nothing but temporary space.
-- Claude's sandbox settings now set `failIfUnavailable`: if the sandbox
-  cannot start, Claude exits instead of running commands unsandboxed.
+- Claude's sandbox settings now set `failIfUnavailable`, which asks Claude
+  to exit, instead of running commands unsandboxed, if the sandbox cannot
+  start (not yet seen live).
 - Also found live: a Codex stage with `access: read` had no temporary
   space, so a reviewer could not run `go test`. The run's `TMPDIR` is now
   writable in Codex's profile too, by the same rules as for Claude.

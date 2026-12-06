@@ -225,6 +225,20 @@ func TestClaudeDecoderFinish(t *testing.T) {
 	}
 }
 
+// A stand-in for a sandbox that cannot start (failIfUnavailable; untested
+// live): Claude exits non-zero at startup with only a stderr message, no
+// init and no result. The decoder reports no turn end, so the engine sees
+// an agent that exited non-zero without completing: resumed with a
+// backoff at most MaxAgentResumes times, then the run fails
+// (engine.TestAgentResumeCap). It neither succeeds nor waits forever.
+func TestClaudeDecoderExitAtStartup(t *testing.T) {
+	d := NewClaude("jackstay").NewDecoder()
+	exit := Exit{Code: 1, Stderr: "Error: sandbox is enabled but cannot start\n"}
+	if evs := d.Finish(exit); len(evs) != 0 {
+		t.Fatalf("Finish = %v, want no events", evs)
+	}
+}
+
 // Single lines the decoder must read a particular way.
 func TestClaudeDecoderLines(t *testing.T) {
 	for _, tc := range []struct {

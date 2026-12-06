@@ -737,7 +737,20 @@ from the run's worktree, then `jackstay retry`.
 In a turn, the agent cannot write `.claude` in the sandboxed accesses: the
 sandbox denies the shell writing it, and the settings of every turn deny
 the file tools it (`Edit(//<worktree>/.claude/**)`) and turn off all
-hooks (`disableAllHooks: true`). With `access: full` the agent can write
+hooks (`disableAllHooks: true`). The same settings deny the file tools
+the worktree's `.git` file (`Edit(//<worktree>/.git)`), which says where
+the worktree's git directory is.
+
+**The worktree's `.git` must point home.** An agent CLI runs `git` in
+its working directory when it starts, outside its sandbox. So before
+every launch of Claude Code or Codex, jackstay checks that the
+worktree's `.git` file names the administrative directory git registered
+for the run's worktree, and that this directory's `commondir` names the
+repository's own git directory; a `.git` pointed anywhere else (a git
+directory the agent made, whose `config` could run a program) stops the
+stage with `… could not start, so it is not retried: … the worktree's
+link to its git directory: …`. Restore it with `git worktree repair
+<worktree>` in the repository, then `jackstay retry`. With `access: full` the agent can write
 it; the turn is not failed for that, but the next Claude launch in the
 run refuses it, and a stage that completes commits it to the run's branch,
 where you see it in `jackstay diff` before you merge.
@@ -761,8 +774,9 @@ macOS and Linux.
   network; that a stage's budget reaches Claude (`--max-budget-usd`);
   that `autoMemoryEnabled` from a `--settings` file is honoured; that
   `failIfUnavailable` from a `--settings` file makes Claude exit when its
-  sandbox cannot start; that the `Edit(...)` deny rule covers Write and
-  NotebookEdit; and that the repository's `CLAUDE.md` is skipped.
+  sandbox cannot start; that the `Edit(...)` deny rules cover Write and
+  NotebookEdit; that Edit and Write are denied on the worktree's `.git`
+  file; and that the repository's `CLAUDE.md` is skipped.
 
 **Sessions and resumes.** jackstay chooses the session ID before launch
 and journals it; a crash, an interrupt or a clean stop without

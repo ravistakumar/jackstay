@@ -101,6 +101,13 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) (warnings 
 	if err != nil {
 		return nil, noStart("%v", err)
 	}
+	// The agent CLI runs git in the worktree when it starts, outside its
+	// sandbox: the gitfile must still name the run's own administrative
+	// directory, and that the repository's common directory, not a git
+	// directory (and config) the agent made.
+	if err := gitws.CheckLinks(ctx, repo, turn.Workdir); err != nil {
+		return nil, noStart("the worktree's link to its git directory: %v; restore it (git worktree repair %s, run in the repository), then jackstay retry", err, turn.Workdir)
+	}
 	env := map[string]string{}
 	if err := shim.ReadJSON(envFile(s.opt.Home, run), &env); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("supervisor: %w", err)

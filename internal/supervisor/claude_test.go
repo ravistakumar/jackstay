@@ -247,6 +247,33 @@ func TestClaudeAttemptRefusesDotClaude(t *testing.T) {
 	}
 }
 
+// A worktree whose .git gitfile no longer names the run's own
+// administrative directory (an agent rewrote it to point at a git
+// directory of its own, whose config git started in the worktree would
+// obey) is refused before the launch: Claude runs git there at startup,
+// outside its sandbox.
+func TestClaudeAttemptRefusesARewrittenGitfile(t *testing.T) {
+	s, home := newSupervisor(t)
+	spec, work, _, _ := claudeSetup(t, s, home)
+	fake := filepath.Join(work, "fake")
+	if out, err := exec.Command("git", "init", "-q", fake).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("gitdir: "+filepath.Join(fake, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var k sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, filepath.Join(fake, ".git")) || len(k.all()) != 1 {
+		t.Fatalf("observations %+v", k.all())
+	}
+	if exists(filepath.Join(AttemptDir(home, agentRef), shim.LaunchFile)) {
+		t.Fatal("launch.json was written")
+	}
+}
+
 func mustPut(t *testing.T, s *Supervisor, text string) string {
 	t.Helper()
 	r, err := s.opt.Blobs.PutBytes([]byte(text), "text/plain")

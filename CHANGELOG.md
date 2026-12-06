@@ -19,6 +19,14 @@ once it does, and the journal format is versioned on its own
   turn. Writes there were refused only because nothing allowed them; a
   data directory inside Claude's own temp directory would have been
   writable, inbox included (final M2 review, m2).
+- Before every Claude Code or Codex launch, the worktree's `.git` file
+  must name the run's own administrative directory, and that directory
+  the repository's git directory (the link-back check harness git
+  already made); otherwise the attempt does not start. Claude's settings
+  also deny its file tools the `.git` file (`Edit(//<worktree>/.git)`).
+  An agent CLI runs git in the worktree at startup, outside its sandbox,
+  and a rewritten gitfile would have pointed it at a git directory, and
+  config, of the agent's (final M2 review, I2).
 - A Codex agent's shell gets `JACKSTAY_AGENT=1`
   (`-c shell_environment_policy.set.JACKSTAY_AGENT="1"`):
   `inherit="core"` had dropped it, so the CLI's advisory refusal of

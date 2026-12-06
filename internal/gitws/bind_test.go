@@ -172,6 +172,13 @@ func TestFakeAdminDirInsideWorktreeIsRefused(t *testing.T) {
 
 func TestTamperedWorktreeLinksAreRefused(t *testing.T) {
 	cases := map[string]func(t *testing.T, r run){
+		// A git directory of the agent's own, with a config that runs a
+		// program, where git started in the worktree would find it.
+		"pointed at a git directory the agent made": func(t *testing.T, r run) {
+			fake := plantFakeRepo(t, r, "")
+			writeFile(t, fake, "config", "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch planted\n")
+			pointDotGitAt(t, r, fake)
+		},
 		"removed": func(t *testing.T, r run) {
 			if err := os.Remove(filepath.Join(r.wt.Path, ".git")); err != nil {
 				t.Fatal(err)
@@ -216,6 +223,10 @@ func TestTamperedWorktreeLinksAreRefused(t *testing.T) {
 			tamper(t, r)
 			mainBefore := fingerprint(t, r.repo, nil)
 
+			// What the supervisor checks before every agent launch.
+			if err := CheckLinks(t.Context(), r.repo, r.wt.Path); !errors.Is(err, ErrDiverged) {
+				t.Errorf("CheckLinks: err = %v, want ErrDiverged", err)
+			}
 			if _, _, _, err := Commit(t.Context(), r.spec("implement.1.commit")); !errors.Is(err, ErrDiverged) {
 				t.Errorf("Commit: err = %v, want ErrDiverged", err)
 			}
@@ -448,5 +459,14 @@ func TestWorktreeReachedThroughASymlink(t *testing.T) {
 	}
 	if err := ResetHard(t.Context(), testTmp(t), r.repo, link, r.wt.Branch, r.base); err != nil {
 		t.Errorf("ResetHard through a symlink: %v", err)
+	}
+}
+
+// An untouched worktree passes the check made before every agent launch.
+func TestCheckLinksPassesAnUntouchedWorktree(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	if err := CheckLinks(t.Context(), r.repo, r.wt.Path); err != nil {
+		t.Fatal(err)
 	}
 }

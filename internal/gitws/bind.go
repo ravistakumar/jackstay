@@ -104,6 +104,19 @@ func bindWorktree(ctx context.Context, repo, worktree string) (binding, error) {
 	return binding{repo: repo, wt: wt, admin: admin, common: common}, nil
 }
 
+// CheckLinks checks, without running git in the worktree, that worktree is
+// a linked worktree of repo whose .git file names the administrative
+// directory git registered for it, and whose commondir names repo's common
+// git directory (bindWorktree): an error wrapping ErrDiverged otherwise.
+// The supervisor calls it before every agent launch, since an agent CLI
+// runs git in its working directory when it starts, outside its sandbox,
+// and a gitfile the agent rewrote would point that git at a git directory
+// (and config) of the agent's.
+func CheckLinks(ctx context.Context, repo, worktree string) error {
+	_, err := bindWorktree(ctx, repo, worktree)
+	return err
+}
+
 // requireOnBranch returns ErrDiverged unless the agent's HEAD is the branch
 // refs/heads/<branch>. It reads <admin>/HEAD once, and only if it is a small
 // regular file (not a symbolic link), and only to compare it: the agent can

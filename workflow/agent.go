@@ -27,7 +27,7 @@ var (
 		"budget_usd", "result", "on_result", "on_fail", "max_loops", "timeout"}
 	runners            = []string{RunnerClaude, RunnerCodex}
 	builtins           = []string{BuiltinSpec, BuiltinImplement, BuiltinReview}
-	builtinPromptNames = []string{BuiltinPrefix + BuiltinSpec, BuiltinPrefix + BuiltinImplement, BuiltinPrefix + BuiltinReview}
+	builtinPromptNames = prefixed(BuiltinPrefix, builtins) // builtin:spec and so on
 )
 
 // prefixed returns each of names with prefix in front.

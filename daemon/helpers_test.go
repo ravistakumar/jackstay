@@ -509,6 +509,20 @@ func inboxNames(t *testing.T, home string) []string {
 	return names
 }
 
+// triesWithin returns how many tries the inbox's backoff (retryMin, then
+// doubling to retryMax) allows within d, the first try at once: the most a
+// test may count over d, however the polls fell.
+func triesWithin(d time.Duration) int {
+	n, at, delay := 1, time.Duration(0), time.Duration(0)
+	for {
+		delay = nextDelay(delay)
+		if at += delay; at > d {
+			return n
+		}
+		n++
+	}
+}
+
 // logBuf is a Logf that keeps every line.
 type logBuf struct {
 	mu    sync.Mutex

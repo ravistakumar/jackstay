@@ -104,14 +104,21 @@ func TestRetryLaterBacksOff(t *testing.T) {
 	}
 
 	d2 := startInProc(t, home, nil)
+	sent := time.Now()
 	dc := send(t, home, engine.CmdGateDecide, run, engine.GateDecideArgs{Gate: g.ID, Choice: "approve", Seen: g.Subject.Digest})
 	r := waitReply(t, home, dc.ID, 5*time.Second)
 	if r.OK || r.Error == nil || r.Error.Code != "retry_later" {
 		t.Fatalf("reply %+v %+v, want retry_later", r, r.Error)
 	}
+	// It is tried again (wait for that, however slow the machine), and no
+	// more often than the backoff (1s, then doubling) allows in the time
+	// that has passed: a count over a fixed window would depend on when
+	// the test happened to look.
+	eventually(t, 20*time.Second, "a second submit", func() bool { return d2.log.count("retry_later "+dc.ID) >= 2 })
 	time.Sleep(3 * time.Second)
-	if n := d2.log.count("retry_later " + dc.ID); n < 2 || n > 3 {
-		t.Fatalf("%d submits in about 3s, want 2 or 3 (1s, 2s backoff); log:\n%s", n, d2.log)
+	n, elapsed := d2.log.count("retry_later "+dc.ID), time.Since(sent)
+	if max := triesWithin(elapsed); n > max {
+		t.Fatalf("%d submits in %s, want at most %d (1s, 2s, 4s… backoff); log:\n%s", n, elapsed, max, d2.log)
 	}
 	if names := inboxNames(t, home); len(names) != 1 || names[0] != dc.ID+".json" {
 		t.Fatalf("inbox %v, want the command kept", names)

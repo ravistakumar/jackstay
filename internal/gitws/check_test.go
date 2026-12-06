@@ -22,6 +22,25 @@ func TestCheckGateClean(t *testing.T) {
 	}
 }
 
+// Claude Code's own staging directory, untracked in the worktree, is not
+// a change: the next harness commit leaves it out, so the gate check must
+// too, or every Claude stage would look diverged at its gate.
+func TestCheckGateIgnoresClaudeOwnDir(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	head := gitT(t, r.wt.Path, "rev-parse", "HEAD")
+	writeFile(t, r.wt.Path, claudeOwnDir+"/tmp-1", "staged\n")
+	tip, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: head, TempDir: r.tmp})
+	if err != nil || tip != head {
+		t.Fatalf("CheckGate = %q, %v; want %s", tip, err, head)
+	}
+	// Anything else under .claude is still a change.
+	writeFile(t, r.wt.Path, ".claude/settings.json", "{}\n")
+	if _, err := CheckGate(t.Context(), GateCheck{Repo: r.repo, Worktree: r.wt.Path, Branch: r.wt.Branch, Head: head, TempDir: r.tmp}); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("err = %v, want ErrDiverged", err)
+	}
+}
+
 // A commit made on the run branch after the gate opened, by anyone but the
 // harness, is ErrDiverged: the approval named another head.
 func TestCheckGateBranchMoved(t *testing.T) {

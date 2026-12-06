@@ -39,10 +39,21 @@ type Script struct {
 	// test uses it to make the command's effects, such as writing a file in
 	// the worktree.
 	Before func(spec engine.AttemptSpec)
+
+	// For an agent attempt, scripted under its stage's ID:
+	//
+	// BindSession makes the agent report the session the spec asks for
+	// right after started, or Session if set.
+	BindSession bool
+	Session     string
+	// TurnEnded and Usage are reported with the exit.
+	TurnEnded string
+	Usage     engine.Usage
 }
 
 // FakeSupervisor is an engine.Supervisor whose attempts are goroutines
-// acting out Scripts, keyed by command string. Its attempts belong to the
+// acting out Scripts, keyed by command string (an agent attempt's by its
+// stage's ID). Its attempts belong to the
 // FakeSupervisor, not to any engine: an engine that is dropped leaves them
 // running, and a new engine's Reattach (or a repeated StartAttempt) picks
 // them up and is told everything they reported, from the start.
@@ -68,8 +79,11 @@ type FakeSupervisor struct {
 	maxFollow map[string]int
 	cancels   map[string]int
 
-	answers     map[string]map[uint64]string // per attempt, the answers written
-	answerCalls map[string]map[uint64]int    // per attempt, AnswerTool calls per out_seq
+	answers      map[string]map[uint64]string // per attempt, the answers written
+	answerCalls  map[string]map[uint64]int    // per attempt, AnswerTool calls per out_seq
+	answerFaults int                          // the next AnswerTool calls that fail
+	specs        map[string]engine.AttemptSpec
+	reattached   map[string][]engine.AttemptSpec
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -89,6 +103,8 @@ func NewFakeSupervisor() *FakeSupervisor {
 		cancels:     map[string]int{},
 		answers:     map[string]map[uint64]string{},
 		answerCalls: map[string]map[uint64]int{},
+		specs:       map[string]engine.AttemptSpec{},
+		reattached:  map[string][]engine.AttemptSpec{},
 		stop:        make(chan struct{}),
 	}
 }
@@ -156,6 +172,28 @@ func (f *FakeSupervisor) enterFollow(key string) (fault error, faulted bool, lea
 		defer f.mu.Unlock()
 		f.following[key]--
 	}
+}
+
+// AnswerFaults makes the next n AnswerTool calls fail, writing nothing.
+func (f *FakeSupervisor) AnswerFaults(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answerFaults = n
+}
+
+// Spec returns the spec the attempt was really started with.
+func (f *FakeSupervisor) Spec(ref engine.AttemptRef) (engine.AttemptSpec, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.specs[refKey(ref)]
+	return s, ok
+}
+
+// ReattachSpecs returns the specs Reattach was given for the attempt.
+func (f *FakeSupervisor) ReattachSpecs(ref engine.AttemptRef) []engine.AttemptSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reattached[refKey(ref)])
 }
 
 // Starts returns how many times the attempt was really started.
@@ -262,15 +300,29 @@ type behaviour struct {
 	spec     engine.AttemptSpec
 	before   []func(engine.AttemptSpec)
 	tools    []engine.Observation
+	session  string
+	turn     string
+	usage    engine.Usage
 }
 
 // plan works out a start's behaviour from its commands' scripts, as a shell
 // running them in order would: the delays and output add up, and the first
 // that does not exit 0 ends it. f.mu is held.
-func (f *FakeSupervisor) plan(spec engine.AttemptSpec) behaviour {
+func (f *FakeSupervisor) plan(ref engine.AttemptRef, spec engine.AttemptSpec) behaviour {
 	b := behaviour{spec: spec}
-	for _, cmd := range spec.Commands {
+	cmds := spec.Commands
+	if spec.Kind == engine.AttemptKindAgent {
+		cmds = []string{ref.Stage}
+	}
+	for _, cmd := range cmds {
 		s := f.scripts[cmd]
+		switch {
+		case s.Session != "":
+			b.session = s.Session
+		case s.BindSession:
+			b.session = spec.Session
+		}
+		b.turn, b.usage = s.TurnEnded, s.Usage
 		n := f.uses[cmd]
 		f.uses[cmd]++
 		if s.Before != nil {
@@ -322,7 +374,8 @@ func (f *FakeSupervisor) StartAttempt(ctx context.Context, ref engine.AttemptRef
 		f.attempts[key] = a
 		f.starts[key]++
 		f.pid++
-		b, pid := f.plan(spec), f.pid
+		f.specs[key] = spec
+		b, pid := f.plan(ref, spec), f.pid
 		f.wg.Add(1)
 		go f.act(a, b, pid)
 	}
@@ -345,6 +398,9 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		fn(b.spec)
 	}
 	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
+	if b.session != "" {
+		a.emit(engine.Observation{Kind: engine.ObsSessionBound, Session: b.session, Model: "fake-model", Version: "fake"})
+	}
 	for _, o := range b.tools {
 		a.emit(o)
 	}
@@ -371,12 +427,13 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "the process vanished"})
 		return
 	}
-	a.emit(engine.Observation{Kind: engine.ObsExited, Code: b.code, Signal: b.signal, Offset: off})
+	a.emit(engine.Observation{Kind: engine.ObsExited, Code: b.code, Signal: b.signal, Offset: off, TurnEnded: b.turn, Usage: b.usage})
 }
 
 // Reattach implements engine.Supervisor.
-func (f *FakeSupervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
+func (f *FakeSupervisor) Reattach(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, from engine.Cursor, sink engine.Sink) error {
 	f.mu.Lock()
+	f.reattached[refKey(ref)] = append(f.reattached[refKey(ref)], spec)
 	fault, faulted, leave := f.enterFollow(refKey(ref))
 	if faulted {
 		f.mu.Unlock()
@@ -429,6 +486,10 @@ func (f *FakeSupervisor) AnswerTool(ctx context.Context, ref engine.AttemptRef, 
 		f.answers[key] = map[uint64]string{}
 	}
 	f.answerCalls[key][outSeq]++
+	if f.answerFaults > 0 {
+		f.answerFaults--
+		return fmt.Errorf("enginetest: tool call %d of %s: a scripted fault", outSeq, key)
+	}
 	if old, ok := f.answers[key][outSeq]; ok {
 		if old != string(answer) {
 			return fmt.Errorf("enginetest: tool call %d of %s already has a different answer", outSeq, key)

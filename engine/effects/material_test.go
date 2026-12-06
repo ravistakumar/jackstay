@@ -206,3 +206,34 @@ func TestGateMaterialUnknownHeadFails(t *testing.T) {
 	wantFailed(t, f.x.Do(context.Background(), testRun, f.s, engine.MaterialEffectID("approve", 1),
 		materialSpec(f.base, strings.Repeat("1", 40), "diff")), false)
 }
+
+// A gate that shows an artifact cites its blob in the manifest, so the
+// digest a decision echoes covers the artifact's text; an artifact whose
+// blob is missing fails the material rather than showing nothing.
+func TestGateMaterialArtifacts(t *testing.T) {
+	f := newFixture(t)
+	head := f.built(t)
+	spec, err := f.blobs.PutBytes([]byte("# Spec\nDo it.\n"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := materialSpec(f.base, head, "spec")
+	ms.Params.Results = nil
+	ms.Params.Artifacts = map[string]blob.Ref{"spec": spec}
+	got := wantSucceeded(t, f.x.Do(context.Background(), testRun, f.s, engine.MaterialEffectID("approve", 1), ms))
+	raw := readBlob(t, f.blobs, *got.Result.Manifest)
+	var m effects.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Artifacts) != 1 || m.Artifacts["spec"] != spec || m.Diff != nil {
+		t.Fatalf("manifest %s", raw)
+	}
+	checkSortedKeys(t, raw)
+
+	ms.Params.Artifacts["gone"] = blob.Ref{SHA256: strings.Repeat("cd", 32), Size: 3}
+	d := f.x.Do(context.Background(), testRun, f.s, engine.MaterialEffectID("approve", 2), ms)
+	if d.Type != engine.EventEffectFailed || !strings.Contains(d.Data.(engine.EffectFailed).Error, "gone") {
+		t.Fatalf("missing artifact blob: %+v", d)
+	}
+}

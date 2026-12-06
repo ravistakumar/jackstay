@@ -560,6 +560,19 @@ func (s *server) toolComplete(c Context, callID string, args json.RawMessage) ou
 
 // checkComplete lists every problem with a completion.
 func checkComplete(c Context, a completeArgs) []string {
+	return CheckComplete(c.ResultSchema, a.Status, a.Summary, a.Result)
+}
+
+// CheckComplete lists every problem with a jackstay_complete of status,
+// summary and result (each value raw JSON, which must be a string) for a
+// stage whose result schema is schema: a status that is not one of
+// Statuses, a missing or overlong summary, a result field the schema does
+// not have or a value it does not allow, and, for status done, a field of
+// the schema left out. The tool server checks a call with it, and the
+// engine checks the spooled call again before it records it.
+func CheckComplete(schema map[string][]string, status, summary string, result map[string]json.RawMessage) []string {
+	c := Context{ResultSchema: schema}
+	a := completeArgs{Status: status, Summary: summary, Result: result}
 	var p []string
 	switch {
 	case a.Status == "":

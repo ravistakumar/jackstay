@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -35,6 +36,15 @@ type Options struct {
 	// InboxSize is the capacity of each run's inbox; 0 means
 	// DefaultInboxSize.
 	InboxSize int
+	// Blobs stores the preamble of each agent attempt before its
+	// attempt.requested is appended. Nil stores nothing (tests whose
+	// supervisor reads no blobs).
+	Blobs BlobPutter
+}
+
+// BlobPutter stores blobs: *blob.Store is one.
+type BlobPutter interface {
+	PutBytes(b []byte, mediaType string) (blob.Ref, error)
 }
 
 // Engine runs the open runs of a store: one actor goroutine per run that

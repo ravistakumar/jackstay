@@ -40,7 +40,7 @@ var lostBackoff = [MaxLostRetries]time.Duration{10 * time.Second, time.Minute, 5
 //  6. A failed visit follows on_reject (a rejection; uncapped) or on_fail
 //     (capped by max_loops), or fails the run.
 //  7. An active visit is decided by its stage type's rules: see
-//     decideCommand and decideGate.
+//     decideCommand, decideGate and decideAgent.
 func Decide(s RunState, now time.Time) []journal.Draft {
 	var ds []journal.Draft
 	switch s.Status {
@@ -63,11 +63,11 @@ func Decide(s RunState, now time.Time) []journal.Draft {
 // stageDecider decides an active visit of one stage type.
 type stageDecider func(s RunState, st workflow.Stage, now time.Time) []journal.Draft
 
-// stageDeciders maps stage types to their rules. Agent stages (M2) add an
-// entry here.
+// stageDeciders maps stage types to their rules.
 var stageDeciders = map[string]stageDecider{
 	workflow.TypeCommand: decideCommand,
 	workflow.TypeGate:    decideGate,
+	workflow.TypeAgent:   decideAgent,
 }
 
 func decideCancelling(s RunState) []journal.Draft {
@@ -252,7 +252,7 @@ func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt, now time.Time) 
 }
 
 // decideGate decides an active gate stage visit: build the material it
-// shows, open the approval gate on its digest, expire it when its time is
+// shows (the diff, the artifacts and the command results its show names), open the approval gate on its digest, expire it when its time is
 // up (then fail the run), and on approve check that the branch is still at
 // the head the gate showed (a gate_check effect, which fails the run as
 // workspace_diverged if not) and succeed, or fail ("rejected", with the
@@ -263,6 +263,7 @@ func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 	if !ok {
 		spec := EffectSpec{Kind: EffectGateMaterial, Params: EffectParams{
 			Show: slices.Clone(st.Show), Base: s.BaseCommit, Head: s.Head, Results: latestResults(s, st.Show),
+			Artifacts: gateArtifacts(s, st.Show),
 		}}
 		ds, res, done := effectStep(s, now, MaterialEffectID(st.ID, s.Visit), spec, st.ID, s.Visit)
 		if !done {
@@ -388,6 +389,7 @@ func effectStep(s RunState, now time.Time, id string, spec EffectSpec, stage str
 			next := e.Spec
 			next.Params.Show = slices.Clone(next.Params.Show)
 			next.Params.Results = maps.Clone(next.Params.Results)
+			next.Params.Artifacts = maps.Clone(next.Params.Artifacts)
 			next.Try++
 			return []journal.Draft{effectDraft(id, e.Stage, e.Visit, next)}, res, false
 		}

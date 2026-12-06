@@ -50,6 +50,7 @@
 // the gate's show list names "diff"; old_path only for a renamed or copied
 // file; stdout only when the attempt stored its output. Every blob the
 // manifest cites by this package (the patch) is stored before the manifest
-// is. artifacts is empty in M1, and behind and conflicts are zero because
-// M1 gives no base ref.
+// is. artifacts names the artifacts the show list names, at their latest
+// version; each blob must be intact, or the material fails. behind and
+// conflicts are zero because M1 gives no base ref.
 package effects

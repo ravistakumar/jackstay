@@ -216,7 +216,9 @@ func TestDaemonCrashAndReattach(t *testing.T) {
 		t.Fatalf("verdict after the daemon died = %+v, %v", v, err)
 	}
 	var k2 sink
-	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{Offset: p.Offset}, &k2) })
+	re := result(func() error {
+		return s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{Offset: p.Offset}, &k2)
+	})
 	k2.wait(t, engine.ObsStarted, 5*time.Second)
 	open(t, gate)
 	if err := await(t, re, 10*time.Second); err != nil {
@@ -266,7 +268,9 @@ func TestShimKilledReattachWaitsForChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k2 sink
-	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{}, &k2) })
+	re := result(func() error {
+		return s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k2)
+	})
 	// While the orphaned child waits for the gate, Reattach must wait too.
 	k2.wait(t, engine.ObsStarted, 5*time.Second)
 	time.Sleep(200 * time.Millisecond) // ten polls
@@ -326,7 +330,7 @@ func TestCancelBeforeStart(t *testing.T) {
 	if err := s.CancelAttempt(context.Background(), ref); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k0); err != nil {
+	if err := s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k0); err != nil {
 		t.Fatal(err)
 	}
 	if end := k0.last(t); end.Kind != engine.ObsLost || end.Reason != "never started" {
@@ -392,7 +396,7 @@ func TestCancelRacesStart(t *testing.T) {
 func TestReattachMissing(t *testing.T) {
 	s, home := newSupervisor(t)
 	var k sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{Offset: 10}, &k); err != nil {
+	if err := s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{Offset: 10}, &k); err != nil {
 		t.Fatal(err)
 	}
 	if got := k.all(); len(got) != 1 || got[0].Kind != engine.ObsLost || got[0].Reason != "never started" || got[0].Ref != ref {
@@ -491,7 +495,7 @@ func TestReattachReportsStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k2 sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k2); err != nil {
+	if err := s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k2); err != nil {
 		t.Fatal(err)
 	}
 	got := k2.all()
@@ -514,7 +518,7 @@ func TestReattachNeverStartedFencesLateShim(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{}, &k); err != nil {
+	if err := s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k); err != nil {
 		t.Fatal(err)
 	}
 	if got := k.all(); len(got) != 1 || got[0].Kind != engine.ObsLost || got[0].Reason != "never started" {
@@ -562,7 +566,9 @@ func TestFailedWaitLostWaitsForChildLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var k sink
-	re := result(func() error { return s.Reattach(context.Background(), ref, engine.Cursor{}, &k) })
+	re := result(func() error {
+		return s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{}, &k)
+	})
 	k.wait(t, engine.ObsStarted, 5*time.Second)
 	time.Sleep(200 * time.Millisecond) // ten polls
 	if got := k.kinds(); len(got) != 1 {

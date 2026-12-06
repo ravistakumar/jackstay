@@ -206,7 +206,7 @@ func init() {
 		EventEffectResolved:  on(applyEffectResolved),
 
 		EventArtifactRecorded: on(applyArtifactRecorded),
-		EventNoteAdded:        on(func(s *RunState, _ journal.Record, _ NoteAdded) error { s.Notes++; return nil }),
+		EventNoteAdded:        on(applyNoteAdded),
 		// Budgets belong to agent stages (M2); the records are accepted and
 		// change nothing yet.
 		EventBudgetExceeded: on(func(*RunState, journal.Record, BudgetExceeded) error { return nil }),
@@ -517,8 +517,16 @@ func applyAttemptRequested(s *RunState, r journal.Record, d AttemptRequested) er
 	if err := checkActiveVisit(s, r); err != nil {
 		return err
 	}
-	if cur, _ := s.CurrentStage(); cur.Type != workflow.TypeCommand {
+	switch cur, _ := s.CurrentStage(); {
+	case cur.Type == workflow.TypeCommand && d.Spec.Kind == AttemptKindCommand:
+	case cur.Type == workflow.TypeAgent && d.Spec.Kind == AttemptKindAgent:
+		if d.Spec.Runner == "" || d.Spec.Prompt == "" || d.Spec.Preamble == "" {
+			return illegal(r, "an agent attempt needs a runner, a prompt and a preamble")
+		}
+	case cur.Type == workflow.TypeGate:
 		return illegal(r, "stage %s is a %s stage, which runs no attempts", cur.ID, cur.Type)
+	default:
+		return illegal(r, "a %q attempt in %s stage %s", d.Spec.Kind, cur.Type, cur.ID)
 	}
 	id := AttemptID(r.Stage, r.Visit, r.Attempt)
 	if a, ok := s.Attempts[id]; ok {
@@ -556,9 +564,17 @@ func applyAttemptStarted(s *RunState, r journal.Record, _ AttemptStarted) error 
 }
 
 func applyAttemptSessionBound(s *RunState, r journal.Record, d AttemptSessionBound) error {
-	a, err := attemptOf(s, r, AttemptStatusRunning)
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
 	if err != nil {
 		return err
+	}
+	switch {
+	case a.StartedAt.IsZero():
+		return illegal(r, "attempt %s has not started", a.ID)
+	case d.NativeSession == "":
+		return illegal(r, "no session")
+	case a.NativeSession != "":
+		return illegal(r, "attempt %s is already bound to session %s", a.ID, a.NativeSession)
 	}
 	a.NativeSession = d.NativeSession
 	s.Attempts[a.ID] = a
@@ -577,6 +593,9 @@ func applyAttemptProgress(s *RunState, r journal.Record, d AttemptProgress) erro
 		return illegal(r, "offset %d is not past the cursor %d of attempt %s", d.Offset, a.Cursor.Offset, a.ID)
 	}
 	a.Cursor.Offset = d.Offset
+	if d.Usage != (Usage{}) {
+		a.Usage = d.Usage
+	}
 	s.Attempts[a.ID] = a
 	return nil
 }
@@ -601,7 +620,8 @@ func applyAttemptToolRequested(s *RunState, r journal.Record, d AttemptToolReque
 	a.Cursor.OutSeq = d.OutSeq
 	// Clip so the append copies: an earlier state may share the old slice.
 	a.Tools = append(slices.Clip(a.Tools), ToolCall{
-		OutSeq: d.OutSeq, Tool: d.Tool, Args: d.Args, ArgsBlob: d.ArgsBlob, CallID: d.CallID, Error: d.Error,
+		OutSeq: d.OutSeq, Tool: d.Tool, Args: d.Args, ArgsBlob: d.ArgsBlob, ContentBlob: d.ContentBlob,
+		CallID: d.CallID, Error: d.Error,
 	})
 	s.Attempts[a.ID] = a
 	return nil
@@ -615,8 +635,8 @@ func applyAttemptToolAnswered(s *RunState, r journal.Record, d AttemptToolAnswer
 	if d.OutSeq < 1 || d.OutSeq > a.Cursor.OutSeq || int(d.OutSeq) > len(a.Tools) {
 		return illegal(r, "out_seq %d of attempt %s was never requested", d.OutSeq, a.ID)
 	}
-	if len(d.Answer) == 0 || string(d.Answer) == "null" {
-		return illegal(r, "no answer")
+	if err := CheckAnswer(d.Answer); err != nil {
+		return illegal(r, "%v", err)
 	}
 	i := int(d.OutSeq) - 1
 	if a.Tools[i].Answered {
@@ -642,17 +662,48 @@ func applyAttemptParked(s *RunState, r journal.Record, d AttemptParked) error {
 }
 
 func applyAttemptCompleted(s *RunState, r journal.Record, d AttemptCompleted) error {
-	a, err := attemptOf(s, r, AttemptStatusRunning)
+	a, i, err := agentCall(s, r, d.OutSeq, ToolComplete)
 	if err != nil {
 		return err
 	}
-	if d.Offset < a.Cursor.Offset {
-		return illegal(r, "offset %d is before the cursor %d of attempt %s", d.Offset, a.Cursor.Offset, a.ID)
+	if a.Completion != nil {
+		return illegal(r, "attempt %s already completed with call %d", a.ID, a.Completion.OutSeq)
 	}
-	a.Status = AttemptStatusCompleted
-	a.Cursor.Offset = d.Offset
+	if !slices.Contains(completeStatuses, d.Status) {
+		return illegal(r, "status %q is not one of %v", d.Status, completeStatuses)
+	}
+	if a.Status == AttemptStatusRunning {
+		a.Status = AttemptStatusCompleted
+	}
+	a.Completion = &Completion{OutSeq: d.OutSeq, Status: d.Status, Summary: d.Summary, Result: maps.Clone(d.Result)}
+	a.Tools = slices.Clone(a.Tools)
+	a.Tools[i].Applied = true
 	s.Attempts[a.ID] = a
 	return nil
+}
+
+// agentCall returns the live, started attempt r names and the index in its
+// Tools of call outSeq, which must be a call of tool whose record has not
+// been journaled yet, nor its answer.
+func agentCall(s *RunState, r journal.Record, outSeq uint64, tool string) (Attempt, int, error) {
+	a, err := attemptOf(s, r, AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling)
+	if err != nil {
+		return a, 0, err
+	}
+	if outSeq < 1 || int(outSeq) > len(a.Tools) {
+		return a, 0, illegal(r, "out_seq %d of attempt %s was never requested", outSeq, a.ID)
+	}
+	i := int(outSeq) - 1
+	c := a.Tools[i]
+	switch {
+	case c.Tool != tool:
+		return a, 0, illegal(r, "out_seq %d of attempt %s is a call of %q, not %s", outSeq, a.ID, c.Tool, tool)
+	case c.Applied:
+		return a, 0, illegal(r, "out_seq %d of attempt %s was already recorded", outSeq, a.ID)
+	case c.Answered:
+		return a, 0, illegal(r, "out_seq %d of attempt %s is already answered", outSeq, a.ID)
+	}
+	return a, i, nil
 }
 
 func applyAttemptCancelRequested(s *RunState, r journal.Record, d AttemptCancelRequested) error {
@@ -679,6 +730,10 @@ func applyAttemptExited(s *RunState, r journal.Record, d AttemptExited) error {
 	}
 	a.Status = AttemptStatusExited
 	a.Code, a.Signal, a.Stdout = d.Code, d.Signal, d.Stdout
+	a.TurnEnded = d.TurnEnded
+	if d.Usage != (Usage{}) {
+		a.Usage = d.Usage
+	}
 	a.Cursor.Offset = d.Offset
 	a.EndedAt = r.TS
 	s.Attempts[a.ID] = a
@@ -837,6 +892,32 @@ func applyArtifactRecorded(s *RunState, r journal.Record, d ArtifactRecorded) er
 	if d.Name == "" {
 		return illegal(r, "an artifact needs a name")
 	}
+	if d.OutSeq > 0 || r.Attempt > 0 {
+		a, i, err := agentCall(s, r, d.OutSeq, ToolArtifactWrite)
+		if err != nil {
+			return err
+		}
+		a.Tools = slices.Clone(a.Tools)
+		a.Tools[i].Applied = true
+		s.Attempts[a.ID] = a
+	}
 	s.Artifacts[d.Name] = d.Blob
+	return nil
+}
+
+func applyNoteAdded(s *RunState, r journal.Record, d NoteAdded) error {
+	n := Note{ID: fmt.Sprintf("note-%d", r.Seq), Text: d.Text}
+	if d.OutSeq > 0 || r.Attempt > 0 {
+		a, i, err := agentCall(s, r, d.OutSeq, ToolNote)
+		if err != nil {
+			return err
+		}
+		a.Tools = slices.Clone(a.Tools)
+		a.Tools[i].Applied = true
+		s.Attempts[a.ID] = a
+		n = Note{ID: fmt.Sprintf("%s/note-%d", a.ID, d.OutSeq), Stage: a.Stage, Text: d.Text}
+	}
+	// Clip so the append copies: an earlier state may share the old slice.
+	s.Notes = append(slices.Clip(s.Notes), n)
 	return nil
 }

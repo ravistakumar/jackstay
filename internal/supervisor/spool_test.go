@@ -67,7 +67,7 @@ func TestSpoolReportedInOrder(t *testing.T) {
 		t.Fatalf("tools %q %q", obs[0].Tool, obs[2].Tool)
 	}
 	var k2 sink
-	if err := s.Reattach(context.Background(), ref, engine.Cursor{OutSeq: 2}, &k2); err != nil {
+	if err := s.Reattach(context.Background(), ref, engine.AttemptSpec{Kind: engine.AttemptKindCommand}, engine.Cursor{OutSeq: 2}, &k2); err != nil {
 		t.Fatal(err)
 	}
 	checkTools(t, &k2, 3)

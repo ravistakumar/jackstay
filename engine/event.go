@@ -108,6 +108,11 @@ const (
 	ClassExit     = "exit"     // a command exited non-zero
 	ClassTimeout  = "timeout"  // the stage ran past its timeout and was cancelled
 	ClassRejected = "rejected" // a person rejected the gate
+	// Agent stages.
+	ClassAgentFailed  = "agent_failed"  // the agent completed with status failed
+	ClassAgentBlocked = "agent_blocked" // the agent completed with status blocked (until questions, M2 task 4c)
+	ClassNoComplete   = "no_complete"   // the agent exited 0 without calling jackstay_complete
+	ClassLost         = "lost"          // the agent's process was lost
 )
 
 // Cancel reasons the engine writes in [AttemptCancelRequested].
@@ -116,9 +121,13 @@ const (
 	ReasonTimeout      = "timeout"
 )
 
-// AttemptKindCommand is the Kind of an [AttemptSpec] that runs a command
-// stage's commands.
-const AttemptKindCommand = "command"
+// Attempt kinds: the Kind of an [AttemptSpec].
+const (
+	// AttemptKindCommand runs a command stage's commands.
+	AttemptKindCommand = "command"
+	// AttemptKindAgent runs one turn of an agent stage's agent.
+	AttemptKindAgent = "agent"
+)
 
 // Structural IDs. Everything inside a run is named from the stage and visit,
 // so that Decide never needs a random source.
@@ -267,29 +276,82 @@ type StageFailed struct {
 // AttemptSpec says what an attempt runs. It is journaled in
 // attempt.requested and is what the supervisor is given.
 type AttemptSpec struct {
-	// Kind is AttemptKindCommand in this milestone.
+	// Kind is AttemptKindCommand or AttemptKindAgent.
 	Kind string `json:"kind"`
 	// Commands run in order, each with sh -c, each announced by a marker line,
-	// stopping at the first that exits non-zero.
-	Commands []string `json:"commands"`
+	// stopping at the first that exits non-zero. Commands only.
+	Commands []string `json:"commands,omitempty"`
 	// Workdir is the directory they run in: the run's worktree.
 	Workdir string `json:"workdir"`
 	// Timeout is how long the attempt may run, counted from attempt.started.
 	Timeout workflow.Duration `json:"timeout,omitzero"`
 	// Idempotent says the commands may safely run again if lost.
 	Idempotent bool `json:"idempotent"`
+
+	// The rest is for agent attempts only.
+
+	// Agent names the workflow's agent; Runner is the runner chosen for it
+	// when the run was created (run.created's runners).
+	Agent  string `json:"agent,omitempty"`
+	Runner string `json:"runner,omitempty"`
+	// Session is the agent's native session ID, chosen by the engine for a
+	// runner that takes a preset one (see SessionID); with Resume, the
+	// session to resume.
+	Session string `json:"session,omitempty"`
+	Resume  bool   `json:"resume,omitempty"`
+	// Policy is what the agent may do.
+	Policy *AgentPolicy `json:"policy,omitempty"`
+	// Prompt, Preamble and Script are the digests of blobs: the stage's
+	// prompt, the preamble put before it (see Preamble), and, for the fake
+	// runner, the script the fake agent follows. prompt.md is the preamble
+	// and then the prompt.
+	Prompt   string `json:"prompt,omitempty"`
+	Preamble string `json:"preamble,omitempty"`
+	Script   string `json:"script,omitempty"`
+	// Produces lists the artifacts the stage may write.
+	Produces []string `json:"produces,omitempty"`
+	// Artifacts are the artifacts the agent may read when the attempt was
+	// requested: those of the stage's needs and produces that exist, by
+	// name, at their latest version.
+	Artifacts map[string]blob.Ref `json:"artifacts,omitempty"`
+	// Result is the stage's result schema: each field and its values.
+	Result map[string][]string `json:"result,omitempty"`
+
+	// Context is what the supervisor writes into context.json beyond the
+	// fields above. It is never journaled: Outbox fills it from the state
+	// when it lists the start of an agent attempt.
+	Context *AgentContext `json:"-"`
+}
+
+// AgentPolicy is an agent stage's access, network, shell allow-list and
+// budget.
+type AgentPolicy struct {
+	Access    string       `json:"access"`
+	Network   string       `json:"network"`
+	Shell     []string     `json:"shell,omitempty"`
+	BudgetUSD workflow.USD `json:"budget_usd,omitzero"`
+}
+
+// AgentContext is the run's state an agent attempt is told about when it
+// starts: the run's intent and the notes left so far.
+type AgentContext struct {
+	Intent string
+	Notes  []Note
 }
 
 // AttemptRequested asks for an attempt to be started. Stage, Visit and
 // Attempt (n) are in the envelope; the attempt's ID is AttemptID of them.
 type AttemptRequested struct {
 	Spec AttemptSpec `json:"spec"`
-	// Agent-stage fields (M2); empty for commands.
-	Runner  string `json:"runner,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Harness string `json:"harness,omitempty"`
-	Prompt  string `json:"prompt,omitempty"`
-	Policy  string `json:"policy,omitempty"`
+	// Agent-stage fields; empty for commands. Runner, Prompt and Preamble
+	// repeat the spec's: the runner, and the digests of the prompt and of
+	// the preamble blobs, both stored before this record.
+	Runner   string `json:"runner,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Harness  string `json:"harness,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+	Preamble string `json:"preamble,omitempty"`
+	Policy   string `json:"policy,omitempty"`
 	// ResumeOf is the ID of the lost attempt this one replaces, if any.
 	ResumeOf string `json:"resume_of,omitempty"`
 	// Idempotent repeats Spec.Idempotent.
@@ -301,11 +363,14 @@ type AttemptStarted struct {
 	ShimPID int `json:"shim_pid"`
 }
 
-// AttemptSessionBound records the agent session an attempt runs in (M2).
+// AttemptSessionBound records the agent session an attempt runs in, as the
+// agent reported it. Warning is set when it is not the session the engine
+// chose (the spec's Session): recorded, not a failure.
 type AttemptSessionBound struct {
 	NativeSession string `json:"native_session"`
 	Model         string `json:"model,omitempty"`
 	Version       string `json:"version,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 }
 
 // Usage is what an attempt has consumed so far (M2; zero for commands).
@@ -327,14 +392,17 @@ type AttemptProgress struct {
 // Args are the call's arguments in json.Marshal's fixed-point form, or, when
 // they are too long to journal (over MaxInlineArgs bytes), ArgsBlob names a
 // blob holding them. A spool file that is not a valid request is journaled
-// too, so the attempt moves past it: Tool is empty and Error says why.
+// too, so the attempt moves past it: Tool is empty and Error says why. For
+// jackstay_artifact_write the supervisor stores the content as a blob,
+// named by ContentBlob, and Args keep only the name.
 type AttemptToolRequested struct {
-	OutSeq   uint64          `json:"out_seq"`
-	Tool     string          `json:"tool"`
-	Args     json.RawMessage `json:"args,omitempty"`
-	ArgsBlob *blob.Ref       `json:"args_blob,omitempty"`
-	CallID   string          `json:"call_id,omitempty"`
-	Error    string          `json:"error,omitempty"`
+	OutSeq      uint64          `json:"out_seq"`
+	Tool        string          `json:"tool"`
+	Args        json.RawMessage `json:"args,omitempty"`
+	ArgsBlob    *blob.Ref       `json:"args_blob,omitempty"`
+	ContentBlob *blob.Ref       `json:"content_blob,omitempty"`
+	CallID      string          `json:"call_id,omitempty"`
+	Error       string          `json:"error,omitempty"`
 }
 
 // MaxInlineArgs is the longest a tool call's arguments may be to go into
@@ -357,11 +425,13 @@ type AttemptParked struct {
 	Gate string `json:"gate"`
 }
 
-// AttemptCompleted records an agent's completion call (M2).
+// AttemptCompleted records an agent's accepted jackstay_complete: tool call
+// OutSeq, checked again by the engine. Status is done, failed or blocked.
 type AttemptCompleted struct {
-	Offset     int64  `json:"offset"`
-	Result     string `json:"result,omitempty"`
-	Structured any    `json:"structured,omitempty"`
+	OutSeq  uint64            `json:"out_seq"`
+	Status  string            `json:"status"`
+	Summary string            `json:"summary"`
+	Result  map[string]string `json:"result,omitempty"`
 }
 
 // AttemptCancelRequested asks for the attempt's process to be stopped.
@@ -379,6 +449,11 @@ type AttemptExited struct {
 	Offset int64 `json:"offset"`
 	// Stdout is the attempt's whole output, stored as a blob.
 	Stdout *blob.Ref `json:"stdout,omitempty"`
+	// TurnEnded is why an agent's last turn ended, as its decoder reported
+	// it (runner.Reason*), and Usage what the agent used in all. Agents
+	// only.
+	TurnEnded string `json:"turn_ended,omitempty"`
+	Usage     Usage  `json:"usage,omitzero"`
 }
 
 // AttemptLost records that the attempt's process is gone with no exit
@@ -450,6 +525,8 @@ type EffectParams struct {
 	Show    []string               `json:"show,omitempty"`
 	Head    string                 `json:"head,omitempty"`
 	Results map[string]StageResult `json:"results,omitempty"`
+	// Gate material: the artifacts the gate shows, at their latest version.
+	Artifacts map[string]blob.Ref `json:"artifacts,omitempty"`
 }
 
 // StageResult is the latest result of a command stage, as a gate shows it.
@@ -512,15 +589,20 @@ type EffectResolved struct {
 	Gate string `json:"gate,omitempty"`
 }
 
-// ArtifactRecorded names a blob a stage produced.
+// ArtifactRecorded names a blob a stage produced. OutSeq is the agent's
+// jackstay_artifact_write call it records (the record names the attempt).
 type ArtifactRecorded struct {
-	Name string   `json:"name"`
-	Blob blob.Ref `json:"blob"`
+	Name   string   `json:"name"`
+	Blob   blob.Ref `json:"blob"`
+	OutSeq uint64   `json:"out_seq,omitempty"`
 }
 
-// NoteAdded is a free-text note on the run.
+// NoteAdded is a free-text note on the run. OutSeq is the agent's
+// jackstay_note call it records, when an agent left it (the record names
+// the attempt).
 type NoteAdded struct {
-	Text string `json:"text"`
+	Text   string `json:"text"`
+	OutSeq uint64 `json:"out_seq,omitempty"`
 }
 
 // BudgetExceeded records an agent stage over its budget (M2).

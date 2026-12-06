@@ -29,6 +29,9 @@ const (
 	// empty Tool and the reason in Reason, so the engine journals it and
 	// moves past it.
 	ObsTool = "tool"
+	// ObsSessionBound: an agent reported its native session. Session,
+	// Model and Version are set. Only the first is journaled.
+	ObsSessionBound = "session_bound"
 )
 
 // Observation is one thing a supervisor reports about an attempt. The
@@ -44,11 +47,18 @@ type Observation struct {
 
 	ShimPID int       // started
 	Offset  int64     // progress, exited
-	Usage   Usage     // progress
+	Usage   Usage     // progress, exited: an agent's cumulative usage
 	Code    int       // exited
 	Signal  string    // exited
 	Stdout  *blob.Ref // exited
 	Reason  string    // lost; tool: why the spool file is not a valid request
+	// TurnEnded is why an agent's last turn ended (runner.Reason*), on
+	// exited.
+	TurnEnded string
+
+	Session string // session_bound: the agent's native session ID
+	Model   string // session_bound
+	Version string // session_bound
 
 	OutSeq uint64 // tool: the spool file's sequence number
 	Tool   string // tool: the tool called; empty for a bad file
@@ -57,7 +67,10 @@ type Observation struct {
 	Args     json.RawMessage // tool
 	ArgsBlob *blob.Ref       // tool
 	CallID   string          // tool: the agent's own ID for the call
-	At       time.Time       // tool: when the tool server spooled the call (informational)
+	// ContentBlob holds a jackstay_artifact_write's content, which the
+	// supervisor stored and took out of Args.
+	ContentBlob *blob.Ref // tool
+	At          time.Time // tool: when the tool server spooled the call (informational)
 }
 
 // Sink receives observations. The engine is the sink: Observe queues the
@@ -76,40 +89,53 @@ type Sink interface {
 //
 //   - StartAttempt and Reattach follow the attempt: they block until its
 //     end (exited or lost) has been reported to the sink, or ctx is done.
+//
 //   - ctx is cancelled when the engine shuts down. Cancellation only stops
 //     the watching; it must never touch the child, which outlives the
 //     daemon by design.
+//
 //   - Only an explicit ObsLost ends an attempt as lost. An error return, or
 //     a nil return before the end was reported, means the supervisor lost
 //     track of the attempt, not that the attempt is gone: the engine follows
 //     it again (StartAttempt if it has not started, else Reattach from the
 //     journaled cursor) after a backoff of 1s doubling to 30s.
+//
 //   - StartAttempt is idempotent per ref: a second call for a ref that was
 //     already started must not start it again; it reports what it knows
 //     about the attempt (started, progress, the end) to the new sink.
+//
 //   - Reattach follows an attempt the journal says was started, after a
 //     restart: it reports progress past from.Offset and the tool calls past
-//     from.OutSeq, then the end. An
+//     from.OutSeq, then the end. spec is the attempt's journaled spec (an
+//     agent attempt's output is decoded by its runner). An
 //     attempt it can establish is gone (no claim, no process, no exit
 //     status) is reported lost.
+//
 //   - While following, the supervisor reports the attempt's tool calls
 //     (ObsTool) in OutSeq order, and drains both its output and its spool
 //     before it reports the end.
+//
 //   - AnswerTool writes the answer to tool call outSeq where the agent's
 //     tool server reads it (in/<outSeq>.json). answer is the body of
 //     attempt.tool_answered. It is idempotent: an existing identical answer
 //     is success; an existing different one is an error and is left as it
 //     is. The engine does not wait on it: in/ is a projection of the
 //     journal, rewritten whenever the attempt is followed again.
+//
 //   - CancelAttempt stops the attempt's process. The end is reported as
 //     exited, or as lost if the attempt never started: an attempt.exited
 //     for an attempt that never started is illegal.
 //
+//   - For an agent attempt the supervisor also reports the session the
+//     agent bound (ObsSessionBound), its usage with progress and exit, and
+//     why its turn ended with the exit; and stores the content of each
+//     jackstay_artifact_write as a blob (ObsTool's ContentBlob).
+//
 // ResumeAttempt (resume a lost agent's own session) joins this interface
-// with agent stages in M2.
+// in M2 task 4b.
 type Supervisor interface {
 	StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error
-	Reattach(ctx context.Context, ref AttemptRef, from Cursor, sink Sink) error
+	Reattach(ctx context.Context, ref AttemptRef, spec AttemptSpec, from Cursor, sink Sink) error
 	CancelAttempt(ctx context.Context, ref AttemptRef) error
 	AnswerTool(ctx context.Context, ref AttemptRef, outSeq uint64, answer json.RawMessage) error
 }

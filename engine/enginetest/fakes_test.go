@@ -75,7 +75,7 @@ func TestFakeSupervisorStartIdempotentAndCancel(t *testing.T) {
 	}
 	f.CancelAttempt(context.Background(), ref)
 	var s3 sink
-	f.Reattach(context.Background(), ref, engine.Cursor{}, &s3)
+	f.Reattach(context.Background(), ref, engine.AttemptSpec{}, engine.Cursor{}, &s3)
 	got := s3.kinds()
 	if len(got) != 3 || got[2] != engine.ObsExited || s3.obs[2].Signal != "SIGTERM" || s3.obs[2].Code != 143 {
 		t.Fatalf("after cancel: %+v", s3.obs)

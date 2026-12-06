@@ -225,7 +225,7 @@ func (s *Supervisor) awaitClaim(ctx context.Context, dir string) (shim.Started, 
 // end was reported or ctx is done. It must not run concurrently with
 // StartAttempt for the same ref; the engine guarantees this by keeping one
 // in-flight key per attempt.
-func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, from engine.Cursor, sink engine.Sink) error {
+func (s *Supervisor) Reattach(ctx context.Context, ref engine.AttemptRef, spec engine.AttemptSpec, from engine.Cursor, sink engine.Sink) error {
 	dir := AttemptDir(s.opt.Home, ref)
 	v, err := shim.Probe(dir)
 	if err != nil {

@@ -106,8 +106,15 @@ type Attempt struct {
 	Stdout *blob.Ref
 	// LostReason comes from attempt.lost.
 	LostReason string
-	// NativeSession comes from attempt.session_bound (M2).
+	// NativeSession comes from attempt.session_bound.
 	NativeSession string
+	// Completion is the agent's accepted jackstay_complete
+	// (attempt.completed), or nil.
+	Completion *Completion
+	// TurnEnded and Usage come from attempt.exited (agents), Usage from
+	// attempt.progress too.
+	TurnEnded string
+	Usage     Usage
 	// Gate is the question gate the attempt is parked on (M2).
 	Gate string
 	// Tools are the attempt's tool calls ingested from its spool, in order:
@@ -123,10 +130,33 @@ type ToolCall struct {
 	Args     json.RawMessage
 	ArgsBlob *blob.Ref
 	CallID   string
+	// ContentBlob holds a jackstay_artifact_write's content.
+	ContentBlob *blob.Ref
 	// Error is why the spool file was not a valid request (Tool is empty).
-	Error    string
+	Error string
+	// Applied says the record the call asks for (note.added,
+	// artifact.recorded, attempt.completed) has been journaled, so it is
+	// never journaled twice, even if the answer is not yet.
+	Applied  bool
 	Answered bool
 	Answer   json.RawMessage
+}
+
+// Completion is an agent's accepted jackstay_complete.
+type Completion struct {
+	OutSeq  uint64
+	Status  string
+	Summary string
+	Result  map[string]string
+}
+
+// Note is a note on the run. ID is "<attempt id>/note-<out seq>" for a note
+// an agent left, "note-<seq>" (the record's seq) for any other; Stage is
+// the stage of the attempt that left it.
+type Note struct {
+	ID    string
+	Stage string
+	Text  string
 }
 
 // Effect is the state of one effect.
@@ -237,8 +267,9 @@ type RunState struct {
 
 	// Artifacts maps artifact names to their latest blob.
 	Artifacts map[string]blob.Ref
-	// Notes counts note.added records.
-	Notes int
+	// Notes are the run's notes, oldest first. Evolve never appends in
+	// place, so a cloned state may share the slice.
+	Notes []Note
 }
 
 // Clone returns a copy of s that shares no map with it.

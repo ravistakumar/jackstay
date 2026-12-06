@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -388,11 +390,12 @@ func TestAttemptLifecycle(t *testing.T) {
 func TestAttemptCompletedThenCancelledThenLost(t *testing.T) {
 	c := startedChain(t, wfMain)
 	buildAttempt(c)
-	c.must(onAttempt(dr(EventAttemptCompleted, AttemptCompleted{Offset: 10, Result: "done"}), "build", 1, 1))
-	if a := c.s.Attempts["build.1.a1"]; a.Status != AttemptStatusCompleted {
-		t.Fatalf("status = %q", a.Status)
+	c.must(toolReq(AttemptToolRequested{OutSeq: 1, Tool: ToolComplete, Args: json.RawMessage(`{"status":"done","summary":"s"}`)}))
+	c.must(onAttempt(dr(EventAttemptCompleted, AttemptCompleted{OutSeq: 1, Status: "done", Summary: "s"}), "build", 1, 1))
+	if a := c.s.Attempts["build.1.a1"]; a.Status != AttemptStatusCompleted || a.Completion == nil || a.Completion.Summary != "s" {
+		t.Fatalf("attempt = %+v", a)
 	}
-	c.illegal(onAttempt(dr(EventAttemptCompleted, AttemptCompleted{Offset: 10}), "build", 1, 1))
+	c.illegal(onAttempt(dr(EventAttemptCompleted, AttemptCompleted{OutSeq: 1, Status: "done", Summary: "s"}), "build", 1, 1))
 	c.must(onAttempt(dr(EventAttemptCancelRequested, AttemptCancelRequested{Reason: ReasonTimeout}), "build", 1, 1))
 	if a := c.s.Attempts["build.1.a1"]; a.Status != AttemptStatusCancelling || a.CancelReason != ReasonTimeout {
 		t.Fatalf("attempt = %+v", a)
@@ -602,8 +605,8 @@ func TestArtifactAndNote(t *testing.T) {
 	c := startedChain(t, wfMain)
 	c.must(dr(EventArtifactRecorded, ArtifactRecorded{Name: "spec", Blob: blob.Ref{SHA256: "s", Size: 1}}))
 	c.must(dr(EventNoteAdded, NoteAdded{Text: "hello"}))
-	if c.s.Artifacts["spec"].SHA256 != "s" || c.s.Notes != 1 {
-		t.Fatalf("artifacts=%v notes=%d", c.s.Artifacts, c.s.Notes)
+	if c.s.Artifacts["spec"].SHA256 != "s" || len(c.s.Notes) != 1 || c.s.Notes[0] != (Note{ID: fmt.Sprintf("note-%d", c.head.Seq), Text: "hello"}) {
+		t.Fatalf("artifacts=%v notes=%+v", c.s.Artifacts, c.s.Notes)
 	}
 }
 

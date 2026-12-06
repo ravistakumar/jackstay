@@ -67,6 +67,12 @@ func stageWakes(s RunState, cur workflow.Stage) []time.Time {
 				wakes = append(wakes, at)
 			}
 		}
+	case workflow.TypeAgent:
+		if a, ok := s.LatestAttempt(cur.ID, s.Visit); ok && (a.Status == AttemptStatusRunning || a.Status == AttemptStatusCompleted) {
+			if dl, ok := attemptDeadline(a); ok {
+				wakes = append(wakes, dl)
+			}
+		}
 	case workflow.TypeGate:
 		if g, ok := s.Gates[VisitID(cur.ID, s.Visit)]; ok && g.Status == GateStatusOpen {
 			if dl, ok := g.Deadline(); ok {

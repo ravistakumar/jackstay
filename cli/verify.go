@@ -214,11 +214,13 @@ type refField struct {
 // blob.Ref field is missing here; keep refDigest fields (bare digests, which
 // the schema types only as strings) in step by hand.
 var blobFields = map[string][]refField{
-	engine.EventRunCreated:           {{"workflow_blob", refBlob}, {"env_digest", refDigest}, {"files.*", refDigest}},
+	engine.EventRunCreated: {{"workflow_blob", refBlob}, {"env_digest", refDigest}, {"files.*", refDigest}},
+	engine.EventAttemptRequested: {{"spec.artifacts.*", refBlob}, {"spec.prompt", refDigest}, {"spec.preamble", refDigest},
+		{"spec.script", refDigest}, {"prompt", refDigest}, {"preamble", refDigest}},
 	engine.EventAttemptExited:        {{"stdout", refBlob}},
-	engine.EventAttemptToolRequested: {{"args_blob", refBlob}},
+	engine.EventAttemptToolRequested: {{"args_blob", refBlob}, {"content_blob", refBlob}},
 	engine.EventGateOpened:           {{"subject.manifest", refManifest}},
-	engine.EventEffectRequested:      {{"params.results.*.stdout", refBlob}},
+	engine.EventEffectRequested:      {{"params.results.*.stdout", refBlob}, {"params.artifacts.*", refBlob}},
 	engine.EventEffectSucceeded:      {{"result.manifest", refManifest}},
 	engine.EventArtifactRecorded:     {{"blob", refBlob}},
 }

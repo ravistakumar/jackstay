@@ -73,8 +73,8 @@ var intentRank = map[string]int{IntentStartAttempt: 0, IntentCancelAttempt: 1, I
 
 // Outbox lists the side effects s has asked for that have no outcome yet:
 // effects requested and not settled; attempts requested and not started
-// (start); attempts running, completed or cancelling (watch, from the
-// journaled cursor); attempts asked to stop that have not ended (cancel);
+// (start, with an agent attempt's Context filled in from s); attempts
+// running, completed or cancelling (watch, from the journaled cursor); attempts asked to stop that have not ended (cancel);
 // and the answered tool calls of live attempts (answer). The list is sorted
 // by ID, then start, cancel, watch, answer (by OutSeq), so the same state
 // always gives the same list. The intents are copies: changing one
@@ -88,13 +88,16 @@ func Outbox(s RunState) []Intent {
 		spec := e.Spec
 		spec.Params.Show = slices.Clone(spec.Params.Show)
 		spec.Params.Results = maps.Clone(spec.Params.Results)
+		spec.Params.Artifacts = maps.Clone(spec.Params.Artifacts)
 		out = append(out, Intent{Kind: IntentEffect, ID: id, Effect: &spec})
 	}
 	for id, a := range s.Attempts {
 		ref := AttemptRef{Run: s.Run, Stage: a.Stage, Visit: a.Visit, N: a.N}
 		mk := func(kind string) Intent {
-			spec := a.Spec
-			spec.Commands = slices.Clone(spec.Commands)
+			spec := cloneSpec(a.Spec)
+			if kind == IntentStartAttempt && spec.Kind == AttemptKindAgent {
+				spec.Context = agentContext(s)
+			}
 			return Intent{Kind: kind, ID: id, Attempt: &spec, Ref: ref, Cursor: a.Cursor}
 		}
 		switch a.Status {

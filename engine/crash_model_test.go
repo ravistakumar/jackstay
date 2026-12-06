@@ -12,16 +12,18 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/engine/enginetest"
+	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/id"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
-// wfCrash: implement, then verify, which fails once and loops back to
-// implement, then passes; then a gate a person approves; then ship, which
-// keeps the run open for a while after the decision (so a redelivered
-// decision reaches the run's actor).
-const wfCrash = `{"version": 1, "stages": [
-  {"id": "implement", "type": "command", "run": ["impl"]},
+// wfCrash: implement (an agent: it binds its session, leaves a note, spools
+// a bad file, writes an artifact and completes), then verify, which fails
+// once and loops back to implement, then passes; then a gate a person
+// approves; then ship, which keeps the run open for a while after the
+// decision (so a redelivered decision reaches the run's actor).
+const wfCrash = `{"version": 1, "agents": {"bot": {"runner": "fake", "scripts": "fake"}}, "stages": [
+  {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "builtin:implement", "produces": ["plan"]},
   {"id": "verify", "type": "command", "run": ["verify"], "on_fail": "implement", "max_loops": 2},
   {"id": "approve", "type": "gate", "show": ["diff", "verify"]},
   {"id": "ship", "type": "command", "run": ["ship"]}
@@ -66,8 +68,10 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 		store := enginetest.NewMemStore()
 		sup := enginetest.NewFakeSupervisor()
 		sup.DeliverTwice(true)
-		sup.Script("impl", enginetest.Script{Progress: 1, Delay: time.Second, Tools: []engine.Observation{
+		sup.Script("implement", enginetest.Script{Progress: 1, Delay: time.Second, BindSession: true, TurnEnded: "ok", Tools: []engine.Observation{
 			{Tool: "jackstay_note", Args: json.RawMessage(`{"text":"one"}`)}, {Reason: "not a valid request"},
+			{Tool: "jackstay_artifact_write", Args: json.RawMessage(`{"name":"plan"}`), ContentBlob: &blob.Ref{SHA256: "d-plan", Size: 4}},
+			{Tool: "jackstay_complete", Args: json.RawMessage(`{"status":"done","summary":"implemented"}`)},
 		}})
 		sup.Script("verify", enginetest.Script{Progress: 2, Delay: 2 * time.Second, Codes: []int{1, 0}})
 		sup.Script("ship", enginetest.Script{Delay: 3 * time.Second})
@@ -218,8 +222,11 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 		fail("no dispatch was counted")
 	}
 	// Every tool call the implement attempts spooled is journaled exactly
-	// once, in order, before the attempt's exit.
+	// once, in order, and answered exactly once, before the attempt's
+	// exit; its session, note, artifact and completion are journaled once.
 	tools := map[string][]uint64{}
+	answers := map[string][]uint64{}
+	once := map[string]int{}
 	for _, r := range o.recs {
 		id := engine.AttemptID(r.Stage, r.Visit, r.Attempt)
 		switch r.Type {
@@ -227,14 +234,28 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 			var d engine.AttemptToolRequested
 			json.Unmarshal(r.Data, &d)
 			tools[id] = append(tools[id], d.OutSeq)
+		case engine.EventAttemptToolAnswered:
+			var d engine.AttemptToolAnswered
+			json.Unmarshal(r.Data, &d)
+			answers[id] = append(answers[id], d.OutSeq)
+		case engine.EventAttemptSessionBound, engine.EventNoteAdded, engine.EventArtifactRecorded, engine.EventAttemptCompleted:
+			once[id+" "+r.Type]++
 		case engine.EventAttemptExited:
-			if r.Stage == "implement" && fmt.Sprint(tools[id]) != "[1 2]" {
-				fail("attempt %s exited with tool requests %v, want [1 2]", id, tools[id])
+			if r.Stage == "implement" && (fmt.Sprint(tools[id]) != "[1 2 3 4]" || fmt.Sprint(answers[id]) != "[1 2 3 4]") {
+				fail("attempt %s exited with tool requests %v and answers %v, want [1 2 3 4]", id, tools[id], answers[id])
 			}
 		}
 	}
 	if len(tools) != 2 {
 		fail("tool requests %v, want two implement attempts", tools)
+	}
+	if len(once) != 8 {
+		fail("agent records %v, want each of 4 kinds in 2 attempts", once)
+	}
+	for k, n := range once {
+		if n != 1 {
+			fail("%s journaled %d times", k, n)
+		}
 	}
 	// Causes are unique.
 	causes := map[string]int{}

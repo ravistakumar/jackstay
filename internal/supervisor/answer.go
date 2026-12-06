@@ -15,14 +15,6 @@ import (
 	"github.com/ravistakumar/jackstay/mcp"
 )
 
-// answerBody is attempt.tool_answered's answer: an mcp.Reply without its
-// version and sequence number.
-type answerBody struct {
-	OK     *bool           `json:"ok"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *mcp.ReplyError `json:"error,omitempty"`
-}
-
 // AnswerTool writes answer, the body of attempt.tool_answered
 // ({"ok": true, "result": ...} or {"ok": false, "error": {...}}), as the
 // reply to tool call outSeq of attempt ref: in/<outSeq>.json, published
@@ -34,24 +26,22 @@ func (s *Supervisor) AnswerTool(ctx context.Context, ref engine.AttemptRef, outS
 	if outSeq < 1 {
 		return fmt.Errorf("supervisor: tool call %d: sequence numbers start at 1", outSeq)
 	}
-	var a answerBody
-	dec := json.NewDecoder(bytes.NewReader(answer))
-	if err := dec.Decode(&a); err != nil || dec.More() || bytes.TrimSpace(answer)[0] != '{' {
-		return fmt.Errorf("supervisor: tool call %d: the answer is not a JSON object: %v", outSeq, err)
+	if err := engine.CheckAnswer(answer); err != nil {
+		return fmt.Errorf("supervisor: tool call %d: %w", outSeq, err)
 	}
-	switch {
-	case a.OK == nil:
-		return fmt.Errorf("supervisor: tool call %d: the answer has no ok", outSeq)
-	case !*a.OK && a.Error == nil:
-		return fmt.Errorf("supervisor: tool call %d: a refusal needs an error", outSeq)
-	case *a.OK && a.Error != nil:
-		return fmt.Errorf("supervisor: tool call %d: an answer with ok has no error", outSeq)
+	var a struct {
+		OK     bool            `json:"ok"`
+		Result json.RawMessage `json:"result,omitempty"`
+		Error  *mcp.ReplyError `json:"error,omitempty"`
+	}
+	if err := json.Unmarshal(answer, &a); err != nil {
+		return fmt.Errorf("supervisor: tool call %d: %w", outSeq, err)
 	}
 	dir := AttemptDir(s.opt.Home, ref)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("supervisor: tool call %d of %s: no attempt directory: %v", outSeq, filepath.Base(dir), err)
 	}
-	r := mcp.Reply{Seq: int64(outSeq), OK: *a.OK, Result: a.Result, Error: a.Error}
+	r := mcp.Reply{Seq: int64(outSeq), OK: a.OK, Result: a.Result, Error: a.Error}
 	err := mcp.WriteReply(dir, r)
 	if !errors.Is(err, mailbox.ErrExists) {
 		return err

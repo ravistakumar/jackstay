@@ -30,11 +30,11 @@ const (
 type inputKind int
 
 const (
-	inObservation inputKind = iota // from the Sink
-	inEffect                       // an Effects.Do outcome
-	inCommand                      // a person's command
-	inFollowDone                   // a StartAttempt or Reattach returned
-	inFunc                         // a function to run on the actor (tests)
+	inObservation  inputKind = iota // from the Sink
+	inEffect                        // an Effects.Do outcome
+	inCommand                       // a person's command
+	inFollowDone                    // a StartAttempt or Reattach returned
+	inAnswerFailed                  // an AnswerTool call failed and its backoff is over
 )
 
 // input is one item of a run's inbox.
@@ -43,10 +43,10 @@ type input struct {
 	obs    Observation
 	effect effectOutcome
 	cmd    *cmdRequest
-	key    string // inFollowDone: the in-flight key to clear
-	id     string // inFollowDone: the attempt ID
-	err    error  // inFollowDone: what the call returned
-	fn     func(*actor)
+	key    string        // inFollowDone, inAnswerFailed: the in-flight key to clear
+	id     string        // inFollowDone: the attempt ID
+	err    error         // inFollowDone: what the call returned
+	delay  time.Duration // inAnswerFailed: the backoff waited
 }
 
 // followRetry is when an attempt may be followed again, and the backoff
@@ -81,6 +81,7 @@ type actor struct {
 	poison   error
 	inflight map[string]bool           // intents dispatched and not yet settled
 	retry    map[string]followRetry    // attempt ID -> follow backoff
+	answerBk map[string]time.Duration  // answer in-flight key -> its last backoff
 	outcomes map[string]journal.Record // "cmd:<id>" -> the record carrying it
 	timer    *time.Timer
 	timerOn  bool
@@ -101,6 +102,7 @@ func newActor(e *Engine, run string) *actor {
 		done:     make(chan struct{}),
 		inflight: map[string]bool{},
 		retry:    map[string]followRetry{},
+		answerBk: map[string]time.Duration{},
 		outcomes: map[string]journal.Record{},
 	}
 	a.ctx, a.cancel = context.WithCancel(e.ctx)
@@ -146,8 +148,10 @@ func (a *actor) handle(in input) {
 	case inFollowDone:
 		delete(a.inflight, in.key)
 		a.followEnded(in.id, in.err)
-	case inFunc:
-		in.fn(a)
+	case inAnswerFailed:
+		// Dispatch writes the answer again if it is still wanted.
+		delete(a.inflight, in.key)
+		a.answerBk[in.key] = in.delay
 	case inObservation:
 		if a.poison != nil {
 			return
@@ -209,11 +213,39 @@ func (a *actor) settle() {
 			a.setPoison(fmt.Errorf("engine: run %s: Decide returned an illegal record: %w", a.run, err))
 			return
 		}
+		if err := a.storePreambles(ds); err != nil {
+			a.setPoison(err)
+			return
+		}
 		if _, err := a.append(ds); err != nil {
 			return
 		}
 	}
 	a.setPoison(fmt.Errorf("engine: run %s: Decide did not settle in %d rounds", a.run, MaxSettleRounds))
+}
+
+// storePreambles stores the preamble of each agent attempt that ds
+// request, so that its blob exists before the record that names it.
+func (a *actor) storePreambles(ds []journal.Draft) error {
+	if a.e.opt.Blobs == nil {
+		return nil
+	}
+	for _, d := range ds {
+		req, ok := d.Data.(AttemptRequested)
+		if d.Type != EventAttemptRequested || !ok || req.Spec.Kind != AttemptKindAgent {
+			continue
+		}
+		text := Preamble(a.run, d.Stage, d.Visit, a.s.Created.Intent)
+		ref, err := a.e.opt.Blobs.PutBytes([]byte(text), "text/plain")
+		if err != nil {
+			return fmt.Errorf("engine: run %s: storing the preamble of %s: %w", a.run, AttemptID(d.Stage, d.Visit, d.Attempt), err)
+		}
+		if ref.SHA256 != req.Spec.Preamble {
+			return fmt.Errorf("engine: run %s: the preamble of %s stored as %s, but Decide named %s",
+				a.run, AttemptID(d.Stage, d.Visit, d.Attempt), ref.SHA256, req.Spec.Preamble)
+		}
+	}
+	return nil
 }
 
 // appendChecked appends one draft built from an observation or an effect
@@ -360,9 +392,19 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		if !started || o.Offset < at.Cursor.Offset {
 			return journal.Draft{}, false
 		}
-		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout}
+		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout,
+			TurnEnded: o.TurnEnded, Usage: o.Usage}
 	case ObsLost:
 		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason}
+	case ObsSessionBound:
+		if !started || at.NativeSession != "" || o.Session == "" {
+			return journal.Draft{}, false
+		}
+		d := AttemptSessionBound{NativeSession: o.Session, Model: o.Model, Version: o.Version}
+		if at.Spec.Session != "" && o.Session != at.Spec.Session {
+			d.Warning = fmt.Sprintf("the agent bound session %s, not %s as asked", o.Session, at.Spec.Session)
+		}
+		typ, data = EventAttemptSessionBound, d
 	case ObsTool:
 		// A repeat (after a reattach) is at or below the cursor; one past
 		// the next is refused by the dry run, and the supervisor never
@@ -370,7 +412,8 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		if !started || o.OutSeq <= at.Cursor.OutSeq {
 			return journal.Draft{}, false
 		}
-		d := AttemptToolRequested{OutSeq: o.OutSeq, Tool: o.Tool, Args: o.Args, ArgsBlob: o.ArgsBlob, CallID: o.CallID}
+		d := AttemptToolRequested{OutSeq: o.OutSeq, Tool: o.Tool, Args: o.Args, ArgsBlob: o.ArgsBlob,
+			ContentBlob: o.ContentBlob, CallID: o.CallID}
 		if o.Tool == "" {
 			d = AttemptToolRequested{OutSeq: o.OutSeq, Error: o.Reason}
 			if d.Error == "" {
@@ -449,6 +492,11 @@ func (a *actor) dispatch() {
 			delete(a.inflight, k)
 		}
 	}
+	for k := range a.answerBk {
+		if !want[k] {
+			delete(a.answerBk, k)
+		}
+	}
 	for id := range a.retry {
 		if at, ok := a.s.Attempts[id]; !ok || !at.Status.Live() {
 			delete(a.retry, id)
@@ -466,12 +514,17 @@ func (a *actor) dispatch() {
 			}
 		}
 		a.inflight[k] = true
-		a.launch(in, k)
+		var backoff time.Duration
+		if in.Kind == IntentAnswerTool {
+			// The wait before writing this answer again if the write fails.
+			backoff = min(max(a.answerBk[k]*2, followBackoffMin), followBackoffMax)
+		}
+		a.launch(in, k, backoff)
 	}
 }
 
 // launch performs one intent on a goroutine of its own.
-func (a *actor) launch(in Intent, key string) {
+func (a *actor) launch(in Intent, key string, backoff time.Duration) {
 	var snap RunState
 	if in.Kind == IntentEffect {
 		snap = a.s.Clone()
@@ -489,7 +542,7 @@ func (a *actor) launch(in Intent, key string) {
 			if in.Kind == IntentStartAttempt {
 				err = sup.StartAttempt(a.ctx, in.Ref, *in.Attempt, sink)
 			} else {
-				err = sup.Reattach(a.ctx, in.Ref, in.Cursor, sink)
+				err = sup.Reattach(a.ctx, in.Ref, *in.Attempt, in.Cursor, sink)
 			}
 			if a.ctx.Err() != nil {
 				return // the engine is stopping; the call only stopped watching
@@ -500,10 +553,19 @@ func (a *actor) launch(in Intent, key string) {
 				a.e.logf("engine: run %s: cancelling %s: %v", a.run, in.ID, err)
 			}
 		case IntentAnswerTool:
-			// Fire and forget: a failed write is written again when the
-			// attempt is next followed.
-			if err := sup.AnswerTool(a.ctx, in.Ref, in.OutSeq, in.Answer); err != nil && a.ctx.Err() == nil {
-				a.e.logf("engine: run %s: answering tool call %d of %s: %v", a.run, in.OutSeq, in.ID, err)
+			// A failed write is tried again after a backoff (1s doubling
+			// to 30s), and whenever the attempt is next followed.
+			err := sup.AnswerTool(a.ctx, in.Ref, in.OutSeq, in.Answer)
+			if err == nil || a.ctx.Err() != nil {
+				return
+			}
+			a.e.logf("engine: run %s: answering tool call %d of %s: %v; again in %s", a.run, in.OutSeq, in.ID, err, backoff)
+			t := time.NewTimer(backoff)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				a.send(input{kind: inAnswerFailed, key: key, delay: backoff})
+			case <-a.ctx.Done():
 			}
 		}
 	}()

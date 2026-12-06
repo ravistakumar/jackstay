@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"github.com/ravistakumar/jackstay/engine"
@@ -32,7 +33,8 @@ const ShowDiff = "diff"
 // struct fields are declared in the order of their JSON names, so the
 // encoding has sorted keys; maps are sorted by encoding/json.
 type Manifest struct {
-	// Artifacts maps artifact names to blobs. Always empty in M1.
+	// Artifacts maps the names of the artifacts the gate shows to their
+	// blobs (each artifact's latest version).
 	Artifacts map[string]blob.Ref `json:"artifacts"`
 	// Base and Head are the full SHAs of the commits compared.
 	Base string `json:"base"`
@@ -137,6 +139,18 @@ func (x *executor) material(ctx context.Context, repo string, spec engine.Effect
 				Added: f.Added, Binary: f.Binary, Deleted: f.Deleted, OldPath: f.OldPath, Path: f.Path,
 			})
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Artifacts)) {
+		r := p.Artifacts[name]
+		// The person approves what the artifact says: one whose blob is
+		// gone cannot be shown, so the material fails.
+		if err := x.opt.Blobs.Check(r); err != nil {
+			return engine.EffectResult{}, fmt.Errorf("effects: artifact %s cannot be shown: %w", name, err)
+		}
+		if m.Artifacts == nil {
+			m.Artifacts = map[string]blob.Ref{}
+		}
+		m.Artifacts[name] = r
 	}
 	for name, r := range p.Results {
 		if m.Results == nil {

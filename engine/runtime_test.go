@@ -117,7 +117,23 @@ func createCommand(t *testing.T, src string) engine.Command {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Agent stages get the fake runner, and pretend digests for their
+	// prompts and for one script per stage.
+	var files, runners map[string]string
+	for _, st := range wf.Stages {
+		if st.Type != workflow.TypeAgent {
+			continue
+		}
+		if files == nil {
+			files, runners = map[string]string{}, map[string]string{}
+		}
+		runners[st.Agent] = workflow.RunnerFake
+		files[st.Prompt] = "prompt-" + st.ID
+		files[wf.Agents[st.Agent].Scripts+"/"+st.ID+".json"] = "script-" + st.ID
+	}
 	args, err := json.Marshal(engine.RunCreated{
+		Files:          files,
+		Runners:        runners,
 		Workflow:       wf,
 		WorkflowDigest: workflow.Digest([]byte(src)),
 		WorkflowBlob:   blob.Ref{SHA256: workflow.Digest([]byte(src)), Size: int64(len(src))},

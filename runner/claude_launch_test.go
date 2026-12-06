@@ -19,6 +19,7 @@ const (
 	tCommon  = "/work/repo/.git"
 	tData    = "/home/user/.jackstay"
 	tHome    = "/home/user"
+	tExe     = "/opt/claude/bin/claude"
 )
 
 // claudeTurn is a write-access turn starting a new session, network off,
@@ -27,15 +28,16 @@ func claudeTurn() Turn {
 	return Turn{
 		AttemptDir: tAtt, Workdir: tWork, PromptFile: "prompt.md", Session: tSession,
 		Policy:       Policy{Access: workflow.AccessWrite, Network: workflow.NetworkOff},
-		GitCommonDir: tCommon, DataDir: tData, HomeDir: tHome,
+		GitCommonDir: tCommon, DataDir: tData, HomeDir: tHome, Exe: tExe,
 	}
 }
 
-// claudeHead is the start of every argv: print mode, the stream, the
-// session flag and the isolation flags.
+// claudeHead is the start of every argv: the executable the run resolved,
+// print mode, the stream, the session flag and the isolation flags (no
+// setting sources: only --settings and managed settings apply).
 func claudeHead(sessionFlag string) []string {
-	return []string{"claude", "-p", "--output-format", "stream-json", "--verbose", sessionFlag, tSession,
-		"--setting-sources", "project", "--strict-mcp-config",
+	return []string{tExe, "-p", "--output-format", "stream-json", "--verbose", sessionFlag, tSession,
+		"--setting-sources=", "--strict-mcp-config",
 		"--mcp-config", tAtt + "/claude-mcp.json", "--settings", tAtt + "/claude-settings.json"}
 }
 
@@ -122,12 +124,6 @@ func TestClaudeLaunchGolden(t *testing.T) {
 		{"model and effort", func(t *Turn) { t.Model, t.Effort = "sonnet", "high" },
 			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--model", "sonnet", "--effort", "high"}),
 			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
-		{"shell allow-list", func(t *Turn) {
-			t.Policy.ShellAllowList, t.Policy.Shell = true, []string{"go test *", "make check"}
-		},
-			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "acceptEdits",
-				"--allowedTools", "mcp__jackstay__*", "Bash(go test *)", "Bash(make check)", "--permission-prompts", "none"}),
-			unsandboxed},
 		{"worktree outside the data directory", func(t *Turn) { t.Workdir = "/work/wt" },
 			slices.Concat(claudeHead("--session-id"), writeTail),
 			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, ""), `"/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
@@ -226,6 +222,11 @@ func TestClaudeLaunchRefuses(t *testing.T) {
 		{"option as effort", func(t *Turn) { t.Effort = "-x" }, "effort"},
 		{"workdir a rule cannot name", func(t *Turn) { t.Workdir = "/work/wt (copy)" }, "permission rule"},
 		{"workdir with a glob", func(t *Turn) { t.Workdir = "/work/wt*" }, "permission rule"},
+		{"no executable", func(t *Turn) { t.Exe = "" }, "executable"},
+		{"executable found by name", func(t *Turn) { t.Exe = "claude" }, "executable"},
+		{"shell allow-list mode", func(t *Turn) {
+			t.Policy.ShellAllowList, t.Policy.Shell = true, []string{"go test *"}
+		}, "allow-list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := claudeTurn()

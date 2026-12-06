@@ -7,44 +7,59 @@ import (
 	"testing"
 )
 
-// Claude's project settings (.claude/settings.json and settings.local.json
-// in the worktree) would be loaded with the settings jackstay gives it, and
-// could undo them (hooks, permission rules, the sandbox). An attempt whose
-// worktree holds one, or whose .claude is a link, is refused before launch.
+// Anything at .claude in the worktree, whatever its case, is refused
+// before every launch: Claude reads project settings, commands, skills,
+// agents and hooks from there, and any of them could change what the next
+// invocation may do. Nothing in it is allowed. A link at the top of the
+// worktree that leads to a .claude is refused too, as is a worktree that
+// is itself a link; CLAUDE.md and other files are fine.
 func TestClaudePreflight(t *testing.T) {
+	link := func(target, name string) func(*testing.T, string) {
+		return func(t *testing.T, wt string) {
+			if err := os.Symlink(target, filepath.Join(wt, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, wt string)
 		want  string // empty: no error
 	}{
 		{"no .claude", func(*testing.T, string) {}, ""},
-		{"a .claude without settings", func(t *testing.T, wt string) {
-			mustWrite(t, filepath.Join(wt, ".claude", "commands", "x.md"), "x")
+		{"CLAUDE.md and other files", func(t *testing.T, wt string) {
 			mustWrite(t, filepath.Join(wt, "CLAUDE.md"), "x")
+			mustWrite(t, filepath.Join(wt, "src", ".claude-notes"), "x")
+			mustWrite(t, filepath.Join(wt, "docs", "claude", "x.md"), "x")
 		}, ""},
+		{"an empty .claude", func(t *testing.T, wt string) { mustMkdir(t, filepath.Join(wt, ".claude")) }, ".claude"},
 		{"settings.json", func(t *testing.T, wt string) {
 			mustWrite(t, filepath.Join(wt, ".claude", "settings.json"), `{"hooks":{}}`)
-		}, ".claude/settings.json"},
+		}, ".claude"},
 		{"settings.local.json", func(t *testing.T, wt string) {
 			mustWrite(t, filepath.Join(wt, ".claude", "settings.local.json"), `{}`)
-		}, ".claude/settings.local.json"},
-		{"settings.json a directory", func(t *testing.T, wt string) {
-			if err := os.MkdirAll(filepath.Join(wt, ".claude", "settings.json"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}, ".claude/settings.json"},
-		{"settings.json a dangling link", func(t *testing.T, wt string) {
-			mustMkdir(t, filepath.Join(wt, ".claude"))
-			if err := os.Symlink(filepath.Join(wt, "nowhere"), filepath.Join(wt, ".claude", "settings.json")); err != nil {
-				t.Fatal(err)
-			}
-		}, ".claude/settings.json"},
+		}, ".claude"},
+		{"commands", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".claude", "commands", "x.md"), "x")
+		}, ".claude"},
+		{"skills", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".claude", "skills", "x", "SKILL.md"), "---\nallowed-tools: Bash\n---\n")
+		}, ".claude"},
+		{"agents", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".claude", "agents", "x.md"), "---\ntools: Bash\n---\n")
+		}, ".claude"},
+		{"a file named .claude", func(t *testing.T, wt string) { mustWrite(t, filepath.Join(wt, ".claude"), "x") }, ".claude"},
+		{"a case variant", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".Claude", "settings.json"), "{}")
+		}, ".Claude"},
+		{"another case variant", func(t *testing.T, wt string) { mustMkdir(t, filepath.Join(wt, ".CLAUDE")) }, ".CLAUDE"},
 		{".claude a link", func(t *testing.T, wt string) {
-			other := t.TempDir()
-			if err := os.Symlink(other, filepath.Join(wt, ".claude")); err != nil {
-				t.Fatal(err)
-			}
-		}, "link"},
+			link(t.TempDir(), ".claude")(t, wt)
+		}, ".claude"},
+		{".claude a dangling link", link("/nowhere", ".claude"), ".claude"},
+		{"a link to .claude", link(".claude", "x"), "x"},
+		{"a link to .Claude/settings.json", link(".Claude/settings.json", "s.json"), "s.json"},
+		{"a link elsewhere", link("README.md", "x"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wt := t.TempDir()
@@ -59,6 +74,19 @@ func TestClaudePreflight(t *testing.T) {
 				t.Fatalf("Preflight: %v, want an error naming %s", err, tc.want)
 			}
 		})
+	}
+}
+
+// A worktree that is itself a link is refused.
+func TestClaudePreflightWorktreeLink(t *testing.T) {
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := os.Symlink(t.TempDir(), wt); err != nil {
+		t.Fatal(err)
+	}
+	turn := claudeTurn()
+	turn.Workdir = wt
+	if err := NewClaude("jackstay").Preflight(turn); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("Preflight: %v", err)
 	}
 }
 

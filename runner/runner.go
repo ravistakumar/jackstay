@@ -82,6 +82,11 @@ type Turn struct {
 	// HomeDir is the home directory the agent runs with, under which its
 	// sandbox denies reading the usual secrets (~/.ssh and the like).
 	HomeDir string
+	// Exe is the agent's executable, an absolute path resolved when the
+	// run was created (run.created runner_paths), for runners whose agent
+	// is a program of the user's: it is launched as it is, never looked
+	// up on a PATH the agent could have written to.
+	Exe string
 }
 
 // Policy is what an agent may do in a turn: a stage's access, network,

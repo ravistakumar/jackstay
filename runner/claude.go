@@ -123,50 +123,53 @@ type claudeMCPServer struct {
 
 // Launch returns Claude Code's command line for t (design appendix G):
 //
-//	claude -p --output-format stream-json --verbose
+//	<exe> -p --output-format stream-json --verbose
 //	  --session-id <uuid> | --resume <uuid>
-//	  --setting-sources project --strict-mcp-config
+//	  --setting-sources= --strict-mcp-config
 //	  --mcp-config <att>/claude-mcp.json --settings <att>/claude-settings.json
-//	  <access> --allowedTools mcp__jackstay__* [Bash(<glob>)...]
+//	  <access> --allowedTools mcp__jackstay__*
 //	  [--disallowedTools Edit Write NotebookEdit] --permission-prompts none
 //	  [--max-budget-usd <left>] [--model <m>] [--effort <e>]
 //
-// with the prompt on stdin. Access write is --permission-mode acceptEdits
-// in the sandbox; read is --permission-mode dontAsk without the edit tools,
-// in a sandbox that also denies writing the worktree; full is
+// with the prompt on stdin. <exe> is t.Exe, the absolute path the run
+// resolved when it was created. The empty setting-source list loads no
+// user, project or local settings (nor the project's CLAUDE.md, commands,
+// skills and agents); --settings and managed settings still apply, and
+// the login is not a setting. Access write is --permission-mode
+// acceptEdits in the sandbox; read is --permission-mode dontAsk without the
+// edit tools, in a sandbox that also denies writing the worktree; full is
 // --dangerously-skip-permissions with no sandbox. The sandbox denies
-// writing the repository's common git directory and reading the secrets
-// under HomeDir and the data directory, and allows network only with
-// network on. It also denies writing the worktree's .claude, where Claude
-// reads project settings, and the settings of every turn (sandboxed or
-// not) turn off all hooks (disableAllHooks) and deny the file tools that
-// directory (an Edit(//<worktree>/.claude/**) rule), so no turn can leave
-// settings that loosen the next; Preflight refuses a worktree that has
-// them. In the shell allow-list mode there is no sandbox and Bash is
-// allowed only for the workflow's shell.allow globs. The budget passed is
-// the visit's budget less what its earlier invocations spent, rounded down
-// to the cent and at least one cent. Auto-memory is turned off both in the
-// settings (autoMemoryEnabled) and by CLAUDE_CODE_DISABLE_AUTO_MEMORY. The
-// interrupt is SIGINT, after which Claude ends its turn with a result.
+// writing the repository's common git directory and the worktree's
+// .claude, and reading the secrets under HomeDir and the data directory,
+// and allows network only with network on. Every turn's settings turn off
+// all hooks (disableAllHooks) and deny the file tools the worktree's
+// .claude (an Edit(//<worktree>/.claude/**) rule); these are a second
+// layer behind Preflight, which refuses any .claude before every launch.
+// The budget passed is the visit's budget less what its earlier
+// invocations spent, rounded down to the cent and at least one cent.
+// Auto-memory is turned off both in the settings (autoMemoryEnabled) and
+// by CLAUDE_CODE_DISABLE_AUTO_MEMORY. The interrupt is SIGINT, after which
+// Claude ends its turn with a result.
 //
 // Launch is pure: the same turn gives the same argv and bytes. A turn it
-// cannot make safe (a missing directory, a session that is not a UUID, an
-// unknown access) is an error.
+// cannot make safe (a missing directory or executable, a session that is
+// not a UUID, an unknown access, the shell allow-list mode, which Claude
+// does not need since it has its own sandbox) is an error.
 func (c *Claude) Launch(t Turn) (Launch, error) {
 	if err := checkClaudeTurn(t); err != nil {
 		return Launch{}, err
 	}
 	att := t.AttemptDir
-	argv := []string{ClaudeBin, "-p", "--output-format", "stream-json", "--verbose"}
+	argv := []string{t.Exe, "-p", "--output-format", "stream-json", "--verbose"}
 	if t.Resume {
 		argv = append(argv, "--resume", t.Session)
 	} else {
 		argv = append(argv, "--session-id", t.Session)
 	}
-	argv = append(argv, "--setting-sources", "project", "--strict-mcp-config",
+	argv = append(argv, "--setting-sources=", "--strict-mcp-config",
 		"--mcp-config", filepath.Join(att, ClaudeMCPFile), "--settings", filepath.Join(att, ClaudeSettingsFile))
 
-	access, allowList := t.Policy.Access, t.Policy.ShellAllowList
+	access := t.Policy.Access
 	switch access {
 	case workflow.AccessRead:
 		argv = append(argv, "--permission-mode", "dontAsk")
@@ -176,11 +179,6 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		argv = append(argv, "--dangerously-skip-permissions")
 	}
 	argv = append(argv, "--allowedTools", "mcp__jackstay__*")
-	if allowList && access != workflow.AccessFull {
-		for _, g := range t.Policy.Shell {
-			argv = append(argv, "Bash("+g+")")
-		}
-	}
 	if access == workflow.AccessRead {
 		argv = append(argv, "--disallowedTools")
 		argv = append(argv, claudeDisallowedRead...)
@@ -201,7 +199,7 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 	dotClaude := filepath.Join(t.Workdir, ".claude")
 	settings := claudeSettings{DisableAllHooks: true,
 		Permissions: claudePermissions{Deny: []string{"Edit(/" + dotClaude + "/**)"}}}
-	if access != workflow.AccessFull && !allowList {
+	if access != workflow.AccessFull {
 		yes, no := true, false
 		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir, dotClaude}}
 		if access == workflow.AccessRead {
@@ -277,10 +275,11 @@ func checkClaudeTurn(t Turn) error {
 	if strings.ContainsAny(t.Workdir, "()*?[]{}\\\x00") {
 		return fmt.Errorf("runner: claude: the working directory %q cannot be named in a permission rule", t.Workdir)
 	}
-	for _, g := range t.Policy.Shell {
-		if strings.ContainsAny(g, "()\x00") {
-			return fmt.Errorf("runner: claude: shell.allow entry %q cannot be a Bash rule", g)
-		}
+	if t.Policy.ShellAllowList {
+		return errors.New("runner: claude: the shell allow-list mode is not supported: Claude's own sandbox holds its shell")
+	}
+	if !filepath.IsAbs(t.Exe) {
+		return fmt.Errorf("runner: claude: the executable %q is not an absolute path resolved when the run was created", t.Exe)
 	}
 	return nil
 }

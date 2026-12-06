@@ -8,13 +8,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
-// stragglerRun starts a run whose one command stage, with a one-second
-// timeout, leaves a straggler holding its child.lock (the setsid helper)
-// until the returned file is written, and waits for its straggler gate.
+// stragglerRun starts a run whose one command stage leaves a straggler
+// holding its child.lock (the setsid helper) until the returned file is
+// written, and waits for its straggler gate. The gate opens only past the
+// stage timeout, and only if the straggler is in its own session by then
+// (a timeout that fires first kills it with the child). So the timeout is
+// long, and once the attempt is held the daemon is restarted with its
+// clock past it (stragglerClock): a short real timeout would race the
+// straggler's start on a loaded machine. A test that restarts the daemon
+// again passes stragglerClock too.
 func stragglerRun(t *testing.T) (env Env, home, run, release string, d *inProc) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -28,7 +35,7 @@ func stragglerRun(t *testing.T) (env Env, home, run, release string, d *inProc) 
 		envTestMain + "=1 '" + exe + "' setsid 'touch " + insession + "; while [ ! -e " + release + " ] && [ -d " + tmp + " ]; do sleep 0.02; done' &",
 		"while [ ! -e " + insession + " ]; do sleep 0.02; done",
 	})
-	wf := `{"version": 1, "stages": [{"id": "serve", "type": "command", "run": ` + string(cmds) + `, "timeout": "1s"}]}`
+	wf := `{"version": 1, "stages": [{"id": "serve", "type": "command", "run": ` + string(cmds) + `, "timeout": "10m"}]}`
 	home = newHome(t)
 	repo := initRepo(t, wf)
 	env, _, _ = testEnv(t, home, repo)
@@ -38,10 +45,21 @@ func stragglerRun(t *testing.T) (env Env, home, run, release string, d *inProc) 
 		t.Fatalf("run: %+v", r)
 	}
 	run = strings.Fields(r.out)[0]
+	eventually(t, 30*time.Second, "the attempt to be held by the straggler", func() bool {
+		return countType(t, home, run, engine.EventAttemptHeld) > 0
+	})
+	d.stop(t)
+	d = startDaemon(t, home, stragglerClock)
 	eventually(t, 30*time.Second, "the straggler gate", func() bool {
 		return state(t, home, run).Gates["serve.1.a1.straggler"].Status == engine.GateStatusOpen
 	})
 	return env, home, run, release, d
+}
+
+// stragglerClock runs a daemon with its clock past stragglerRun's stage
+// timeout.
+func stragglerClock(o *daemon.Options) {
+	o.Now = func() time.Time { return time.Now().Add(11 * time.Minute) }
 }
 
 // Past the stage timeout an attempt whose child exited while a straggler
@@ -60,7 +78,7 @@ func TestStragglerGate(t *testing.T) {
 		}
 	}
 	d.stop(t)
-	startDaemon(t, home)
+	startDaemon(t, home, stragglerClock)
 	time.Sleep(300 * time.Millisecond)
 	if n := countType(t, home, run, engine.EventGateOpened); n != 1 {
 		t.Fatalf("%d gates opened after a restart, want 1", n)

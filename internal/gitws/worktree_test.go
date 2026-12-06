@@ -329,7 +329,7 @@ func TestEnsureWorktreeDoesNotWaitForOtherLocks(t *testing.T) {
 			if _, _, err := EnsureWorktree(t.Context(), repo, wt); !errors.Is(err, ErrWorktreeLocked) {
 				t.Fatalf("err = %v, want ErrWorktreeLocked", err)
 			}
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > 15*time.Second {
 				t.Fatalf("waited %v", d)
 			}
 		})
@@ -381,7 +381,7 @@ func TestEnsureWorktreeWaitIsBoundedByItsOwnClock(t *testing.T) {
 	if _, _, err := EnsureWorktree(t.Context(), repo, wt); !errors.Is(err, ErrWorktreeLocked) {
 		t.Fatalf("err = %v, want ErrWorktreeLocked", err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 15*time.Second {
 		t.Fatalf("waited %v for a lock dated in the future", d)
 	}
 }
@@ -436,7 +436,7 @@ func TestEnsureWorktreeWaitsForAHeadNotYetWritten(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "not on branch") {
 				t.Fatalf("err = %v, want the wrong-branch error", err)
 			}
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > 15*time.Second {
 				t.Fatalf("waited %v for an old detached HEAD", d)
 			}
 		})

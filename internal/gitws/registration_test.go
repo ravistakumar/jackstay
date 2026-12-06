@@ -110,11 +110,14 @@ func TestSiblingFifoDoesNotStallOtherRuns(t *testing.T) {
 				t.Skip("mkfifo:", err)
 			}
 
-			// Each operation gets about 5 s; git blocked on the FIFO would use
-			// it all and fail with the context's error.
+			// Each operation gets 20 s; git blocked on the FIFO would use it
+			// all and fail with the context's error. The bound only has to
+			// tell "stalled" from "slow": on a loaded machine (CI, or a
+			// laptop running several test suites) these git calls have taken
+			// more than 5 s.
 			bounded := func(what string, op func(ctx context.Context) error) error {
 				t.Helper()
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 				defer cancel()
 				err := op(ctx)
 				if ctx.Err() != nil {

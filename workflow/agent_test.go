@@ -141,6 +141,15 @@ func TestDesignExample(t *testing.T) {
 	}
 }
 
+// designExampleYAML is the design's example, not a variant of it.
+func TestDesignExampleIsTheDesigns(t *testing.T) {
+	d := readDoc(t, "../docs/design.md")
+	doc := block(t, "design.md", d, "### Workflow model", "```yaml\n", "```")
+	if doc != designExampleYAML {
+		t.Errorf("designExampleYAML differs from the example in docs/design.md:\n%s", doc)
+	}
+}
+
 // An agent stage takes its agent, timeout and budget from defaults, and
 // session, network and max_loops from the built-in defaults.
 func TestAgentStageDefaults(t *testing.T) {
@@ -245,8 +254,6 @@ func TestAgentValidation(t *testing.T) {
 			[]string{`agents: agent name "Builder" ` + wantNameRule}},
 		{"agent not an object", top(`"agents": {"b": §"claude"}`),
 			[]string{`agents.b must be an object`}},
-		{"agent null", top(`"agents": {"b": §null}`),
-			[]string{`agents.b must be an object`}},
 		{"unknown agent key", top(`"agents": {"b": {"runner": "claude", §"fallbak": "codex"}}`),
 			[]string{`agents.b: unknown key "fallbak"; did you mean "fallback"?`}},
 		{"missing runner", top(`"agents": {"b": §{}}`),
@@ -268,6 +275,12 @@ func TestAgentValidation(t *testing.T) {
 		{"defaults.agent without agents", top(`"defaults": {"agent": §"builder"}`),
 			[]string{`defaults.agent "builder" names no agent in agents`}},
 		{"defaults.agent not a string", agentWF(`  "defaults": {"agent": §5},`+"\n", cmdA),
+			[]string{`defaults.agent must be the name of an agent in agents`}},
+		{"a malformed defaults.agent is reported once", agentWF(`  "defaults": {"agent": §5},`+"\n",
+			`{"id": "x", "type": "agent", "access": "read", "prompt": "builtin:spec"}`),
+			[]string{`defaults.agent must be the name of an agent in agents`}},
+		{"defaults.agent empty", agentWF(`  "defaults": {"agent": §""},`+"\n",
+			`{"id": "x", "type": "agent", "access": "read", "prompt": "builtin:spec"}`),
 			[]string{`defaults.agent must be the name of an agent in agents`}},
 		{"defaults.budget_usd zero", top(`"defaults": {"budget_usd": §0}`),
 			[]string{`defaults.` + wantBudgetRule}},
@@ -466,6 +479,16 @@ func TestAgentValidationYAML(t *testing.T) {
 			[]string{`defaults.` + wantBudgetRule}},
 		{"agents not a mapping", "version: 1\nagents: §[]\nstages:\n  - {id: a, type: command}\n",
 			[]string{`agents must be a mapping`}},
+		{"prompt with a backslash", strings.Replace(stage(""), "prompt: builtin:spec", `prompt: §a\b.md`, 1),
+			[]string{`stage "x": prompt "a\\b.md" must separate its parts with /, not \`}},
+		{"prompt with a quoted backslash", strings.Replace(stage(""), "prompt: builtin:spec", `prompt: §"p\\b.md"`, 1),
+			[]string{`stage "x": prompt "p\\b.md" must separate its parts with /, not \`}},
+		{"bad access", strings.Replace(stage(""), "access: read", "access: §admin", 1),
+			[]string{`stage "x": access must be "read", "write" or "full" (got "admin")`}},
+		{"access as a boolean-looking word", strings.Replace(stage(""), "access: read", "access: §true", 1),
+			[]string{`stage "x": access must be "read", "write" or "full" (got "true")`}},
+		{"result value pattern", stage("    result:\n      verdict: [ok, §Approve, §changes-requested]\n"),
+			[]string{`stage "x": result value "Approve" ` + wantResultRule, `stage "x": result value "changes-requested" ` + wantResultRule}},
 		{"result not a mapping", stage("    result: §[ok]\n"),
 			[]string{`stage "x": result must be a mapping of one field to its values`}},
 	} {
@@ -477,9 +500,12 @@ func TestValidAgentWorkflowsParse(t *testing.T) {
 	for name, doc := range map[string]string{
 		"full access when allowed": agentWF(`  "allow_full_access": true,`+"\n",
 			`{"id": "x", "type": "agent", "agent": "builder", "access": "full", "prompt": "builtin:implement"}`),
-		"agents nobody uses":  agentWF("", cmdA),
-		"no agents at all":    top(`"agents": {}`),
-		"an empty result":     agentWF("", ag("x", `, "result": {}`)),
+		"agents nobody uses":   agentWF("", cmdA),
+		"no agents at all":     top(`"agents": {}`),
+		"an agent set to null": top(`"agents": {"b": null}`),
+		"an empty result":      agentWF("", ag("x", `, "result": {}`)),
+		"null is not given": agentWF("", cmdA, ag("x", `, "result": {"verdict": ["ok"], "mood": null}, "on_result": {"ok": "a", "no": null}`),
+			ag("y", `, "result": {"verdict": null}`)),
 		"empty lists":         agentWF(`  "shell": {"allow": []},`+"\n", ag("x", `, "produces": [], "needs": []`)),
 		"shell.allow":         agentWF(`  "shell": {"allow": ["go test ./...", "make *"]},`+"\n", cmdA),
 		"budgets at the ends": agentWF(`  "defaults": {"budget_usd": 0.01},`+"\n", ag("x", `, "budget_usd": 10000`)),

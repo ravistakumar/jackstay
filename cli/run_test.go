@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
-	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
@@ -92,8 +93,19 @@ func TestRunRefusals(t *testing.T) {
 			}
 		})
 	}
-	if names, _ := mailbox.Inbox(home).List(); len(names) != 0 {
-		t.Fatalf("a refused run sent %v", names)
+	assertNothingSent(t, home)
+}
+
+// assertNothingSent fails if anything was ever sent to the daemon of home.
+// An empty inbox proves nothing, because sending also starts a daemon that
+// empties it; but a send creates the inbox, and starting a daemon creates
+// daemon.lock, and neither is ever removed.
+func assertNothingSent(t *testing.T, home string) {
+	t.Helper()
+	for _, name := range []string{"inbox", "daemon.lock", "runs", "replies"} {
+		if _, err := os.Lstat(filepath.Join(home, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s exists (%v): a refused run was sent to the daemon", name, err)
+		}
 	}
 }
 
@@ -112,54 +124,27 @@ stages:
     prompt: prompts/review.md
 `
 
-// designExampleBuiltin is the design's example workflow with built-in
-// prompts.
-const designExampleBuiltin = `version: 1
-defaults: {agent: builder, timeout: 45m, budget_usd: 5}
-agents:
-  builder:  {runner: claude}
-  reviewer: {runner: codex, fallback: claude}
-stages:
-  - id: spec
-    type: agent
-    access: read
-    prompt: builtin:spec
-    produces: [spec]
-  - id: approve-spec
-    type: gate
-    show: [spec]
-    on_reject: spec
-  - id: implement
-    type: agent
-    access: write
-    prompt: builtin:implement
-    needs: [spec]
-  - id: verify
-    type: command
-    run: ["go build ./...", "go test ./..."]
-    on_fail: implement
-    max_loops: 3
-  - id: review
-    type: agent
-    agent: reviewer
-    access: read
-    session: fresh
-    prompt: builtin:review
-    produces: [review]
-    result:
-      verdict: [approve, changes_requested]
-    on_result:
-      changes_requested: implement
-    max_loops: 2
-  - id: approve-ship
-    type: gate
-    show: [diff, verify, review]
-    on_reject: implement
-  - id: ship
-    type: command
-    idempotent: false
-    run: []
-`
+// designExampleBuiltin returns the example workflow of docs/design.md, the
+// one source of it, with built-in prompts in place of its prompt files.
+func designExampleBuiltin(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../docs/design.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "### Workflow model")
+	if ok {
+		_, rest, ok = strings.Cut(rest, "```yaml\n")
+	}
+	doc, _, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("docs/design.md: no YAML example under \"### Workflow model\"")
+	}
+	for _, n := range []string{"spec", "implement", "review"} {
+		doc = strings.ReplaceAll(doc, "prompts/"+n+".md", "builtin:"+n)
+	}
+	return doc
+}
 
 // checkPrompts accepts built-in prompts and regular files under .jackstay/,
 // and refuses a missing file or a symbolic link anywhere on the way.
@@ -173,7 +158,7 @@ func TestCheckPrompts(t *testing.T) {
 		return wf
 	}
 	root := t.TempDir()
-	if err := checkPrompts(root, parse(designExampleBuiltin)); err != nil {
+	if err := checkPrompts(root, parse(designExampleBuiltin(t))); err != nil {
 		t.Errorf("built-in prompts: %v", err)
 	}
 	wf := parse(wfAgentYAML)

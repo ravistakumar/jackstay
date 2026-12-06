@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,8 +25,9 @@ var (
 	shellKeys      = []string{"allow"}
 	agentStageKeys = []string{"id", "type", "agent", "access", "prompt", "produces", "needs", "session", "network",
 		"budget_usd", "result", "on_result", "on_fail", "max_loops", "timeout"}
-	runners  = []string{RunnerClaude, RunnerCodex}
-	builtins = []string{BuiltinSpec, BuiltinImplement, BuiltinReview}
+	runners            = []string{RunnerClaude, RunnerCodex}
+	builtins           = []string{BuiltinSpec, BuiltinImplement, BuiltinReview}
+	builtinPromptNames = []string{BuiltinPrefix + BuiltinSpec, BuiltinPrefix + BuiltinImplement, BuiltinPrefix + BuiltinReview}
 )
 
 // agents reads the workflow's agents.
@@ -34,7 +36,7 @@ func (c *checker) agents(n *node) map[string]Agent {
 		return nil
 	}
 	out := make(map[string]Agent, len(n.members))
-	for _, m := range n.members {
+	for _, m := range given(n) {
 		if !idPattern.MatchString(m.key) {
 			c.addf(m.keyOff, "agents: agent name %q %s", m.key, nameRule)
 		}
@@ -71,34 +73,22 @@ func (c *checker) agents(n *node) map[string]Agent {
 }
 
 func runnerHint(s string) string {
-	if sug := suggest(s, runners); sug != "" {
-		return fmt.Sprintf("; did you mean %q?", sug)
+	if h := hint(s, runners); h != "" {
+		return h
 	}
 	return fmt.Sprintf(" (want %q or %q)", RunnerClaude, RunnerCodex)
-}
-
-// agentNames returns the names of the workflow's agents, sorted, for
-// suggestions.
-func agentNames(agents map[string]Agent) []string {
-	names := make([]string, 0, len(agents))
-	for k := range agents {
-		names = append(names, k)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // defaultAgent reads defaults.agent, which must name one of agents.
 func (c *checker) defaultAgent(n *node, agents map[string]Agent) string {
 	if n.kind != kString || n.str == "" {
 		c.addf(n.off, "defaults.agent must be the name of an agent in agents")
+		c.badDefaultAgent = true
 		return ""
 	}
 	if _, ok := agents[n.str]; !ok {
 		msg := fmt.Sprintf("defaults.agent %q names no agent in agents", n.str)
-		if sug := suggest(n.str, agentNames(agents)); sug != "" {
-			msg += fmt.Sprintf("; did you mean %q?", sug)
-		}
+		msg += hint(n.str, slices.Sorted(maps.Keys(agents)))
 		c.addf(n.off, "%s", msg)
 	}
 	return n.str
@@ -145,9 +135,7 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 		s.Agent = a.str
 		if _, ok := wf.Agents[a.str]; !ok {
 			msg := fmt.Sprintf("agent %q is not in agents", a.str)
-			if sug := suggest(a.str, agentNames(wf.Agents)); sug != "" {
-				msg += fmt.Sprintf("; did you mean %q?", sug)
-			}
+			msg += hint(a.str, slices.Sorted(maps.Keys(wf.Agents)))
 			c.addf(a.off, "%s: %s", label, msg)
 		}
 	case wf.Defaults.Agent != "":
@@ -155,6 +143,8 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 		if _, ok := wf.Agents[s.Agent]; !ok {
 			c.addf(n.off, "%s: no agent: defaults.agent %q is not in agents", label, s.Agent)
 		}
+	case c.badDefaultAgent:
+		// defaults.agent is reported; saying "no agent" here too is noise.
 	default:
 		c.addf(n.off, `%s: no agent: set "agent" on the stage or defaults.agent`, label)
 	}
@@ -163,7 +153,7 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 	case !ok:
 		c.addf(n.off, `%s: missing "access" (read, write or full)`, label)
 	case a.kind != kString || !slices.Contains([]string{AccessRead, AccessWrite, AccessFull}, a.str):
-		c.addf(a.off, `%s: access must be %q, %q or %q%s`, label, AccessRead, AccessWrite, AccessFull, got(a))
+		c.addf(a.off, `%s: access must be %q, %q or %q%s`, label, AccessRead, AccessWrite, AccessFull, gotSuffix(a))
 	case a.str == AccessFull && !wf.AllowFullAccess:
 		c.addf(a.off, `%s: access "full" needs "allow_full_access": true at the top of the workflow`, label)
 	default:
@@ -204,14 +194,14 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 		if v.kind == kString && (v.str == SessionContinue || v.str == SessionFresh) {
 			s.Session = v.str
 		} else {
-			c.addf(v.off, `%s: session must be %q or %q%s`, label, SessionContinue, SessionFresh, got(v))
+			c.addf(v.off, `%s: session must be %q or %q%s`, label, SessionContinue, SessionFresh, gotSuffix(v))
 		}
 	}
 	if v, ok := m["network"]; ok {
 		if v.kind == kString && (v.str == NetworkOn || v.str == NetworkOff) {
 			s.Network = v.str
 		} else {
-			c.addf(v.off, `%s: network must be %q or %q%s`, label, NetworkOn, NetworkOff, got(v))
+			c.addf(v.off, `%s: network must be %q or %q%s`, label, NetworkOn, NetworkOff, gotSuffix(v))
 		}
 	}
 	if v, ok := m["budget_usd"]; ok {
@@ -237,12 +227,10 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 			c.addf(o.off, "%s: on_result must be %s of result values to earlier stages", label, c.objectWord())
 		default:
 			s.OnResult = make(map[string]string, len(o.members))
-			for _, mem := range o.members {
+			for _, mem := range given(o) {
 				if !slices.Contains(values, mem.key) {
 					msg := fmt.Sprintf("on_result key %q is not a value of result.%s", mem.key, field)
-					if sug := suggest(mem.key, values); sug != "" {
-						msg += fmt.Sprintf("; did you mean %q?", sug)
-					}
+					msg += hint(mem.key, values)
 					c.addf(mem.keyOff, "%s: %s", label, msg)
 				}
 				key := "on_result." + mem.key
@@ -256,9 +244,9 @@ func (c *checker) agentStage(n *node, m map[string]*node, s *Stage, info *stageI
 	}
 }
 
-// got returns ` (got "x")` for a string node, to end a message, and "" for
-// any other.
-func got(n *node) string {
+// gotSuffix returns ` (got "x")` for a string node, to end a message, and
+// "" for any other.
+func gotSuffix(n *node) string {
 	if n.kind == kString {
 		return fmt.Sprintf(" (got %q)", n.str)
 	}
@@ -273,15 +261,16 @@ func (c *checker) result(n *node, label string) (map[string][]string, bool) {
 		c.addf(n.off, "%s: result must be %s of one field to its values", label, c.objectWord())
 		return nil, false
 	}
-	if len(n.members) == 0 {
+	fields := given(n)
+	if len(fields) == 0 {
 		return nil, true
 	}
 	ok := true
-	for _, extra := range n.members[1:] {
+	for _, extra := range fields[1:] {
 		c.addf(extra.keyOff, "%s: result may have only one field for now", label)
 		ok = false
 	}
-	m := n.members[0]
+	m := fields[0]
 	if !resultPattern.MatchString(m.key) {
 		c.addf(m.keyOff, "%s: result field %q %s", label, m.key, resultRule)
 		ok = false
@@ -315,8 +304,8 @@ func promptProblem(p string) string {
 			return ""
 		}
 		msg := fmt.Sprintf("prompt: unknown built-in prompt %q", name)
-		if sug := suggest(name, builtins); sug != "" {
-			return msg + fmt.Sprintf("; did you mean %q?", BuiltinPrefix+sug)
+		if h := hint(p, builtinPromptNames); h != "" {
+			return msg + h
 		}
 		return msg + " (want builtin:spec, builtin:implement or builtin:review)"
 	}
@@ -369,9 +358,7 @@ func (c *checker) artifacts(stages []Stage, infos []stageInfo) map[string]int {
 			switch {
 			case !ok:
 				msg := fmt.Sprintf("needs %q is not produced by an earlier stage", name)
-				if sug := suggest(name, earlierArtifacts(producer, i)); sug != "" {
-					msg += fmt.Sprintf("; did you mean %q?", sug)
-				}
+				msg += hint(name, earlierArtifacts(producer, i))
 				c.addf(off, "%s: %s", infos[i].label, msg)
 			case j >= i:
 				c.addf(off, "%s: needs %q is produced by stage %q, which does not come earlier", infos[i].label, name, stages[j].ID)

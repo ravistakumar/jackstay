@@ -28,7 +28,9 @@
 // together, each with the file, line and column of the offending key or value
 // and, for a mistyped key, a suggestion. The positions come from walking the
 // JSON itself, not from encoding/json's decoder, which would silently keep the
-// last of two equal keys. A JSON null is read as "not given".
+// last of two equal keys. A JSON null as the value of a key is read as "not
+// given", in every object (an agent, a result field or an on_result entry set
+// to null is left out); a null in a list is an error.
 //
 // YAML is read by internal/yamlite, a strict reader of a small subset, into
 // the same tree, so the checks and messages are shared. Every YAML scalar is

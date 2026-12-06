@@ -142,6 +142,9 @@ type checker struct {
 	src    *source
 	yaml   bool // the file is YAML
 	issues []issue
+	// badDefaultAgent is set when defaults.agent is given but is not a
+	// name: stages that would inherit it say nothing more.
+	badDefaultAgent bool
 }
 
 func (c *checker) addf(off int, format string, args ...any) {
@@ -289,10 +292,20 @@ func (c *checker) members(n *node, scope string, known []string, foreign map[str
 			c.addf(m.keyOff, "%skey %q is only valid on %s stages", prefix, m.key, foreign[m.key])
 		default:
 			msg := fmt.Sprintf("unknown key %q", m.key)
-			if s := suggest(m.key, known); s != "" {
-				msg += fmt.Sprintf("; did you mean %q?", s)
-			}
+			msg += hint(m.key, known)
 			c.addf(m.keyOff, "%s%s", prefix, msg)
+		}
+	}
+	return out
+}
+
+// given returns the members of the object n whose value is not null: a key
+// whose value is null is not given.
+func given(n *node) []member {
+	out := make([]member, 0, len(n.members))
+	for _, m := range n.members {
+		if m.val.kind != kNull {
+			out = append(out, m)
 		}
 	}
 	return out
@@ -456,8 +469,8 @@ func (c *checker) stage(n *node, i int, wf *Workflow) (Stage, stageInfo) {
 			known, foreign = agentStageKeys, notOnAgent
 		default:
 			msg := fmt.Sprintf("unknown type %q", s.Type)
-			if sug := suggest(s.Type, stageTypes); sug != "" {
-				msg += fmt.Sprintf("; did you mean %q?", sug)
+			if h := hint(s.Type, stageTypes); h != "" {
+				msg += h
 			} else {
 				msg += fmt.Sprintf(" (want %q, %q or %q)", TypeCommand, TypeGate, TypeAgent)
 			}
@@ -580,9 +593,7 @@ func (c *checker) links(stages []Stage, infos []stageInfo) {
 		switch {
 		case !ok:
 			msg := fmt.Sprintf("%s %q is not an earlier stage", key, name)
-			if sug := suggest(name, earlier(i, false)); sug != "" {
-				msg += fmt.Sprintf("; did you mean %q?", sug)
-			}
+			msg += hint(name, earlier(i, false))
 			c.addf(off, "%s: %s", infos[i].label, msg)
 		case j == i:
 			c.addf(off, "%s: %s %q is the stage itself; it must name an earlier stage", infos[i].label, key, name)
@@ -629,15 +640,22 @@ func (c *checker) showItem(i, off int, item string, stages []Stage, index, produ
 	case !ok:
 		msg := fmt.Sprintf("show item %q is not %s", item, showOptions)
 		cands := slices.Concat([]string{showDiff}, earlierArtifacts(producer, i), commands)
-		if sug := suggest(item, cands); sug != "" {
-			msg += fmt.Sprintf("; did you mean %q?", sug)
-		}
+		msg += hint(item, cands)
 		c.addf(off, "%s: %s", label, msg)
 	case j >= i:
 		c.addf(off, "%s: show item %q is not an earlier stage; it must be %s", label, item, showOptions)
 	case stages[j].Type != TypeCommand:
 		c.addf(off, "%s: show item %q is not a command stage; it must be %s", label, item, showOptions)
 	}
+}
+
+// hint returns `; did you mean "x"?`, to end a message, when x is the
+// candidate closest to s (see suggest), or "" when none is close.
+func hint(s string, candidates []string) string {
+	if sug := suggest(s, candidates); sug != "" {
+		return fmt.Sprintf("; did you mean %q?", sug)
+	}
+	return ""
 }
 
 // suggest returns the candidate closest to s if it is within two edits of it

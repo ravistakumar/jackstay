@@ -209,7 +209,8 @@ collections that are nested or span lines, duplicate keys, a key with no
 value, inconsistent indentation, and an empty file.
 
 The tables below give values as JSON writes them; in YAML the quotes are
-optional.
+optional. In JSON, a key set to `null` counts as not given, in every
+object; a `null` in a list is refused.
 
 ### Top level
 

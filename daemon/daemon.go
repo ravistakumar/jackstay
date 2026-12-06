@@ -48,6 +48,10 @@ type Options struct {
 	Now func() time.Time
 	// Logf logs; log.Printf if nil.
 	Logf func(string, ...any)
+
+	// ownerUID, if not zero, stands in for os.Getuid as the only user whose
+	// command files are acted on. Tests only.
+	ownerUID uint32
 }
 
 // Run is the daemon: it opens the data directory (taking the lock), starts
@@ -86,6 +90,9 @@ func Run(ctx context.Context, opt Options) error {
 		opt.Logf = log.Printf
 	}
 
+	if err := checkHome(home); err != nil {
+		return startFailed(home, err)
+	}
 	dir, err := journal.OpenDir(home, journal.DirOptions{Version: opt.Version, NoSync: opt.NoSync, Now: opt.Now})
 	if errors.Is(err, journal.ErrLocked) {
 		return fmt.Errorf("daemon: %w", err)
@@ -177,6 +184,9 @@ var afterIdle func()
 // write that failed: the daemon must stop at once without a clean close.
 func loop(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, opt Options) (why string, idle bool, failed error) {
 	in := newInbox(ctx, home, eng, dir, blob.New(home), opt.Now, opt.Logf)
+	if opt.ownerUID != 0 {
+		in.owner = opt.ownerUID
+	}
 	tick := time.NewTicker(opt.Poll)
 	defer tick.Stop()
 	var idleSince time.Time

@@ -85,6 +85,9 @@ type inbox struct {
 	blobs *blob.Store
 	now   func() time.Time
 	logf  func(string, ...any)
+	// owner is the only user whose command files are acted on: the
+	// daemon's own.
+	owner uint32
 
 	sweepEvery, stuckAfter time.Duration
 	maxReadFailures        int
@@ -107,6 +110,7 @@ type inbox struct {
 func newInbox(ctx context.Context, home string, eng *engine.Engine, dir *journal.Dir, blobs *blob.Store, now func() time.Time, logf func(string, ...any)) *inbox {
 	return &inbox{
 		ctx: ctx, home: home, q: mailbox.Inbox(home), eng: eng, dir: dir, blobs: blobs, now: now, logf: logf,
+		owner:      uint32(os.Getuid()),
 		sweepEvery: sweepEvery, stuckAfter: stuckAfter, maxReadFailures: maxReadFailures,
 		backoff: map[string]*retry{}, readFails: map[string]int{}, twoLinks: map[string]time.Time{},
 	}
@@ -195,6 +199,12 @@ func (in *inbox) handle(name string) (kept, stop bool) {
 		return true, false
 	}
 
+	// Only the daemon's own user may command it. checkHome keeps others
+	// out of inbox/new; this also covers a file another user owns that
+	// was put there some other way.
+	if msg.UID != in.owner {
+		return in.reject(name, fmt.Sprintf("the file is owned by uid %d; only uid %d may command this daemon", msg.UID, in.owner), true), false
+	}
 	c, reason := parseCommand(name, msg.Data)
 	if reason != "" {
 		// A run.create, or a body that cannot be told apart from one, may

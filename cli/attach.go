@@ -175,6 +175,9 @@ func (c *cmd) view(v *runView, id string) error {
 	}
 	c.out("gate %s shows %s..%s", id, short(m.Base), short(m.Head))
 	if m.Diff != nil {
+		if len(m.Diff.Numstat) == 0 {
+			c.out("  no changes")
+		}
 		for _, f := range m.Diff.Numstat {
 			name := f.Path
 			if f.OldPath != "" {

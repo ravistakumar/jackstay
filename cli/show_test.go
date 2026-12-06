@@ -94,4 +94,10 @@ func TestDiffEmptySaysSo(t *testing.T) {
 			t.Fatalf("%v: %+v", args, r)
 		}
 	}
+	// attach's [v]iew says so too.
+	env := f.env
+	env.Term = &fakeTerm{answers: []string{"v", "d"}}
+	if r := cliRun(t, env, "attach", f.run); !strings.Contains(r.out, "shows") || !strings.Contains(r.out, "  no changes\n") {
+		t.Fatalf("attach view: %+v", r)
+	}
 }

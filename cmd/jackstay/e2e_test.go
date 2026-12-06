@@ -142,7 +142,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(tmp, "home")
-	t.Cleanup(func() { reap(t, home) })
+	t.Cleanup(func() { reap(t, home); settle(home) })
 	repo := filepath.Join(tmp, "repo")
 	os.MkdirAll(filepath.Join(repo, ".jackstay"), 0o755)
 	gitT(t, repo, "init", "-q", "-b", "main", "--template=")
@@ -254,5 +254,27 @@ func TestEndToEnd(t *testing.T) {
 	code, out, errOut = jackstay(t, home, repo, nil, "verify", run)
 	if code != 1 || !strings.Contains(out, "seq 4") {
 		t.Fatalf("verify after a flipped byte: %d %q %q", code, out, errOut)
+	}
+}
+
+// settle waits until nothing under home has changed for a quarter of a
+// second, for at most ten. A git that a killed daemon started (`worktree
+// add`, in a process group of its own) runs on to its end by design, and
+// the TempDir cleanup must not race it: it fails on a directory that git
+// fills while it is being removed.
+func settle(home string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var latest time.Time
+		filepath.Walk(home, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && fi.ModTime().After(latest) {
+				latest = fi.ModTime()
+			}
+			return nil
+		})
+		if time.Since(latest) >= 250*time.Millisecond {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

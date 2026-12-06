@@ -90,7 +90,7 @@ func newWorld(t *testing.T) *world {
 	if err := os.WriteFile(filepath.Join(w.home, "stopped"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(w.reap)
+	t.Cleanup(func() { w.reap(); settle(w.home) })
 	if err := os.MkdirAll(w.repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -633,4 +633,26 @@ func (w *world) reap() {
 		}
 	}
 	w.mu.Unlock()
+}
+
+// settle waits until nothing under home has changed for a quarter of a
+// second, for at most ten. A git that a killed daemon started (`worktree
+// add`, in a process group of its own) runs on to its end by design, and
+// the TempDir cleanup must not race it: it fails on a directory that git
+// fills while it is being removed.
+func settle(home string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var latest time.Time
+		filepath.Walk(home, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && fi.ModTime().After(latest) {
+				latest = fi.ModTime()
+			}
+			return nil
+		})
+		if time.Since(latest) >= 250*time.Millisecond {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

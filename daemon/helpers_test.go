@@ -153,6 +153,7 @@ func newHome(t *testing.T, stopped bool) string {
 	t.Cleanup(func() {
 		reap(t, home)
 		checkGone(t, home)
+		settle(home)
 	})
 	return home
 }
@@ -586,4 +587,26 @@ func daemonReady(home string) bool {
 func daemonLog(home string) string {
 	b, _ := os.ReadFile(filepath.Join(home, "daemon.log"))
 	return string(b)
+}
+
+// settle waits until nothing under home has changed for a quarter of a
+// second, for at most ten. A git that a killed daemon started (`worktree
+// add`, in a process group of its own) runs on to its end by design, and
+// the TempDir cleanup must not race it: it fails on a directory that git
+// fills while it is being removed.
+func settle(home string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var latest time.Time
+		filepath.Walk(home, func(_ string, fi os.FileInfo, err error) error {
+			if err == nil && fi.ModTime().After(latest) {
+				latest = fi.ModTime()
+			}
+			return nil
+		})
+		if time.Since(latest) >= 250*time.Millisecond {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

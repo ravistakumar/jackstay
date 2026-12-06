@@ -64,7 +64,9 @@ func readLedger(home string) (*ledgerView, error) {
 	return v, nil
 }
 
-// resolve finds the run arg names: its ID, or a prefix of exactly one ID.
+// resolve finds the run arg names: its ID, or a prefix (with or without
+// "run_") or suffix of exactly one ID. A suffix is what a person sees at the
+// end of the run's branch name.
 func (l *ledgerView) resolve(arg string) (*ledgerRun, error) {
 	if lr := l.byID[arg]; lr != nil {
 		return lr, nil
@@ -72,7 +74,8 @@ func (l *ledgerView) resolve(arg string) (*ledgerRun, error) {
 	var found []*ledgerRun
 	if arg != "" {
 		for _, lr := range l.Runs {
-			if strings.HasPrefix(lr.ID, arg) {
+			bare := strings.TrimPrefix(lr.ID, "run_")
+			if strings.HasPrefix(lr.ID, arg) || strings.HasPrefix(bare, arg) || strings.HasSuffix(lr.ID, arg) {
 				found = append(found, lr)
 			}
 		}

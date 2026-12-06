@@ -24,6 +24,8 @@ once it does, and the journal format is versioned on its own
   the exit code as "exit exit status 1".
 - A refused command reads `refused: <why> (<code>)` instead of the
   engine's error chain.
+- A run can be named by a unique end of its ID, such as the four
+  characters at the end of its branch name, or a prefix without `run_`.
 - `jackstay version` (and `--version`) prints the version, from the build's
   module and VCS information when no release version was set.
 - `diff` with no changes says "no changes" on stderr, and so does

@@ -452,7 +452,11 @@ not read:
 These paths are given to the sandbox as real paths (links resolved), so
 a `HOME` or `JACKSTAY_HOME` reached through a link is still denied, and a
 home secret that is itself a link (as dotfile managers such as stow or
-chezmoi make them) is denied both where it is and where it leads.
+chezmoi make them) is denied both where it is and where it leads. So is
+a link inside a secret directory (`~/.ssh/id_ed25519` kept elsewhere):
+jackstay looks through each at most 1,000 entries and 4 levels deep;
+links beyond that are covered only by the directory's own deny, which a
+sandbox that checks resolved paths may not apply to them.
 
 Other paths are readable: a credential stored elsewhere is not protected,
 and the macOS keychain is guarded by the system, not by this list. Network

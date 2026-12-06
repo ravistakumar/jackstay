@@ -14,12 +14,15 @@ picks the run up without running anything twice. Everything that happens
 goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
 library only, no server, no database. Today a stage is a shell command or
-a human gate; running coding agents as stages is the next milestone.
+a human gate; running coding agents as stages is the milestone in progress.
 
-> **Status: early, not yet released. jackstay does not run coding agents
-> yet.** Milestone 1, the durable core, works end to end: command stages,
-> human gates, commits, crash recovery and `verify`. Milestone 2, which
-> runs Claude Code and Codex as stages, is in progress. See
+> **Status: early, not yet released. jackstay does not run Claude Code or
+> Codex yet.** Milestone 1, the durable core, works end to end: command
+> stages, human gates, commits, crash recovery and `verify`. Milestone 2,
+> which runs Claude Code and Codex as stages, is in progress: agent stages
+> now run end to end with a scripted fake agent (`runner: fake`), through
+> the tool server, artifacts, notes and gates that show them; the Claude
+> Code and Codex adapters come next. See
 > [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`

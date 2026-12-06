@@ -3,8 +3,8 @@
 This document specifies the files jackstay writes as its record of what
 happened: the ledger, the run journals, the blobs they cite, and the git
 commits they bind to. It is written for anyone who wants to check those
-files without jackstay's code. It describes what jackstay M1 writes and
-what `jackstay verify` checks.
+files without jackstay's code. It describes what jackstay writes (M1, and
+the agent stages of M2 so far) and what `jackstay verify` checks.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. A
 *writer* is the jackstay daemon, the only process that appends to a
@@ -197,7 +197,7 @@ and a gate stage's gate `approve.1`.
 
 | Type | Data |
 |---|---|
-| `run.created` | `{workflow, workflow_digest, workflow_blob`*ref*`, repo, base_commit, branch, worktree, intent, env_digest}`. `workflow_digest` and `env_digest` are bare lowercase hex SHA-256 strings; `workflow_digest` is the digest of the workflow file's bytes (so it equals `workflow_blob.sha256`), and `env_digest` names a blob. |
+| `run.created` | `{workflow, workflow_digest, workflow_blob`*ref*`, repo, base_commit, branch, worktree, intent, env_digest, files, runners}`. `workflow_digest` and `env_digest` are bare lowercase hex SHA-256 strings; `workflow_digest` is the digest of the workflow file's bytes (so it equals `workflow_blob.sha256`), and `env_digest` names a blob. `files` maps each prompt file and fake-agent script the run uses (by its path under `.jackstay/`, or `builtin:<name>` for a built-in prompt) to the digest of its blob; `runners` maps each agent its stages use to the runner chosen for it. Both are omitted when empty. |
 | `run.recovered` | `{epoch, ledger_seq, ledger_hash}`: the run's first record in a new epoch, citing the ledger head |
 | `run.failed` | `{reason}` |
 | `run.retried` | `{stage}` |
@@ -207,29 +207,29 @@ and a gate stage's gate `approve.1`.
 | `command.rejected` | `{command, reason, code}` |
 | `stage.entered` | `{kind, from{stage, visit, reason}, input_commit}` |
 | `stage.succeeded` | `{output_commit}` |
-| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected` |
-| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent}, runner, model, harness, prompt, policy, resume_of, idempotent}` |
+| `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `agent_blocked`, `no_complete` (exited 0 without `jackstay_complete`) or `lost` |
+| `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, policy{access, network, shell, budget_usd}, prompt, preamble, script, produces, artifacts, result}, runner, model, harness, prompt, preamble, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. |
 | `attempt.started` | `{shim_pid}` |
-| `attempt.session_bound` | `{native_session, model, version}` |
-| `attempt.progress` | `{offset, usage}` |
-| `attempt.tool_requested` | `{out_seq, tool, args, args_blob`*ref*`, call_id, error}`, with cause `out:<attempt>/<out_seq>`: the agent's tool call spooled as `out/<out_seq>` in the attempt directory. `out_seq` counts from 1 per attempt with no gaps. `args` is the call's arguments, a JSON object; arguments over 262,144 bytes are stored as a blob named by `args_blob` instead. A spool file that is not a valid request is recorded with `tool` `""` and the reason in `error`. |
+| `attempt.session_bound` | `{native_session, model, version, warning}`: the agent's session, once per attempt. `warning` says when it is not the session the attempt asked for. |
+| `attempt.progress` | `{offset, usage{input_tokens, output_tokens, cost_usd}}` |
+| `attempt.tool_requested` | `{out_seq, tool, args, args_blob`*ref*`, call_id, error}`, with cause `out:<attempt>/<out_seq>`: the agent's tool call spooled as `out/<out_seq>` in the attempt directory. `out_seq` counts from 1 per attempt with no gaps. `args` is the call's arguments, a JSON object; arguments over 262,144 bytes are stored as a blob named by `args_blob` instead. A spool file that is not a valid request is recorded with `tool` `""` and the reason in `error`. For `jackstay_artifact_write` the content is stored as a blob named by `content_blob`, and `args` keeps only `{name}`. |
 | `attempt.tool_answered` | `{out_seq, answer}`: `answer` is the reply written to `in/<out_seq>`, without its `v` and `seq`: `{ok, result}` or `{ok: false, error{code, message}}` |
 | `attempt.parked` | `{gate}` |
-| `attempt.completed` | `{offset, result, structured}` |
+| `attempt.completed` | `{out_seq, status, summary, result}`: the agent's accepted `jackstay_complete` call `out_seq`; `status` is `done`, `blocked` or `failed`, `result` the stage's result fields |
 | `attempt.cancel_requested` | `{reason}` |
-| `attempt.exited` | `{code, signal, offset, stdout`*ref*`}` |
+| `attempt.exited` | `{code, signal, offset, stdout`*ref*`, turn_ended, usage}`; for an agent, `turn_ended` is why its turn ended, as its stream said, and `usage` what it used in all |
 | `attempt.lost` | `{reason}` |
 | `gate.opened` | `{gate, kind, subject{kind, digest, manifest`*ref*`}, options, prompt, expires}` |
 | `gate.decided` | `{gate, choice, seen, comment}` |
 | `gate.expired` | `{gate}` |
 | `gate.superseded` | `{gate}` |
-| `effect.requested` | `{kind, params{path, branch, base, message, input_commit, show, head, results{<stage>: {attempt, code, stdout`*ref*`}}}, try}` |
+| `effect.requested` | `{kind, params{path, branch, base, message, input_commit, show, head, results{<stage>: {attempt, code, stdout`*ref*`}}, artifacts}, try}`; `artifacts` (artifact name → *ref*) is what a gate material effect shows |
 | `effect.succeeded` | `{result{path, sha, empty, digest, manifest`*ref*`}, reconciled}` |
 | `effect.failed` | `{error, retryable}` |
 | `effect.ambiguous` | `{evidence}` |
 | `effect.resolved` | `{as, gate}` |
-| `artifact.recorded` | `{name, blob`*ref*`}` |
-| `note.added` | `{text}` |
+| `artifact.recorded` | `{name, blob`*ref*`, out_seq}`; `out_seq` is the agent's tool call that wrote it |
+| `note.added` | `{text, out_seq}`; `out_seq` as for `artifact.recorded` |
 | `budget.exceeded` | `{scope, dim, limit, used}` |
 | `budget.extended` | `{limit, gate}` |
 
@@ -300,7 +300,8 @@ reference, is tampering.
 
 - UTF-8 JSON, no insignificant whitespace, object keys sorted at every
   level, no HTML escaping, exactly one trailing LF;
-- members: `artifacts` (name → blob reference; empty in M1), `base` and
+- members: `artifacts` (name → blob reference: the artifacts the gate
+  shows, at their latest version; empty when it shows none), `base` and
   `head` (full commit SHAs), `diff` (present when the gate shows `diff`:
   `{behind, conflicts, numstat: [{added, binary, deleted, old_path, path}],
   patch}`, where `patch` is a blob reference of type `text/x-diff`),
@@ -383,10 +384,13 @@ failure. The checks, in order:
    unknown type is skipped with a note, not a FAIL, if it follows the
    chain within those bounds (section 6).
 4. **Blobs.** Exactly these fields are read as blob references:
-   `run.created` `workflow_blob` and `env_digest`; `attempt.exited`
-   `stdout`; `gate.opened` `subject.manifest`; `effect.requested`
-   `params.results.*.stdout`; `effect.succeeded` `result.manifest`;
-   `artifact.recorded` `blob`; and inside each intact manifest (up to
+   `run.created` `workflow_blob`, `env_digest` and `files.*`;
+   `attempt.requested` `spec.artifacts.*`, `spec.prompt`,
+   `spec.preamble`, `spec.script`, `prompt` and `preamble`;
+   `attempt.exited` `stdout`; `attempt.tool_requested` `args_blob` and
+   `content_blob`; `gate.opened` `subject.manifest`; `effect.requested`
+   `params.results.*.stdout` and `params.artifacts.*`;
+   `effect.succeeded` `result.manifest`; `artifact.recorded` `blob`; and inside each intact manifest (up to
    1 MiB), `artifacts.*`, `diff.patch` and `results.*.stdout`. Anything
    else in a record, even if it looks like a reference, is not checked. A
    listed field that is absent or JSON `null` is skipped; one that holds
@@ -468,7 +472,15 @@ ledger's anchors and seal.
 
 ## Versions
 
-- **1** (jackstay M1): this document.
+- **1** (jackstay M1): this document. M2 adds, before any release, the
+  agent payload fields above (`run.created` `files` and `runners`, the
+  agent attempt spec, `attempt.session_bound` `warning`,
+  `attempt.tool_requested` `content_blob`, the `attempt.completed`
+  payload, `attempt.exited` `turn_ended` and `usage`, `effect.requested`
+  `params.artifacts`, `out_seq` on `artifact.recorded` and `note.added`)
+  and the blob fields `verify` reads among them. A journal M1 wrote has
+  none of them and verifies as before; the version stays 1 until the
+  first release fixes it.
 
 A change to anything above that a verifier would notice needs a new
 version number in `v` and in this document.

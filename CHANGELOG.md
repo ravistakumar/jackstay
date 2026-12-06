@@ -10,6 +10,39 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Agent stages run, with the scripted fake agent (`runner: fake` and
+  `scripts`, a directory under `.jackstay/` of per-stage scripts; see
+  "The fake runner" in [docs/usage.md](docs/usage.md)). Claude Code and
+  Codex are refused with `runner "claude" is not supported yet` until
+  their adapters land; an agent whose fallback is `fake` uses it.
+  `jackstay run` sends prompt files and scripts with the run, and the
+  daemon stores them, and the built-in prompts the workflow uses, as blobs
+  before `run.created`.
+- The engine starts an agent attempt for each agent stage visit, with a
+  preamble (run, stage, visit, intent) before the stage's prompt and a
+  session ID derived from the run, stage and visit; it answers the agent's
+  tool calls (`jackstay_note`, `jackstay_artifact_write`,
+  `jackstay_complete`), journaling `note.added`, `artifact.recorded` and
+  `attempt.completed`, and refusing a call it cannot accept. A stage
+  succeeds when its agent completes `done` and exits 0; otherwise it fails
+  with a class naming why (`agent_failed`, `agent_blocked`, `no_complete`,
+  `lost`, or as for commands) and follows `on_fail`.
+- The supervisor launches an agent attempt through its runner (writing
+  `prompt.md`, `context.json` and the artifacts it needs into the attempt
+  directory), decodes its stream into the session, usage and turn end,
+  and stores an `artifact_write`'s content as a blob. A line of the
+  agent's stdout longer than 8 MiB is skipped, not buffered.
+- A gate's `show` can name an artifact: its blob is in the gate's
+  manifest, so the decision covers it. `jackstay show` prints each
+  artifact's latest text, and the gate view (`attach`, `v`) prints the
+  artifacts the gate shows, through the terminal sanitiser.
+- The journal format (still version 1; see
+  [docs/journal-format.md](docs/journal-format.md)) documents the agent
+  payloads: `run.created` `files` and `runners`, the agent attempt spec,
+  `attempt.session_bound`, `attempt.completed`, and new fields on
+  `attempt.exited`, `attempt.tool_requested`, `effect.requested`,
+  `note.added` and `artifact.recorded`; `verify` checks the blobs they
+  cite.
 - The daemon ingests an attempt's tool-call spool (`out/`) into the run
   journal as `attempt.tool_requested`, exactly once and in order across
   daemon restarts, before the attempt's exit; answers

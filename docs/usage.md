@@ -262,7 +262,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. `"fake"` is a runner for tests that follows a script instead of running a model, and like the others it cannot run until agent stages land. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). For now `"fake"` is the only runner that runs. |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
@@ -315,10 +315,13 @@ starts from the last commit, and its job is to change it.
 
 ### Agent stages
 
-**A run whose workflow has an agent stage is refused for now**: the
-workflow file accepts agent stages, and `jackstay run` checks them, but the
-daemon answers `agent stages cannot run yet` until agent support lands
-later in this milestone.
+**Only the fake runner runs agent stages for now.** The Claude Code
+(`claude`) and Codex (`codex`) runners come next in this milestone; until
+then the daemon refuses a run whose agent would use one, with `runner
+"claude" is not supported yet`. An agent whose runner is unsupported but
+whose `fallback` is `fake` uses the fake runner, and the run's first
+record says so. The example below is what a workflow with real agents will
+look like.
 
 ```yaml
 version: 1
@@ -366,6 +369,73 @@ stages:
 | `result` | none | One field and the values the agent may complete with, such as `{"verdict": ["approve", "changes_requested"]}`. Names use lowercase letters, digits and `_`. |
 | `on_result` | none | Result values mapped to earlier stages the run goes back to. Needs `result`. |
 | `on_fail`, `max_loops`, `timeout` | | As for command stages. `max_loops` caps the `on_fail` and `on_result` loops together. |
+
+### The fake runner
+
+`runner: fake` is a testing aid: an agent that follows a script instead of
+running a model, so a workflow's stages, gates and loops can be tried end
+to end without an account or any cost. It uses the same tools a real agent
+does (`jackstay_note`, `jackstay_artifact_write`, `jackstay_complete`), and
+its stage succeeds, fails or loops exactly as a real agent's would.
+
+```yaml
+version: 1
+agents:
+  bot: {runner: fake, scripts: fake}
+stages:
+  - id: spec
+    type: agent
+    agent: bot
+    access: read
+    prompt: builtin:spec
+    produces: [spec]
+  - id: approve-spec
+    type: gate
+    show: [spec]
+  - id: implement
+    type: agent
+    agent: bot
+    access: write
+    prompt: builtin:implement
+    needs: [spec]
+  - id: verify
+    type: command
+    run: [grep -qx hello hello.txt]
+```
+
+`scripts: fake` names `.jackstay/fake/`. The script for an attempt is the
+first of `<stage>.<visit>.<attempt>.json`, `<stage>.<visit>.json` and
+`<stage>.json` there, so one file serves every visit unless a visit needs
+its own. `jackstay run` sends the scripts with the run, as it does prompt
+files: a run never reads them from the repository again. A script is a JSON
+list of steps, each an object with one key. `.jackstay/fake/spec.json`:
+
+```
+[
+  {"tool": {"name": "jackstay_note", "args": {"text": "read the README"}}},
+  {"tool": {"name": "jackstay_artifact_write",
+            "args": {"name": "spec", "content": "# Spec\n\nAdd hello.txt.\n"}}},
+  {"tool": {"name": "jackstay_complete",
+            "args": {"status": "done", "summary": "wrote the spec"}}}
+]
+```
+
+and `.jackstay/fake/implement.json`, which edits the worktree as an agent
+would:
+
+```
+[
+  {"write_file": {"path": "hello.txt", "content": "hello\n"}},
+  {"tool": {"name": "jackstay_complete",
+            "args": {"status": "done", "summary": "added hello.txt"}}}
+]
+```
+
+Other steps are `{"sleep": "200ms"}`, `{"exit": 3}`, `{"crash": true}`,
+`{"emit": {...}}` (an event of the agent's stream) and `{"wait_file":
+"path"}`. A stage whose agent completes `failed` or `blocked`, exits
+without completing, exits non-zero or is killed fails, and goes to its
+`on_fail` stage or fails the run.
 
 ### Mistakes are reported with the line and column
 
@@ -557,7 +627,9 @@ jackstay attach <run>
 
 Prints the run's history, then follows it as it goes. In a terminal it
 prompts at each open gate (`[a]pprove [r]eject [v]iew [d]etach`); `r` asks
-for a reason. Without a terminal it prints the command that answers the
+for a reason, and `v` prints what the gate shows: the changed files and the
+patch, the results of command stages, and the text of the artifacts it
+names. Without a terminal it prints the command that answers the
 gate and returns:
 
 ```
@@ -695,6 +767,21 @@ attempt check.1.a1 exited 1  11ms
 Only stdout is hashed and recorded in the journal. stderr is kept in the
 attempt's `stderr.log` (see [Where things live](#where-things-live-and-cleaning-up)),
 which `verify` does not check.
+
+After the attempts, `show` prints each artifact the run's agents wrote, at
+its latest version, with its first lines (in `--json`, `artifacts`, with
+the text):
+
+```
+artifact spec (40 bytes)
+  | # Spec
+  |
+  | Add hello.txt saying hello.
+```
+
+In a terminal, control characters in an agent's text are printed as
+escapes such as `\x1b`, as they are in diffs, so that text cannot repaint
+the screen or imitate a prompt.
 
 ### diff
 
@@ -1008,14 +1095,16 @@ such processes in the step itself.
 
 Stated plainly, so you do not go looking:
 
-- **Agent stages.** jackstay does not run Claude Code, Codex or any other
-  agent yet: a workflow may declare agent stages, but a run with one is
-  refused. The adapters, the `jackstay mcp` tool server, sessions that
-  resume, and the default spec → implement → verify → review pipeline are
-  milestone 2, in progress. The design is in [design.md](design.md).
+- **Claude Code and Codex.** Agent stages run, but only with the scripted
+  fake runner (`runner: fake`); a run whose agent would use `claude` or
+  `codex` is refused. Those adapters come next, then sessions that resume
+  after a crash, questions to a person (`jackstay_ask_human`), `result`
+  and `on_result`, and the default spec → implement → verify → review
+  pipeline: milestone 2, in progress. The design is in
+  [design.md](design.md).
 - `doctor`, `clean`, `answer` and `retry --fresh` (M2). `jackstay init`
-  exists, but the workflow it writes has agent stages and so cannot run
-  yet.
+  exists, but the workflow it writes uses Claude Code and Codex and so
+  cannot run yet.
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can

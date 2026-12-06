@@ -155,6 +155,44 @@ func TestClaudePreflight(t *testing.T) {
 			link("l2", "l1")(t, wt)
 			link("l1", "l2")(t, wt)
 		}, "cannot be resolved"},
+		// Claude Code itself makes <cwd>/.claude/.cc-writes, where it stages
+		// atomic writes (seen live with 2.1.326 after an Edit); a top
+		// .claude that holds only that directory is Claude's own and is
+		// allowed. Anything else beside it, or the same names elsewhere or
+		// in another form, is refused.
+		{"Claude's own .claude/.cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude", ".cc-writes"))
+		}, ""},
+		{"a staged write in .cc-writes", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".claude", ".cc-writes", "tmp-123"), "x")
+		}, ""},
+		{".cc-writes beside settings.json", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude", ".cc-writes"))
+			mustWrite(t, filepath.Join(wt, ".claude", "settings.json"), "{}")
+		}, ".claude"},
+		{".cc-writes a file", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, ".claude", ".cc-writes"), "x")
+		}, ".claude"},
+		{".cc-writes a link", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude"))
+			link(t.TempDir(), filepath.Join(".claude", ".cc-writes"))(t, wt)
+		}, ".claude"},
+		{"a .claude inside .cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude", ".cc-writes", ".claude"))
+		}, filepath.Join(".claude", ".cc-writes", ".claude")},
+		{"a link out of .cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude", ".cc-writes"))
+			link(t.TempDir(), filepath.Join(".claude", ".cc-writes", "x"))(t, wt)
+		}, "outside the worktree"},
+		{"a nested .claude/.cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "src", ".claude", ".cc-writes"))
+		}, filepath.Join("src", ".claude")},
+		{"a case variant of .claude/.cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".Claude", ".cc-writes"))
+		}, ".Claude"},
+		{"a case variant of .cc-writes", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, ".claude", ".CC-Writes"))
+		}, ".claude"},
 		{"a link through a linked parent with ..", func(t *testing.T, wt string) {
 			// b's text cleans to wt/f, inside; the kernel goes through z
 			// to outside/deep/.. and finds no f there.

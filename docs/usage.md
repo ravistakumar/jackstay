@@ -663,7 +663,11 @@ more than 1,000,000 entries is refused too, as too large to check.
 Nothing under `.claude` is
 allowed: jackstay cannot vet what a command, skill or agent file grants,
 and since Claude loads no project settings here (above), none of it would
-be used anyway. The run fails with `… could not start, so it is not
+be used anyway. The one exception is Claude Code's own: during a turn it
+makes `.claude/.cc-writes` at the top of its working directory, where it
+stages its file writes, so a top `.claude` that holds only that directory
+is allowed (what is inside is checked like the rest of the worktree), and
+jackstay's commits leave `.claude/.cc-writes` out. The run fails with `… could not start, so it is not
 retried: … the worktree has .claude; …`. Remove `.claude` from the branch
 the run starts from (or move what it holds), or, for one the agent wrote,
 from the run's worktree, then `jackstay retry`.

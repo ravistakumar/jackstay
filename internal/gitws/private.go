@@ -128,12 +128,14 @@ func (p privateGit) treeOf(ctx context.Context, commit string) (string, error) {
 }
 
 // stage fills the private index with commit's tree, stages everything in the
-// work tree over it (`add -A`) and returns the tree that results.
+// work tree over it (`add -A`) and returns the tree that results. The
+// directory in which Claude Code stages its own writes (runner.ClaudeOwnDir)
+// is left out: it is the agent's bookkeeping, not the stage's work.
 func (p privateGit) stage(ctx context.Context, commit string) (string, error) {
 	if _, err := p.run(ctx, "read-tree", commit); err != nil {
 		return "", err
 	}
-	if _, err := p.run(ctx, "add", "-A"); err != nil {
+	if _, err := p.run(ctx, "add", "-A", "--", ".", ":(top,exclude)"+claudeOwnDir); err != nil {
 		return "", err
 	}
 	out, err := p.run(ctx, "write-tree")
@@ -202,3 +204,8 @@ func (b binding) installIndex(src string) error {
 	}
 	return nil
 }
+
+// claudeOwnDir is runner.ClaudeOwnDir (gitws does not import runner): the
+// directory, relative to the worktree's top, where Claude Code stages its
+// own atomic writes.
+const claudeOwnDir = ".claude/.cc-writes"

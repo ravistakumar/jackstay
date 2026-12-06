@@ -10,6 +10,11 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Found by the first live run: Claude Code makes `.claude/.cc-writes` (its
+  staging directory for file writes) at the top of the worktree during a
+  turn, and the check before every Claude launch refused the resumed turn
+  for it. A top `.claude` that holds only `.cc-writes` is now allowed, and
+  harness commits leave `.claude/.cc-writes` out.
 - Workflow agents take `model` and `effort`, passed to Claude Code as
   `--model`/`--effort` and to Codex as `-m`/`-c model_reasoning_effort=…`.
   Both are checked when the workflow is read (a plain model name; an

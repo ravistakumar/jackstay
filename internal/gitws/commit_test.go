@@ -77,6 +77,27 @@ func TestCommitCreatesOneCommitWithTrailers(t *testing.T) {
 	}
 }
 
+// What Claude Code stages in its own .claude/.cc-writes is not the stage's
+// work: the harness commit leaves it out, and a worktree holding only that
+// commits as empty.
+func TestCommitLeavesOutClaudeOwnDir(t *testing.T) {
+	testEnv(t)
+	r := newRun(t)
+	writeFile(t, r.wt.Path, ".claude/.cc-writes/tmp-1", "staged\n")
+	if _, empty, _, err := Commit(t.Context(), r.spec("spec.1.commit")); err != nil || !empty {
+		t.Fatalf("Commit: empty=%v err=%v, want an empty commit", empty, err)
+	}
+	writeFile(t, r.wt.Path, "feature.go", "package x\n")
+	sha, empty, _, err := Commit(t.Context(), r.spec("implement.1.commit"))
+	if err != nil || empty {
+		t.Fatalf("Commit: empty=%v err=%v", empty, err)
+	}
+	files := gitT(t, r.wt.Path, "ls-tree", "-r", "--name-only", sha)
+	if strings.Contains(files, ".claude") || !strings.Contains(files, "feature.go") {
+		t.Errorf("committed files:\n%s\nwant feature.go and nothing under .claude", files)
+	}
+}
+
 func TestCommitIdentity(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)

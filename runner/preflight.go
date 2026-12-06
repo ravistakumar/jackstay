@@ -41,6 +41,24 @@ type worktreeCheck struct {
 	label string
 	// reads is what the agent would read from them.
 	reads string
+	// own, if set, is "<name>/<dir>": a directory the agent makes for
+	// itself at the worktree's top inside one of names, such as Claude
+	// Code's .claude/.cc-writes. A top <name> that is a directory holding
+	// nothing but <dir>, itself a directory, is not refused; what <dir>
+	// holds is walked like the rest of the worktree.
+	own string
+}
+
+// ownOnly reports whether the entry rel (slash-separated, relative to root)
+// is c.own's top directory and holds nothing but c.own's inner directory,
+// both directories and not links, by their exact names.
+func (c worktreeCheck) ownOnly(root, rel string, d fs.DirEntry) bool {
+	top, inner, ok := strings.Cut(c.own, "/")
+	if !ok || rel != top || !d.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(root, top))
+	return err == nil && len(entries) == 1 && entries[0].Name() == inner && entries[0].IsDir()
 }
 
 // has reports whether name is one of c's names in any letter case (the
@@ -116,7 +134,7 @@ func (c worktreeCheck) check(root string, checkout bool, keep func(rel string) b
 			refused = fmt.Errorf("runner: %s: the worktree has more than %d entries, too many to check for %s before each launch", c.runner, preflightMaxEntries, c.label)
 			return errStopWalk
 		}
-		if c.has(name) {
+		if c.has(name) && !c.ownOnly(root, filepath.ToSlash(rel), d) {
 			refused = fmt.Errorf("runner: %s: the worktree has %s; %s would read %s from it, so jackstay does not start %s there: remove it from the branch (and the repository), or move what it holds elsewhere", c.runner, rel, c.agent, c.reads, c.agent)
 			return errStopWalk
 		}
@@ -161,14 +179,22 @@ func (c worktreeCheck) check(root string, checkout bool, keep func(rel string) b
 
 // claudeWorktree is what Claude's Preflight refuses: .claude, from which
 // Claude reads project settings, hooks, commands, skills and agents (whose
-// front matter grants tools).
+// front matter grants tools). Not a top .claude that holds only
+// ClaudeOwnDir: Claude Code makes that itself.
 var claudeWorktree = worktreeCheck{runner: RunnerClaude, agent: "Claude", names: []string{".claude"}, label: ".claude",
-	reads: "settings, hooks, commands, skills or agents"}
+	reads: "settings, hooks, commands, skills or agents", own: ClaudeOwnDir}
+
+// ClaudeOwnDir is the directory, relative to its working directory, in
+// which Claude Code stages its own atomic file writes. Claude makes it
+// during a turn (seen with Claude Code 2.1.326 after an edit), so a resumed
+// turn finds it; it holds no configuration. Preflight allows a top .claude
+// that holds only it, and harness commits leave it out.
+const ClaudeOwnDir = ".claude/.cc-writes"
 
 // Preflight refuses a worktree with anything named .claude anywhere in it,
 // in any letter case, or a link that could lead to one, by the shared
 // worktree check (worktreeCheck.preflight). Nothing under .claude is
-// allowed: any of what Claude reads there could change what an invocation
+// allowed but Claude Code's own ClaudeOwnDir, alone in a top .claude: any of what Claude reads there could change what an invocation
 // may do, and jackstay cannot vet it. Launch already loads no project
 // setting source; this is the boundary that does not depend on how, or
 // from which directories, Claude reads them.

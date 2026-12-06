@@ -94,10 +94,18 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
+          # All of history and the branches, for the check that the tag is on main.
+          fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: stable
           cache: false
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $TAG points at $GITHUB_SHA, which is not on main. Release only commits that are on main (docs/releasing.md); delete this tag."
+            exit 1
+          fi
       - name: Check the tag against CHANGELOG.md
         run: |
           if ! printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?'; then
@@ -105,23 +113,39 @@ jobs:
             exit 1
           fi
           version="${TAG#v}"
+          # section H prints the lines after the heading H (the whole line, or
+          # H and a space), up to the next ## heading; it fails if there is none.
+          section() {
+            awk -v h="$1" '
+              index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { found = 1; on = 1; next }
+              on && /^## / { on = 0 }
+              on { print }
+              END { exit found ? 0 : 1 }
+            ' CHANGELOG.md
+          }
           heading="## [$version]"
-          # The section is the lines after its heading, up to the next ## heading.
-          awk -v h="$heading" '
-            index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { found = 1; on = 1; next }
-            on && /^## / { on = 0 }
-            on { print }
-            END { exit found ? 0 : 1 }
-          ' CHANGELOG.md >"$RUNNER_TEMP/notes.md" || {
+          if section "$heading" >"$RUNNER_TEMP/notes.md"; then
+            :
+          elif [ "${version#*-}" != "$version" ] && section "## [Unreleased]" >"$RUNNER_TEMP/notes.md"; then
+            # A pre-release (v0.1.0-rc.1) with no heading of its own takes
+            # the [Unreleased] section; a release always needs its own.
+            heading="## [Unreleased]"
+          else
             echo "::error::CHANGELOG.md has no '$heading' heading for tag $TAG. Move the [Unreleased] entries under '## [$version] - YYYY-MM-DD' (docs/releasing.md), then tag that commit."
             exit 1
-          }
+          fi
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
             echo "::error::the '$heading' section of CHANGELOG.md is empty."
             exit 1
           fi
-          echo "Release notes, from CHANGELOG.md:"
+          echo "Release notes, from the '$heading' section of CHANGELOG.md:"
           cat "$RUNNER_TEMP/notes.md"
+      - name: Go version
+        # The Go that builds the release is setup-go's stable at this moment;
+        # it is recorded here and at the end of the draft's notes.
+        run: |
+          go version
+          printf '\n---\n\nBuilt with %s.\n' "$(go version | cut -d' ' -f3)" >>"$RUNNER_TEMP/notes.md"
       - name: Build the archives
         run: make dist VERSION="$TAG"
       - name: Check the sums

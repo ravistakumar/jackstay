@@ -377,6 +377,63 @@ func TestEnsureWorktreeAfterAFailedAdd(t *testing.T) {
 	}
 }
 
+// A failed `worktree add` unlocks first and removes its admin dir and
+// worktree a moment later. A daemon that looks in that moment sees a
+// registration that is unlocked and on the branch, exactly like a finished
+// add. It must not hand that worktree out until the registration has stood
+// still for addSettle: the unlock touched the admin dir, and the clean-up
+// follows it within that time.
+func TestEnsureWorktreeDuringAFailedAddsCleanUp(t *testing.T) {
+	isolatedEnv(t) // serial: it sets addSettle
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+	setAddSettle(t, 2*time.Second)
+	admin := filepath.Join(repo, ".git", "worktrees", "run_01")
+	if err := os.Remove(filepath.Join(admin, "locked")); err != nil { // the failed add unlocks
+		t.Fatal(err)
+	}
+	cleaned := make(chan struct{})
+	go func() { // and cleans up a moment later
+		defer close(cleaned)
+		time.Sleep(300 * time.Millisecond)
+		os.RemoveAll(admin)
+		os.RemoveAll(wt.Path)
+	}()
+	_, _, err := EnsureWorktree(t.Context(), repo, wt)
+	<-cleaned
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, ".git")); err != nil {
+		t.Fatalf("the worktree handed out is gone: %v", err)
+	}
+}
+
+// A registration whose admin dir has not changed for addSettle is handed out
+// at once: the settle costs nothing for a worktree that is not new.
+func TestEnsureWorktreeOldRegistrationNoWait(t *testing.T) {
+	isolatedEnv(t) // serial: it sets addSettle
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	gitT(t, repo, "worktree", "add", "-q", "--no-track", "-b", wt.Branch, wt.Path, base)
+	admin := filepath.Join(repo, ".git", "worktrees", "run_01")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(admin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	setAddSettle(t, 10*time.Second)
+	start := time.Now()
+	if _, reconciled, err := EnsureWorktree(t.Context(), repo, wt); err != nil || !reconciled {
+		t.Fatalf("reconciled=%v err=%v", reconciled, err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("waited %v for a registration untouched for an hour", d)
+	}
+}
+
 // The wait is bounded by EnsureWorktree's own clock, so a lock file whose
 // modification time is in the future cannot hold it longer than addLockWait.
 func TestEnsureWorktreeWaitIsBoundedByItsOwnClock(t *testing.T) {

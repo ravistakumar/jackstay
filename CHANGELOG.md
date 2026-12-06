@@ -10,6 +10,10 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Fixed: a daemon restarted while a failed `git worktree add` was cleaning
+  up could hand out the run's worktree just before git removed it. A
+  registration is now handed out only once its admin dir has stood still
+  for a second.
 - The `runner` interface for agent CLIs, and a scripted fake agent for
   tests (`runner: fake`, run as the hidden `jackstay fake-agent`).
 - `jackstay init [--force] [--check CMD]...` sets up a repository: it

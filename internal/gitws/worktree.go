@@ -204,6 +204,16 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 			return "", false, fmt.Errorf("%w: %s: an add is still running, or was killed and left it half checked out; "+
 				"if no git process is adding it, run `git worktree unlock %s` (or clean the run) and try again", ErrWorktreeLocked, wt.Path, wt.Path)
 		}
+		if mayWait {
+			waited, err := waitStill(ctx, r.admin)
+			if err != nil {
+				return "", false, err
+			}
+			if waited {
+				// It was fresh: a failed add's clean-up would be over by now.
+				return ensureWorktree(ctx, repo, wt, false)
+			}
+		}
 		out, err := g.run(ctx, "rev-parse", "--verify", "refs/heads/"+wt.Branch+"^{commit}")
 		if err != nil {
 			return "", false, err
@@ -488,7 +498,41 @@ func waitForAdd(ctx context.Context, admin string) bool {
 	}
 }
 
-// addSettle is how long waitForAdd waits after the lock goes away.
+// waitStill waits until the admin dir admin has not changed for addSettle,
+// and reports whether it had to wait. A failed `worktree add` unlocks (which
+// changes the admin dir) and removes the admin dir and worktree a moment
+// later; in between, its registration looks exactly like a finished add's.
+// Once the admin dir has stood still for addSettle, any such clean-up is over.
+// A worktree in use also changes its admin dir (git writes the index there),
+// so the wait stops after addLockWait of its own clock: a registration that
+// has lived that long is not a failed add's leftover. An admin dir that is
+// already gone is reported as waited, so the caller looks again.
+func waitStill(ctx context.Context, admin string) (bool, error) {
+	deadline := time.Now().Add(addLockWait)
+	waited := false
+	for {
+		fi, err := os.Lstat(admin)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		if err != nil {
+			return waited, fmt.Errorf("gitws: %w", err)
+		}
+		left := addSettle - time.Since(fi.ModTime())
+		if left <= 0 || time.Now().After(deadline) {
+			return waited, nil
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return true, fmt.Errorf("gitws: %w", ctx.Err())
+		case <-time.After(min(left, 100*time.Millisecond) + time.Millisecond):
+		}
+	}
+}
+
+// addSettle is how long waitForAdd waits after the lock goes away, and how
+// long a registration's admin dir must stand still before it is handed out.
 var addSettle = time.Second
 
 func settle(ctx context.Context) bool {

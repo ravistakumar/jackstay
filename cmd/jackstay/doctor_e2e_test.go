@@ -29,12 +29,8 @@ func TestEndToEndDoctor(t *testing.T) {
 	os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/x\n"), 0o644)
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "initial")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, name := range []string{"claude", "codex"} {
-		if err := os.Symlink(exe, filepath.Join(bin, name)); err != nil {
+		if _, err := standin.Install(bin, name); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/codexstandin"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // envE2E makes the test binary act as the jackstay binary when a test, the
@@ -29,6 +30,11 @@ const envClock = "JACKSTAY_E2E_CLOCK_AHEAD"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
+	// The test's temporary directories (data directories, stand-ins, this
+	// binary) may lie under /tmp: no system temporary directory is
+	// refused here, in this process or a re-executed one. The run's own
+	// TMPDIR and data directory still are; runner's tests pin the list.
+	runner.SystemTempDirs = nil
 	// The fake agent and the tool server are dispatched by argv alone too:
 	// a run whose environment lacks the guard must not get a test binary
 	// that runs the tests in an agent's worktree.

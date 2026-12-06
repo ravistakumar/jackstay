@@ -10,6 +10,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/internal/codexstandin"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 )
 
 // wfCodex is an agent stage run by the Codex CLI (the stand-in), then a
@@ -25,15 +26,11 @@ const wfCodex = `{"version": 1,
 ]}`
 
 // codexBin returns a directory holding the stand-in codex: this test
-// binary, linked as "codex".
+// binary, installed as "codex" (resolved, as the run launches it).
 func codexBin(t *testing.T) string {
 	t.Helper()
-	exe, err := os.Executable()
+	bin, err := standin.Install(t.TempDir(), "codex")
 	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	if err := os.Symlink(exe, filepath.Join(bin, "codex")); err != nil {
 		t.Fatal(err)
 	}
 	return bin

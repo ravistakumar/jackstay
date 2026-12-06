@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -203,4 +204,43 @@ func usableLinks(path string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// Install puts this process's executable in dir as name, a hard link to it
+// or else a copy, and returns dir resolved: a stand-in an agent stage
+// launches by its real path, which must still be called name (a symbolic
+// link would resolve to the test binary's own name).
+func Install(dir, name string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.Link(exe, dst); err != nil {
+		if err := copyFile(exe, dst); err != nil {
+			return "", err
+		}
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
+// copyFile copies the executable src to dst, mode 0755.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

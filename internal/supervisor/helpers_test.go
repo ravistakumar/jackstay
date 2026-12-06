@@ -27,6 +27,11 @@ import (
 const envTestMain = "JACKSTAY_SUPERVISOR_TEST_MAIN"
 
 func TestMain(m *testing.M) {
+	// The test's temporary directories (data directories, stand-ins, this
+	// binary) may lie under /tmp: no system temporary directory is
+	// refused here, in this process or a re-executed one. The run's own
+	// TMPDIR and data directory still are; runner's tests pin the list.
+	runner.SystemTempDirs = nil
 	// The fake agent and the tool server are dispatched by argv alone: a
 	// child whose environment lacks the guard must not run the tests.
 	if len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {

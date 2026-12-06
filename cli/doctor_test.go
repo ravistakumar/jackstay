@@ -253,3 +253,27 @@ func TestDoctorHomeWalkCutShort(t *testing.T) {
 		t.Fatalf("no cut-short warning: %q\n%s", l, r.out)
 	}
 }
+
+// An agent CLI that an agent could replace (here, kept in the TMPDIR the
+// run would capture) fails doctor, as jackstay run refuses it.
+func TestDoctorAgentInTempDir(t *testing.T) {
+	home := newHome(t)
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentStandIn(t, bin, "claude", `2.1.326 (Claude Code)\n`)
+	env := doctorEnv(t, home, t.TempDir(), bin)
+	get := env.Getenv
+	env.Getenv = func(k string) string {
+		if k == "TMPDIR" {
+			return tmp
+		}
+		return get(k)
+	}
+	r := cliRun(t, env, "doctor")
+	if l := lineOf(r.out, " claude "); r.code != ExitError || !strings.HasPrefix(l, "fail") || !strings.Contains(l, "lies in "+tmp) {
+		t.Fatalf("doctor: exit %d, claude line %q\n%s", r.code, l, r.out)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/runner"
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
@@ -98,11 +99,32 @@ func absolutePath(path string) string {
 	return strings.Join(keep, string(os.PathListSeparator))
 }
 
+// RunnerExposed checks the agent CLI exe that run.create found for runner
+// (RunnerProblem) and returns the path to launch: its real path, links
+// resolved. It is an error, naming the directory, when the CLI lies, or is
+// reached through a link that lies, where a sandboxed agent may write
+// (runner.WritableAreas of tmpdir, the run's TMPDIR, and home, the data
+// directory): the agent could replace it, and the next launch, which runs
+// outside the sandbox, would run the agent's code with the user's rights.
+func RunnerExposed(runnerName, exe, tmpdir, home string) (string, error) {
+	bin := runnerBins[runnerName]
+	if err := runner.CheckNotExposed(bin, exe, runner.WritableAreas(tmpdir, home)); err != nil {
+		return "", fmt.Errorf("%v; install %s outside temporary directories and jackstay's data directory, or put a directory holding one outside them earlier on the PATH you run jackstay run with", err, bin)
+	}
+	real, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %v", bin, exe, err)
+	}
+	return real, nil
+}
+
 // chooseRunners picks the runner of each agent an agent stage of wf uses:
 // its runner if it can run with path (the PATH the run captured), else its
 // fallback if that can. An agent with neither makes the run.create
-// invalid. paths holds the executable of each chosen runner that has one.
-func chooseRunners(wf *workflow.Workflow, path, home string) (runners, paths map[string]string, err error) {
+// invalid, as does a chosen CLI an agent could replace (RunnerExposed,
+// with tmpdir the run's TMPDIR): that is not a reason to fall back. paths
+// holds the real path of each chosen runner's executable that has one.
+func chooseRunners(wf *workflow.Workflow, path, tmpdir, home string) (runners, paths map[string]string, err error) {
 	for _, s := range wf.Stages {
 		if s.Type != workflow.TypeAgent {
 			continue
@@ -129,6 +151,9 @@ func chooseRunners(wf *workflow.Workflow, path, home string) (runners, paths map
 		}
 		runners[s.Agent] = chosen
 		if exe != "" {
+			if exe, err = RunnerExposed(chosen, exe, tmpdir, home); err != nil {
+				return nil, nil, invalidf("the workflow: agent %q: runner %q: %v", s.Agent, chosen, err)
+			}
 			if paths == nil {
 				paths = map[string]string{}
 			}

@@ -241,7 +241,9 @@ func within(path, dir string) bool {
 
 // runners reports each agent CLI: found by the rule `jackstay run` uses
 // (absolute PATH directories only, nothing inside the data directory),
-// then asked its version, which is set against the tested range.
+// failed when jackstay run would refuse it as one an agent could replace
+// (daemon.RunnerExposed), then asked its version, which is set against
+// the tested range.
 func (d *doctor) runners() {
 	d.installed = map[string]string{}
 	env := runner.ProbeEnv(d.c.env.Environ())
@@ -252,6 +254,11 @@ func (d *doctor) runners() {
 			d.add(doctorCheck{Name: r, Status: doctorWarn, Tested: &tv,
 				Detail: fmt.Sprintf("not installed: no %s in an absolute directory of PATH (relative entries are skipped)", r),
 				Fix:    fmt.Sprintf("install %s %s if a workflow uses it, or give its agents a fallback", r, tv)})
+			continue
+		}
+		if _, err := daemon.RunnerExposed(r, exe, d.c.env.Getenv("TMPDIR"), d.c.env.Home); err != nil {
+			d.add(doctorCheck{Name: r, Status: doctorFail, Path: exe, Tested: &tv,
+				Detail: "jackstay run refuses it: " + err.Error()})
 			continue
 		}
 		p, err := runner.ProbeVersion(d.ctx, r, exe, env)

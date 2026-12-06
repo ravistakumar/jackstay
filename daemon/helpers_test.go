@@ -56,6 +56,11 @@ const pidDir = ".test-pids"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
+	// The test's temporary directories (data directories, stand-ins, this
+	// binary) may lie under /tmp: no system temporary directory is
+	// refused here, in this process or a re-executed one. The run's own
+	// TMPDIR and data directory still are; runner's tests pin the list.
+	runner.SystemTempDirs = nil
 	// Every process Spawn starts, here or in a re-executed child, records
 	// its pid under its home.
 	onSpawn = recordPID

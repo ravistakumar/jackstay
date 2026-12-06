@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ravistakumar/jackstay/internal/claudestandin"
+	"github.com/ravistakumar/jackstay/internal/standin"
 	"github.com/ravistakumar/jackstay/runner"
 )
 
@@ -25,15 +26,11 @@ const wfClaude = `{"version": 1,
 ]}`
 
 // claudeBin returns a directory holding the stand-in claude: this test
-// binary, linked as "claude".
+// binary, installed as "claude" (resolved, as the run launches it).
 func claudeBin(t *testing.T) string {
 	t.Helper()
-	exe, err := os.Executable()
+	bin, err := standin.Install(t.TempDir(), "claude")
 	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	if err := os.Symlink(exe, filepath.Join(bin, "claude")); err != nil {
 		t.Fatal(err)
 	}
 	return bin

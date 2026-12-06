@@ -38,6 +38,11 @@ const envShimOnce = "JACKSTAY_CRASHTEST_SHIM_ONCE"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
+	// The test's temporary directories (data directories, stand-ins, this
+	// binary) may lie under /tmp: no system temporary directory is
+	// refused here, in this process or a re-executed one. The run's own
+	// TMPDIR and data directory still are; runner's tests pin the list.
+	runner.SystemTempDirs = nil
 	// The fake agent and the tool server it starts are reached by their
 	// first argument alone: a run's processes get the run's environment,
 	// which does not carry envMain.

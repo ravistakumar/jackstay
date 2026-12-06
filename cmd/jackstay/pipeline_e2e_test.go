@@ -109,14 +109,10 @@ func newPipeline(t *testing.T, scripts map[string]string) *pipeline {
 	for name, s := range scripts {
 		p.write(name, s)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := filepath.Join(tmp, "bin")
 	os.MkdirAll(bin, 0o755)
 	for _, name := range []string{"claude", "codex"} {
-		if err := os.Symlink(exe, filepath.Join(bin, name)); err != nil {
+		if _, err := standin.Install(bin, name); err != nil {
 			t.Fatal(err)
 		}
 	}

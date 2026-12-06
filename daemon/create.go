@@ -142,7 +142,7 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if p, ok := vars["PATH"]; ok {
 		vars["PATH"] = absolutePath(p)
 	}
-	runners, runnerPaths, err := chooseRunners(wf, vars["PATH"], home)
+	runners, runnerPaths, err := chooseRunners(wf, vars["PATH"], vars["TMPDIR"], home)
 	if err != nil {
 		return nil, err
 	}

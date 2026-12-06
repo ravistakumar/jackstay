@@ -88,7 +88,7 @@ func TestChooseRunners(t *testing.T) {
 			if tc.path == "." {
 				t.Chdir(withClaude)
 			}
-			got, paths, err := chooseRunners(wf(t, tc.runner, tc.fallback), tc.path, home)
+			got, paths, err := chooseRunners(wf(t, tc.runner, tc.fallback), tc.path, "", home)
 			if strings.Contains(tc.want, " ") {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("chooseRunners = %v, %v; want an error with %q", got, err, tc.want)
@@ -98,20 +98,31 @@ func TestChooseRunners(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, map[string]string{"rev": tc.want}) {
 				t.Fatalf("chooseRunners = %v, %v; want %s", got, err, tc.want)
 			}
-			// The executable is resolved once, to the first absolute
-			// match outside the data directory; the fake runner has none.
+			// The executable is resolved once, to the real path of the
+			// first absolute match outside the data directory; the fake
+			// runner has none.
 			wantPaths := map[string]string(nil)
 			switch tc.want {
 			case "claude":
-				wantPaths = map[string]string{"claude": filepath.Join(withClaude, "claude")}
+				wantPaths = map[string]string{"claude": realPath(t, filepath.Join(withClaude, "claude"))}
 			case "codex":
-				wantPaths = map[string]string{"codex": filepath.Join(withCodex, "codex")}
+				wantPaths = map[string]string{"codex": realPath(t, filepath.Join(withCodex, "codex"))}
 			}
 			if !reflect.DeepEqual(paths, wantPaths) {
 				t.Fatalf("paths %v, want %v", paths, wantPaths)
 			}
 		})
 	}
+}
+
+// realPath is p with its links resolved.
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func mustMkdirT(t *testing.T, dir string) {
@@ -141,7 +152,7 @@ func TestPrepareCreateClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(rc.Runners, map[string]string{"rev": "claude"}) ||
-		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"claude": filepath.Join(bin, "claude")}) {
+		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"claude": realPath(t, filepath.Join(bin, "claude"))}) {
 		t.Fatalf("runners %v, paths %v", rc.Runners, rc.RunnerPaths)
 	}
 	run, _ := engine.RunIDFor(cmdID)
@@ -172,7 +183,61 @@ func TestPrepareCreateCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(rc.Runners, map[string]string{"rev": "codex"}) ||
-		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"codex": filepath.Join(bin, "codex")}) {
+		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"codex": realPath(t, filepath.Join(bin, "codex"))}) {
 		t.Fatalf("runners %v, paths %v", rc.Runners, rc.RunnerPaths)
+	}
+}
+
+// A run launches the agent CLI by its real path, and refuses one that an
+// agent could replace: whose named path, a link on the way to it, or real
+// path lies in the run's TMPDIR or the data directory. The refusal names
+// the directory and is not a reason to fall back.
+func TestChooseRunnersRealPathAndExposure(t *testing.T) {
+	home, tmp := t.TempDir(), t.TempDir()
+	realTmp, _ := filepath.EvalSymlinks(tmp)
+	installed, _ := binWith(t, "claude")
+	realInstalled, _ := filepath.EvalSymlinks(filepath.Join(installed, "claude"))
+	// A version manager's link: bin/claude -> <installed>/claude.
+	linked := t.TempDir()
+	os.Symlink(filepath.Join(installed, "claude"), filepath.Join(linked, "claude"))
+	// One kept in the run's TMPDIR.
+	inTmp := filepath.Join(tmp, "bin")
+	mustMkdirT(t, inTmp)
+	os.WriteFile(filepath.Join(inTmp, "claude"), []byte("#!/bin/sh\n"), 0o755)
+	// A per-shell link under TMPDIR on the way: hop/claude -> <tmp>/shell/claude -> <installed>/claude.
+	mustMkdirT(t, filepath.Join(tmp, "shell"))
+	os.Symlink(filepath.Join(installed, "claude"), filepath.Join(tmp, "shell", "claude"))
+	hop := t.TempDir()
+	os.Symlink(filepath.Join(tmp, "shell", "claude"), filepath.Join(hop, "claude"))
+	wf := func(t *testing.T) *workflow.Workflow {
+		w, err := workflow.Parse("workflow", []byte(`{"version": 1, "agents": {"rev": {"runner": "claude", "fallback": "codex"}},
+  "stages": [{"id": "review", "type": "agent", "agent": "rev", "access": "read", "prompt": "builtin:review"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	withCodex, _ := binWith(t, "codex")
+	for _, tc := range []struct {
+		name, path string
+		want       string // the path journaled, or the error's text
+	}{
+		{"a plain file", installed, realInstalled},
+		{"a link, launched by its real path", linked, realInstalled},
+		{"in the run's TMPDIR", inTmp + ":" + withCodex, "claude " + filepath.Join(inTmp, "claude") + " lies in " + tmp},
+		{"through a link in the run's TMPDIR", hop + ":" + withCodex, "is reached through " + filepath.Join(realTmp, "shell", "claude") + ", which lies in " + realTmp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, paths, err := chooseRunners(wf(t), tc.path, tmp, home)
+			if !strings.HasPrefix(tc.want, "/") {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), `agent "rev": runner "claude"`) {
+					t.Fatalf("chooseRunners = %v, %v; want an error with %q", paths, err, tc.want)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(paths, map[string]string{"claude": tc.want}) {
+				t.Fatalf("chooseRunners = %v, %v; want %s", paths, err, tc.want)
+			}
+		})
 	}
 }

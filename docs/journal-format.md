@@ -180,7 +180,7 @@ readers take the ledger as it comes and ignore a record they cannot use.)
 | `daemon.started` | `{epoch, version, prev_clean, repaired}`; `prev_clean` is true when the ledger's last record was `daemon.stopped`; `repaired` is null or `{bytes, sha256, saved_as}` for a torn tail cut off the ledger | at every daemon start |
 | `daemon.stopping` | `{}`, with the command's cause and actor | when a `daemon.stop` command is accepted |
 | `daemon.stopped` | `{epoch}` | at a clean stop only |
-| `run.created` | `{run, genesis, workflow_digest, repo, base, created_by}`; `genesis` is the data of the run's genesis record; `created_by` is the command's actor | when a run is created |
+| `run.created` | `{run, genesis, genesis_actor, workflow_digest, repo, base, created_by}`; `genesis` is the data of the run's genesis record and `genesis_actor` its actor, so a genesis written by recovery has the same actor; `created_by` is the command's actor | when a run is created |
 | `run.anchored` | `{run, seq, hash}`: the run journal's head at that moment | after every `gate.decided`, and for every open run at daemon start |
 | `run.repaired` | `{run, bytes, sha256, saved_as}`: the torn tail cut off the run's journal, its SHA-256 and where it was kept | when a daemon opens a run with a torn tail |
 | `run.sealed` | `{run, last_seq, head, file_sha256, size}` | when a run is over (section 8) |

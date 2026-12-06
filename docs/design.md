@@ -279,7 +279,7 @@ Errors: `ErrCorrupt` (`*CorruptError{Seq, Offset, Reason}`), `ErrConflict`, `Err
 
 IDs inside a run are structural, so `Decide` stays pure: attempt `verify.2.a1`, effect `verify.2.commit`, gate `approve-spec.1`.
 
-Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping` `daemon.stopped{epoch}` `run.created{run, genesis, workflow_digest, repo, base, created_by}` `run.anchored{run, seq, hash}` `run.repaired{run, bytes, sha256, saved_as}` `run.sealed{run, last_seq, head, file_sha256, size}` `command.rejected{command, reason, code, run}`. The payloads below are those of `engine/event.go`; agent-only ones (session, progress, tool, parked, completed, budget) are written from M2.
+Ledger: `daemon.started{epoch, version, prev_clean, repaired}` `daemon.stopping` `daemon.stopped{epoch}` `run.created{run, genesis, genesis_actor, workflow_digest, repo, base, created_by}` `run.anchored{run, seq, hash}` `run.repaired{run, bytes, sha256, saved_as}` `run.sealed{run, last_seq, head, file_sha256, size}` `command.rejected{command, reason, code, run}`. The payloads below are those of `engine/event.go`; agent-only ones (session, progress, tool, parked, completed, budget) are written from M2.
 
 | Group | Run-journal events |
 |---|---|

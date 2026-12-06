@@ -285,6 +285,10 @@ func TestCrashDir(t *testing.T) {
 		if g.Type != "run.created" || g.Prev != lc.Hash || !bytes.Equal(g.Data, lg.Genesis) || g.Cause != lc.Cause {
 			t.Errorf("recovered genesis = %+v", g)
 		}
+		// The genesis has the creator's actor however the crash fell (M6).
+		if g.Actor != genesisDraft().Actor {
+			t.Errorf("recovered genesis actor = %+v, want %+v", g.Actor, genesisDraft().Actor)
+		}
 		verifyClean(t, home, run)
 	})
 	t.Run("seal_before_ledger", func(t *testing.T) {

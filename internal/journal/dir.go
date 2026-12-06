@@ -221,8 +221,13 @@ func (d *Dir) recoverRun(run string, lr *ledgerRun) error {
 			return nil
 		}
 		// The crash came after the ledger's run.created and before the
-		// genesis: write it from the ledger record.
-		g := Draft{Type: TypeRunCreated, Actor: SystemActor, Cause: lr.cause, Data: lr.genesis}
+		// genesis: write it from the ledger record, with the creator's
+		// actor (a ledger from before genesis_actor gives the system's).
+		actor := SystemActor
+		if lr.actor != nil {
+			actor = *lr.actor
+		}
+		g := Draft{Type: TypeRunCreated, Actor: actor, Cause: lr.cause, Data: lr.genesis}
 		if _, err := f.Append(0, g); err != nil {
 			f.Close()
 			return fmt.Errorf("journal: writing the genesis of run %s: %w", run, err)
@@ -301,6 +306,7 @@ func (d *Dir) CreateRun(run string, ledgerData map[string]any, genesis Draft) (*
 	}
 	fields["run"] = run
 	fields["genesis"] = data
+	fields["genesis_actor"] = genesis.Actor
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -680,6 +686,8 @@ type (
 	createdData struct {
 		Run     string          `json:"run"`
 		Genesis json.RawMessage `json:"genesis"`
+		// GenesisActor is the genesis record's actor.
+		GenesisActor *Actor `json:"genesis_actor,omitempty"`
 	}
 	anchorData struct {
 		Run  string `json:"run"`
@@ -730,6 +738,7 @@ type ledgerRun struct {
 	root    string          // hash of the ledger's run.created: the run's root
 	cause   string          // that record's cause
 	genesis json.RawMessage // the genesis data it carries
+	actor   *Actor          // the genesis actor it carries, if any
 	anchors []ledgerAnchor  // in ledger order
 	seal    *sealData
 	sealSeq uint64 // the ledger seq of run.sealed
@@ -782,7 +791,7 @@ func replayLedger(path string) (*ledgerState, error) {
 			if v.Run == "" || len(v.Genesis) == 0 || st.runs[v.Run] != nil {
 				return bad(errors.New("no run, no genesis, or a run created twice"))
 			}
-			st.runs[v.Run] = &ledgerRun{root: r.Hash, cause: r.Cause, genesis: v.Genesis}
+			st.runs[v.Run] = &ledgerRun{root: r.Hash, cause: r.Cause, genesis: v.Genesis, actor: v.GenesisActor}
 			st.order = append(st.order, v.Run)
 		case TypeRunAnchored:
 			var v anchorData

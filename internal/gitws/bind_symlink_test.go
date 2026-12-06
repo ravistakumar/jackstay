@@ -9,9 +9,10 @@ import (
 	"testing"
 )
 
-// rewriteGitdir does what the agent can: its worktree's administrative
-// directory is under the repository's .git, where its own git writes the index
-// and HEAD, so the gitdir file that registers the worktree is writable too.
+// rewriteGitdir does what an agent whose shell is not sandboxed can: its
+// worktree's administrative directory is under the repository's .git (a
+// sandboxed agent may not write there; the harness is the only committer),
+// so the gitdir file that registers the worktree is writable too.
 func rewriteGitdir(t *testing.T, r run, text string) (admin string) {
 	t.Helper()
 	admin = gitT(t, r.wt.Path, "rev-parse", "--path-format=absolute", "--git-dir")

@@ -595,7 +595,11 @@ func TestCommitCountsSubmoduleChangesWhateverTheUserIgnores(t *testing.T) {
 func TestCommitToleratesAgentCommits(t *testing.T) {
 	testEnv(t)
 	r := newRun(t)
-	// Commits the agent made itself are fine while HEAD still descends from the start.
+	// The harness is the only committer (the agent's sandbox denies writes to
+	// <common>), so a commit by anyone else is tampering; the descent check
+	// is what catches the harmful kind. One that still descends from the
+	// start is not refused here: the approval check (CheckGate) is what
+	// keeps it from riding past a gate.
 	writeFile(t, r.wt.Path, "agent.txt", "a\n")
 	gitT(t, r.wt.Path, "add", "-A")
 	gitT(t, r.wt.Path, "commit", "-q", "-m", "agent commit")

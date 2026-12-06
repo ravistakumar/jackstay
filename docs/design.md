@@ -185,7 +185,7 @@ A stage ends with an explicit `jackstay_complete`. A session that stops without 
 ### Workspace
 
 - One git worktree and branch (`jackstay/<slug>-<id>`) per run, created from the base commit. jackstay never touches your checkout, index or current branch.
-- The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage and effect, and the hash of the journal record that asked for the commit). Commits the agent makes itself are tolerated as long as the branch still descends from the stage's starting commit.
+- The harness commits at stage boundaries (you as author, jackstay as committer, trailers naming the run, stage and effect, and the hash of the journal record that asked for the commit). The harness is the only committer: the agent may read git (`status`, `diff`, `log`) but not stage or commit, since its sandbox denies writes to the repository's git directory (trust model); prompts say so. Before committing, the harness still requires the run branch to descend from the stage's starting commit, and fails the stage with `workspace_diverged` otherwise: a tamper check, not a licence for commits by anyone else.
 - A gate shows `base..head` and stores the patch; an approval names the head SHA and patch digest it saw (the decision echoes the manifest's digest) and is refused if the branch has moved: before the gate stage succeeds, a `gate_check` effect requires the run branch to be at the manifest's head and the worktree to hold nothing more, and otherwise fails the run as `workspace_diverged`. (The command handler cannot look at git without making `Decide` impure, so the check is an effect the approval triggers; nothing after the gate runs until it has passed.)
 - Checks are run by the harness, so a pass is the harness's observation, not the agent's claim.
 - Worktrees live under the data dir by default; `workspace.root: sibling` puts them beside the repo for projects that use relative paths such as `replace ../other`.
@@ -216,7 +216,7 @@ Locally, jackstay is tamper-evident, not tamper-proof. In M1–M2 an approval is
 
 The repository's git directory needs the same protection, because the harness runs git there with your rights:
 
-- The agent's sandbox MUST deny writes to the repository's `.git`: the common directory (its `config`, `objects/`, `refs/`, `logs/`) and the `worktrees/` administrative directories. Harness git trusts the repository's config, so that your own filters (git-lfs) and settings still apply.
+- The agent's sandbox MUST deny writes to the repository's `.git`: the common directory `<common>` (its `config`, `objects/`, `refs/`, `logs/`) and the `worktrees/<id>` administrative directories, the agent's own included. So the agent can read git but cannot stage or commit (not even `git status` can refresh its index); the harness is the only committer. Harness git trusts the repository's config, so that your own filters (git-lfs) and settings still apply.
 - An agent whose shell is not sandboxed can therefore plant a filter driver or other config there that runs code on the harness's next `git add`, or plant files that stall harness git (a FIFO, say). This is the same weakening as above, and the journal records the weaker mode.
 - Harness git on a run's worktree runs only after the attempt's whole process tree has exited (its `child.lock` is free): a process still running could swap a path for a symbolic link between git's check and its use.
 

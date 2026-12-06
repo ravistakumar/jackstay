@@ -63,8 +63,8 @@ func TestContextTool(t *testing.T) {
 	c.ok("jackstay_context", nil, &got)
 	want.Notes = append(want.Notes, Note{ID: "note-1", Stage: "review", Text: "chose B"})
 	want.Artifacts = append(want.Artifacts, Artifact{Name: "review", SHA256: sum([]byte("v2!")), Bytes: 3})
-	want.Answers = []Answer{{QuestionID: "q-4", Question: "A or B?", Answer: "B"}}
-	if ask.QuestionID != "q-4" {
+	want.Answers = []Answer{{QuestionID: "q-review.2.a1-4", Question: "A or B?", Answer: "B"}}
+	if ask.QuestionID != "q-review.2.a1-4" {
 		t.Fatalf("question id %q", ask.QuestionID)
 	}
 	if b1, b2 := mustJSON(got), mustJSON(want); b1 != b2 {
@@ -276,7 +276,7 @@ func TestAskHuman(t *testing.T) {
 	}()
 	var a askResult
 	c.ok("jackstay_ask_human", map[string]any{"question": "Go?", "options": []string{"yes", "no"}}, &a)
-	if a != (askResult{Status: "answered", Answer: "yes", QuestionID: "q-1"}) {
+	if a != (askResult{Status: "answered", Answer: "yes", QuestionID: "q-review.2.a1-1"}) {
 		t.Fatalf("%+v", a)
 	}
 	r := spooled(t, att)[0]
@@ -291,12 +291,12 @@ func TestAskHuman(t *testing.T) {
 	if d := time.Since(start); d < time.Second {
 		t.Fatalf("returned after %v", d)
 	}
-	if r2.IsError || string(r2.StructuredContent) != `{"status":"pending","question_id":"q-2"}` {
+	if r2.IsError || string(r2.StructuredContent) != `{"status":"pending","question_id":"q-review.2.a1-2"}` {
 		t.Fatalf("%s", r2.StructuredContent)
 	}
 	a = askResult{}
 	c.ok("jackstay_ask_human", map[string]any{"question": "Now?", "wait_seconds": 0}, &a)
-	if a != (askResult{Status: "pending", QuestionID: "q-3"}) {
+	if a != (askResult{Status: "pending", QuestionID: "q-review.2.a1-3"}) {
 		t.Fatalf("%+v", a)
 	}
 

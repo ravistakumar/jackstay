@@ -75,11 +75,24 @@ type Note struct {
 	Text  string `json:"text"`
 }
 
-// Answer is a person's answer to a question from jackstay_ask_human.
+// Answer is a person's answer to a question from jackstay_ask_human (or
+// to a blocked completion). QuestionID is the question_id the tool told
+// the agent (QuestionID); Gate, when the daemon lists the answer, is the
+// question gate's ID, as jackstay answer names it.
 type Answer struct {
 	QuestionID string `json:"question_id"`
+	Gate       string `json:"gate,omitempty"`
 	Question   string `json:"question"`
 	Answer     string `json:"answer"`
+}
+
+// QuestionID is the question_id of the question that tool call seq of
+// attempt attempt of visit visit of stage asked: "q-<stage>.<visit>.a<attempt>-<seq>",
+// such as q-implement.1.a1-3. It is the same in the tool's reply, in the
+// attempt's own jackstay_context and in the context of every later
+// attempt, so an agent told a question is pending finds its answer by it.
+func QuestionID(stage string, visit, attempt int, seq uint64) string {
+	return fmt.Sprintf("q-%s.%d.a%d-%d", stage, visit, attempt, seq)
 }
 
 // ReadContext reads the context file of the attempt directory att. A

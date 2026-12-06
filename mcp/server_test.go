@@ -281,7 +281,7 @@ func TestConcurrentAsk(t *testing.T) {
 	var a askResult
 	cr := decodeCall(t, r)
 	json.Unmarshal(cr.StructuredContent, &a)
-	if cr.IsError || a != (askResult{Status: "answered", Answer: "the first", QuestionID: "q-1"}) {
+	if cr.IsError || a != (askResult{Status: "answered", Answer: "the first", QuestionID: "q-review.2.a1-1"}) {
 		t.Fatalf("answer: %s", r.line)
 	}
 }

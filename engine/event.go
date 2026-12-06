@@ -425,9 +425,12 @@ type AgentContext struct {
 }
 
 // QuestionAnswer is a person's answer to a question gate of a stage
-// visit: QuestionID is the gate's ID, Question its prompt.
+// visit: QuestionID is the question_id the tool server told the agent
+// (mcp.QuestionID of the asking attempt and call), Gate the gate's ID,
+// Question its prompt.
 type QuestionAnswer struct {
 	QuestionID string
+	Gate       string
 	Question   string
 	Answer     string
 }

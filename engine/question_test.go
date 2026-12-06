@@ -73,7 +73,7 @@ func TestQuestionAnsweredWhileWaiting(t *testing.T) {
 		t.Fatalf("answer %s", got)
 	}
 	c := agentContext(m.s, "spec", 1)
-	if len(c.Answers) != 1 || c.Answers[0] != (QuestionAnswer{QuestionID: "spec.1.q1", Question: "A or B?", Answer: "B"}) {
+	if len(c.Answers) != 1 || c.Answers[0] != (QuestionAnswer{QuestionID: "q-spec.1.a1-1", Gate: "spec.1.q1", Question: "A or B?", Answer: "B"}) {
 		t.Fatalf("context answers %+v", c.Answers)
 	}
 	// The call was answered in the turn, so the clean end that follows

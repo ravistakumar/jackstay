@@ -86,7 +86,7 @@ func (s *server) callTool(ctx context.Context, name, callID string, args json.Ra
 	case ToolNote:
 		o = s.toolNote(callID, args)
 	case ToolAskHuman:
-		o = s.toolAskHuman(ctx, callID, args)
+		o = s.toolAskHuman(ctx, c, callID, args)
 	case ToolComplete:
 		o = s.toolComplete(c, callID, args)
 	}
@@ -266,7 +266,7 @@ func (s *server) toolContext(c Context, args json.RawMessage) outcome {
 			continue
 		}
 		if ans, err := replyAnswer(rep); err == nil {
-			c.Answers = append(c.Answers, Answer{QuestionID: fmt.Sprintf("q-%d", r.Seq), Question: o.questions[r.Seq], Answer: ans})
+			c.Answers = append(c.Answers, Answer{QuestionID: QuestionID(c.Stage, c.Visit, c.Attempt, uint64(r.Seq)), Question: o.questions[r.Seq], Answer: ans})
 		}
 	}
 	// Lists as [] rather than null, for the model's sake.
@@ -444,7 +444,7 @@ type askResult struct {
 	QuestionID string `json:"question_id"`
 }
 
-func (s *server) toolAskHuman(ctx context.Context, callID string, args json.RawMessage) outcome {
+func (s *server) toolAskHuman(ctx context.Context, c Context, callID string, args json.RawMessage) outcome {
 	var a askArgs
 	if err := decodeArgs(args, &a, "question", "options", "wait_seconds"); err != nil {
 		return failed("%v", err)
@@ -485,7 +485,7 @@ func (s *server) toolAskHuman(ctx context.Context, callID string, args json.RawM
 	if err != nil {
 		return failed("the call could not be recorded: %v", err)
 	}
-	qid := fmt.Sprintf("q-%d", seq)
+	qid := QuestionID(c.Stage, c.Visit, c.Attempt, uint64(seq))
 	tick := time.NewTicker(askPoll)
 	defer tick.Stop()
 	for {

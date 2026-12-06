@@ -349,7 +349,7 @@ func TestAnswerToolReachesTheToolServer(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(r.Result.StructuredContent); got != `{"status":"answered","answer":"yes, ship it","question_id":"q-1"}` {
+		if got := string(r.Result.StructuredContent); got != `{"status":"answered","answer":"yes, ship it","question_id":"q-build.1.a1-1"}` {
 			t.Fatalf("the tool server answered %s", line)
 		}
 	case <-time.After(20 * time.Second):

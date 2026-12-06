@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,8 +96,25 @@ func TestEndToEndQuestionParkedThenResumed(t *testing.T) {
 	if !strings.Contains(prompt, "Question: What should the file say?") || !strings.Contains(prompt, "Answer: say hello") {
 		t.Fatalf("a2's prompt.md:\n%s", prompt)
 	}
-	if ctx := attemptFile(t, home, run, "implement.1.2", "context.json"); !strings.Contains(ctx, "say hello") {
-		t.Fatalf("a2's context.json lacks the answer:\n%s", ctx)
+	// a1 was told its question is pending as q-implement.1.a1-1; a2's
+	// context.json answers it under the same ID.
+	if events := attemptFile(t, home, run, "implement.1.1", "stdout.log"); !strings.Contains(events, "pending") ||
+		!strings.Contains(events, "q-implement.1.a1-1") {
+		t.Fatalf("a1 was not told its question ID:\n%s", events)
+	}
+	var ctx struct {
+		Answers []struct {
+			QuestionID string `json:"question_id"`
+			Gate       string `json:"gate"`
+			Answer     string `json:"answer"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal([]byte(attemptFile(t, home, run, "implement.1.2", "context.json")), &ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctx.Answers) != 1 || ctx.Answers[0].QuestionID != "q-implement.1.a1-1" || ctx.Answers[0].Gate != "implement.1.q1" ||
+		ctx.Answers[0].Answer != "say hello" {
+		t.Fatalf("a2's context.json answers %+v", ctx.Answers)
 	}
 	_, log, _ := jackstay(t, home, repo, nil, "log", run)
 	if strings.Contains(log, "nudge") {

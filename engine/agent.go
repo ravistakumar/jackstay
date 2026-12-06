@@ -518,7 +518,8 @@ func agentContext(s RunState, stage string, visit int) *AgentContext {
 	c := &AgentContext{Intent: s.Created.Intent, Notes: slices.Clone(s.Notes)}
 	for _, g := range visitGatesOf(s, stage, visit, GateQuestion) {
 		if g.Status == GateStatusDecided {
-			c.Answers = append(c.Answers, QuestionAnswer{QuestionID: g.ID, Question: g.Prompt, Answer: g.Choice})
+			c.Answers = append(c.Answers, QuestionAnswer{QuestionID: mcp.QuestionID(g.Stage, g.Visit, g.Attempt, g.OutSeq),
+				Gate: g.ID, Question: g.Prompt, Answer: g.Choice})
 		}
 	}
 	return c

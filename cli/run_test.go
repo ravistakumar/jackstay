@@ -51,6 +51,11 @@ func TestRunRefusals(t *testing.T) {
 	gitT(t, empty, "init", "-q", "-b", "main", "--template=")
 	noWF := initRepo(t, "")
 	badWF := initRepo(t, `{"version": 1, "stages": []}`)
+	// A workflow file committed as a symbolic link (to /dev/zero, or a
+	// private file) is refused, not followed.
+	linkWF := initRepo(t, "")
+	os.MkdirAll(filepath.Join(linkWF, ".jackstay"), 0o755)
+	os.Symlink("/dev/zero", filepath.Join(linkWF, ".jackstay", "workflow.json"))
 	for _, c := range []struct {
 		name, dir string
 		args      []string
@@ -61,6 +66,7 @@ func TestRunRefusals(t *testing.T) {
 		{"no commits", empty, []string{"run", "x"}, 1, "no commits"},
 		{"no workflow", noWF, []string{"run", "x"}, 1, ".jackstay/workflow.json"},
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},
+		{"linked workflow", linkWF, []string{"run", "x"}, 1, "symbolic link"},
 		{"missing --workflow file", noWF, []string{"run", "--workflow", "nope.json", "x"}, 1, "nope.json"},
 		{"no intent", noWF, []string{"run"}, 2, "usage"},
 	} {

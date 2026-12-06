@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/engine/effects"
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
@@ -160,7 +160,7 @@ func attemptsInOrder(s engine.RunState) []engine.Attempt {
 // fileTail returns the last lines of the file at path, or "" if it cannot
 // be read.
 func fileTail(path string) string {
-	f, err := os.Open(path)
+	f, _, err := fsread.Open(path)
 	if err != nil {
 		return ""
 	}
@@ -184,23 +184,13 @@ func lastLines(s string) string {
 	return strings.Join(lines, "")
 }
 
-// tail returns the last lines of the blob ref cites, or why it cannot.
+// tail returns the last lines of the blob ref cites, or why it cannot. The
+// lines are from the same read that checked the blob.
 func tail(blobs *blob.Store, ref blob.Ref) (text, problem string) {
-	if err := blobs.Check(ref); err != nil {
-		if errors.Is(err, blob.ErrMissing) {
-			return "", fmt.Sprintf("missing (blob %s was deleted)", ref.SHA256)
-		}
-		return "", err.Error()
+	b, err := blobs.ReadChecked(ref, tailBytes)
+	if errors.Is(err, blob.ErrMissing) {
+		return "", fmt.Sprintf("missing (blob %s was deleted)", ref.SHA256)
 	}
-	f, err := blobs.Open(ref.SHA256)
-	if err != nil {
-		return "", err.Error()
-	}
-	defer f.Close()
-	if ref.Size > tailBytes {
-		f.Seek(ref.Size-tailBytes, io.SeekStart)
-	}
-	b, err := io.ReadAll(f)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -208,17 +198,9 @@ func tail(blobs *blob.Store, ref blob.Ref) (text, problem string) {
 }
 
 // readBlob returns the bytes of the blob ref cites, checked against its
-// digest.
+// digest in the same read.
 func readBlob(blobs *blob.Store, ref blob.Ref) ([]byte, error) {
-	if err := blobs.Check(ref); err != nil {
-		return nil, err
-	}
-	f, err := blobs.Open(ref.SHA256)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
+	return blobs.ReadChecked(ref, 0)
 }
 
 // gateMaterial returns the manifest of gate id in s and its patch (nil if

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -198,10 +199,17 @@ func writeTemp(dir, name string, v any) (string, error) {
 	return f.Name(), nil
 }
 
+// maxJSON bounds what ReadJSON reads. The largest of these files,
+// launch.json and env.json, come from a command under the inbox's 1 MiB
+// limit.
+const maxJSON = 4 << 20
+
 // ReadJSON decodes the JSON file at path into v. A missing file gives an
-// error that matches fs.ErrNotExist.
+// error that matches fs.ErrNotExist. The file must be a regular file, not a
+// symbolic link or a FIFO, of at most 4 MiB: a process in the attempt can
+// write the attempt directory.
 func ReadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+	b, err := fsread.Read(path, maxJSON)
 	if err != nil {
 		return fmt.Errorf("shim: reading %s: %w", path, err)
 	}

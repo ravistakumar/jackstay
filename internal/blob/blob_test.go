@@ -194,3 +194,35 @@ func TestPutOfAnExistingBlobSyncsItsDirectory(t *testing.T) {
 		t.Errorf("directories synced = %v, want %s", synced, dir)
 	}
 }
+
+// ReadChecked returns what it hashed, in one read: the bytes it returns are
+// the bytes it checked, so a file swapped after a check cannot be passed off
+// as checked.
+func TestReadChecked(t *testing.T) {
+	s := New(t.TempDir())
+	ref, err := s.PutBytes([]byte("line 1\nline 2\nline 3\n"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := s.ReadChecked(ref, 0); err != nil || string(b) != "line 1\nline 2\nline 3\n" {
+		t.Fatalf("ReadChecked(all) = %q, %v", b, err)
+	}
+	if b, err := s.ReadChecked(ref, 7); err != nil || string(b) != "line 3\n" {
+		t.Fatalf("ReadChecked(tail 7) = %q, %v", b, err)
+	}
+	p := s.Path(ref.SHA256)
+	os.Chmod(p, 0o600)
+	if err := os.WriteFile(p, []byte("line 1\nline 2\nline X\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := s.ReadChecked(ref, 0); !errors.Is(err, ErrMismatch) || b != nil {
+		t.Fatalf("ReadChecked of a changed blob = %q, %v, want ErrMismatch and nothing", b, err)
+	}
+	empty, _ := s.PutBytes(nil, "text/plain")
+	if b, err := s.ReadChecked(empty, 0); err != nil || b == nil || len(b) != 0 {
+		t.Fatalf("ReadChecked of an empty blob = %#v, %v, want an empty slice", b, err)
+	}
+	if _, err := s.ReadChecked(Ref{SHA256: strings.Repeat("0", 64)}, 0); !errors.Is(err, ErrMissing) {
+		t.Fatalf("ReadChecked of a missing blob = %v, want ErrMissing", err)
+	}
+}

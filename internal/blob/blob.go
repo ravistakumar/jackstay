@@ -164,6 +164,50 @@ func (s *Store) Check(ref Ref) error {
 	return nil
 }
 
+// ReadChecked returns the content of the blob ref cites, or with tail > 0
+// only its last tail bytes, after checking the whole of it against ref's
+// digest and size in the same read: what it returns is what it checked.
+// A blob that does not match gives an error matching ErrMismatch and no
+// bytes.
+func (s *Store) ReadChecked(ref Ref, tail int64) ([]byte, error) {
+	f, err := s.Open(ref.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	var keep []byte
+	buf := make([]byte, 64<<10)
+	var n int64
+	for {
+		k, err := f.Read(buf)
+		if k > 0 {
+			h.Write(buf[:k])
+			n += int64(k)
+			keep = append(keep, buf[:k]...)
+			if tail > 0 && int64(len(keep)) > 2*tail+int64(len(buf)) {
+				keep = append(keep[:0:0], keep[int64(len(keep))-tail:]...)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("blob: reading %s: %w", ref.SHA256, err)
+		}
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != ref.SHA256 || n != ref.Size {
+		return nil, fmt.Errorf("%w: %s holds %d bytes with SHA-256 %s, want %d bytes", ErrMismatch, s.Path(ref.SHA256), n, got, ref.Size)
+	}
+	if tail > 0 && int64(len(keep)) > tail {
+		keep = keep[int64(len(keep))-tail:]
+	}
+	if keep == nil {
+		keep = []byte{} // an empty blob is content, not none
+	}
+	return keep, nil
+}
+
 // mkdirs makes dir and its parents (mode 0700), and fsyncs the parent of
 // each directory it creates, so that the new directory survives a crash.
 func mkdirs(dir string) error {

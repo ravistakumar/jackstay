@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
@@ -83,11 +84,15 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 		return nil
 	}
 	var r io.Reader = strings.NewReader("")
-	f, err := os.Open(filepath.Join(dir, shim.StdoutFile))
+	// The step can replace its stdout.log: a link or a FIFO is not followed
+	// into the blob store, and the output is recorded as empty.
+	f, _, err := fsread.Open(filepath.Join(dir, shim.StdoutFile))
 	switch {
 	case err == nil:
 		defer f.Close()
 		r = f
+	case errors.Is(err, fsread.ErrNotRegular):
+		s.opt.Logf("supervisor: %s: the output is not stored: %v", filepath.Base(dir), err)
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("supervisor: %w", err)
 	}

@@ -525,3 +525,31 @@ func TestReadJSONMissing(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 }
+
+// An attempt file that is a FIFO or a symbolic link is refused, and reading
+// it never blocks: a process in the attempt can put either there.
+func TestReadJSONRefusesAFIFOAndALink(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, ExitFile)
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	done := make(chan error, 1)
+	go func() { var e Exit; done <- ReadJSON(fifo, &e) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("ReadJSON of a FIFO succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadJSON blocked on a FIFO")
+	}
+	target := filepath.Join(dir, "target.json")
+	os.WriteFile(target, []byte(`{"exit_code":0}`), 0o600)
+	link := filepath.Join(dir, StartedFile)
+	os.Symlink(target, link)
+	var e Exit
+	if err := ReadJSON(link, &e); err == nil {
+		t.Fatal("ReadJSON followed a symbolic link")
+	}
+}

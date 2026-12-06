@@ -4,13 +4,13 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/workflow"
 )
@@ -18,6 +18,10 @@ import (
 // DefaultWorkflow is where `run` looks for the workflow, under the
 // repository's root.
 const DefaultWorkflow = ".jackstay/workflow.json"
+
+// maxWorkflow bounds the workflow file run reads: it travels in a command,
+// which the inbox caps at 1 MiB anyway.
+const maxWorkflow = 1 << 20
 
 // allowEnv is the environment every run captures: the variables a shell
 // command needs to behave as it does in the caller's shell. LC_* is
@@ -72,10 +76,18 @@ func runCmd(c *cmd, args []string) int {
 	path := *wfPath
 	if path == "" {
 		path = filepath.Join(root, DefaultWorkflow)
-	} else if !filepath.IsAbs(path) {
-		path = filepath.Join(c.env.Dir, path)
+	} else {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(c.env.Dir, path)
+		}
+		// A file you name may be reached through a link; the repository's
+		// own may not (a hostile repository could link it to /dev/zero or a
+		// private file).
+		if p, err := filepath.EvalSymlinks(path); err == nil {
+			path = p
+		}
 	}
-	src, err := os.ReadFile(path)
+	src, err := fsread.Read(path, maxWorkflow)
 	if errors.Is(err, fs.ErrNotExist) && *wfPath == "" {
 		return c.fail("no workflow: %s does not exist (write one, or pass --workflow FILE)", path)
 	} else if err != nil {

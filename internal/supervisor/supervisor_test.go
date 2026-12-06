@@ -674,3 +674,25 @@ func TestLaunchTwiceStartsOneShim(t *testing.T) {
 		t.Fatalf("started %d shims, want 1", starts)
 	}
 }
+
+// A step that replaces its stdout.log with a link to another file does not
+// get that file copied into the blob store as its output.
+func TestStdoutLinkIsNotFollowed(t *testing.T) {
+	s, home := newSupervisor(t)
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("do not copy me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(AttemptDir(home, ref), shim.StdoutFile)
+	var k sink
+	if err := s.StartAttempt(context.Background(), ref, cmdSpec(t.TempDir(), "rm "+out+" && ln -s "+secret+" "+out), &k); err != nil {
+		t.Fatal(err)
+	}
+	end := k.last(t)
+	if end.Kind != engine.ObsExited {
+		t.Fatalf("end = %+v", end)
+	}
+	if end.Stdout != nil && end.Stdout.Size == int64(len("do not copy me\n")) {
+		t.Fatal("the link's target was stored as the step's output")
+	}
+}

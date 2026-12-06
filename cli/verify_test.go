@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/engine/effects"
 	"github.com/ravistakumar/jackstay/engine/enginetest"
@@ -621,5 +622,103 @@ func TestBranchGoneOnlyOnExit1(t *testing.T) {
 	}
 	if gone, gerr := branchGone(nil); gone || gerr != nil {
 		t.Fatalf("present: gone=%v err=%v", gone, gerr)
+	}
+}
+
+// wfAgentBlobs is a run with agent stages that stores what an agent run
+// stores: the prompts and scripts, preambles, an artifact, a note, a
+// command's failing output fed back to the agent (feedback), a resume
+// prompt (a nudge after a stage that stopped without completing) and each
+// attempt's output. It ends failed (the idle stage is nudged once, then
+// fails), which verify checks like any other run.
+const wfAgentBlobs = `{"version": 1,
+  "env": {"pass": ["JACKSTAY_CLI_TEST_MAIN"]},
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
+  "stages": [
+    {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["spec"]},
+    {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "builtin:implement"},
+    {"id": "verify", "type": "command", "run": ["test -f .passed || { touch .passed; echo not yet; exit 1; }"], "on_fail": "implement", "max_loops": 2},
+    {"id": "idle", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:review"}
+]}`
+
+var agentBlobScripts = map[string]string{
+	"spec.json": `[
+  {"tool": {"name": "jackstay_artifact_write", "args": {"name": "spec", "content": "the plan\n"}}},
+  {"tool": {"name": "jackstay_note", "args": {"text": "remember this"}}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "wrote the spec"}}}
+]`,
+	"implement.json": `[
+  {"write_file": {"path": "impl.txt", "content": "done\n"}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "implemented"}}}
+]`,
+	"idle.json": `[]`,
+}
+
+// Every blob an agent run stores is cited by a record verify checks: a
+// changed byte in any of them fails verify, naming the blob. (The
+// command-only run of TestVerifyEveryBlobField stores none of the agent
+// stages' blobs.)
+func TestVerifyEveryBlobOfAnAgentRun(t *testing.T) {
+	f := &fixture{home: newHome(t), repo: initRepo(t, wfAgentBlobs)}
+	if err := os.MkdirAll(filepath.Join(f.repo, ".jackstay", "fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range agentBlobScripts {
+		if err := os.WriteFile(filepath.Join(f.repo, ".jackstay", "fake", name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitT(t, f.repo, "add", "-A")
+	gitT(t, f.repo, "commit", "-q", "-m", "scripts")
+	f.env, _, _ = testEnv(t, f.home, f.repo)
+	environ := f.env.Environ
+	f.env.Environ = func() []string { return append(environ(), envTestMain+"=1") }
+	// Resumes after the first are not waited for.
+	f.d = startDaemon(t, f.home, func(o *daemon.Options) {
+		o.Retry = engine.RetryPolicy{Backoff: []time.Duration{10 * time.Millisecond}, LimitWait: 10 * time.Millisecond, LimitMax: 10 * time.Millisecond}
+	})
+	r := cliRun(t, f.env, "run", "--detach", "Build it")
+	if r.code != 0 {
+		t.Fatalf("run: %+v", r)
+	}
+	f.run = strings.Fields(r.out)[0]
+	eventually(t, 60*time.Second, "the run to fail", func() bool {
+		v, err := loadRun(f.home, f.run)
+		return err == nil && v.State.Status == engine.StatusFailed
+	})
+	f.d.stop(t)
+	journal := string(fileBytes(runPath(f.home, f.run)))
+	for _, want := range []string{`"feedback":"`, `"resume_prompt":"`, `"preamble":"`, `"type":"artifact.recorded"`} {
+		if !strings.Contains(journal, want) {
+			t.Fatalf("the run stored no %s:\n%s", want, journal)
+		}
+	}
+	var paths []string
+	filepath.WalkDir(filepath.Join(f.home, "blobs", "sha256"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 {
+		t.Fatalf("verify: %+v", r)
+	}
+	for _, p := range paths {
+		orig, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := slices.Clone(orig)
+		bad[len(bad)-1] ^= 1
+		os.Chmod(p, 0o644)
+		os.WriteFile(p, bad, 0o644)
+		r := cliRun(t, f.env, "verify", f.run)
+		if r.code != 1 || !strings.Contains(r.out, "FAIL") || !strings.Contains(r.out, filepath.Base(p)) {
+			t.Errorf("blob %s changed, but verify does not say so: %+v", filepath.Base(p), r)
+		}
+		os.WriteFile(p, orig, 0o644)
+	}
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 || !strings.Contains(r.out, fmt.Sprintf("%d blobs", len(paths))) {
+		t.Fatalf("restored (%d blobs): %+v", len(paths), r)
 	}
 }

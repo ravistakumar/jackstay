@@ -335,16 +335,20 @@ type inProc struct {
 
 // startDaemon runs daemon.Run for home in a goroutine until stop or the
 // end of the test.
-func startDaemon(t *testing.T, home string) *inProc {
+func startDaemon(t *testing.T, home string, mods ...func(*daemon.Options)) *inProc {
 	t.Helper()
 	exe, _ := os.Executable()
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &inProc{cancel: cancel, done: make(chan error, 1)}
+	opt := daemon.Options{
+		Home: home, Exe: exe, Version: "test", Poll: 20 * time.Millisecond,
+		IdleAfter: time.Hour, NoSync: true, Logf: t.Logf,
+	}
+	for _, m := range mods {
+		m(&opt)
+	}
 	go func() {
-		p.done <- daemon.Run(ctx, daemon.Options{
-			Home: home, Exe: exe, Version: "test", Poll: 20 * time.Millisecond,
-			IdleAfter: time.Hour, NoSync: true, Logf: t.Logf,
-		})
+		p.done <- daemon.Run(ctx, opt)
 	}()
 	t.Cleanup(func() { p.stop(t) })
 	eventually(t, 10*time.Second, "the daemon to finish starting", func() bool {

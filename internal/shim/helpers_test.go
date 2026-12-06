@@ -3,6 +3,7 @@ package shim
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,6 +52,7 @@ func fakeJackstay(args []string) int {
 		if err := os.WriteFile(filepath.Join(home, "daemon-started"), []byte(home), 0o600); err != nil {
 			return 1
 		}
+		fmt.Fprintln(os.Stderr, "fake daemon: started")
 		return 0
 	}
 	return 2

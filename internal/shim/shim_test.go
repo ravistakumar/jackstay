@@ -438,6 +438,11 @@ func TestDefaultStartDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 5*time.Second, "daemon started", func() bool { return readFile(t, filepath.Join(home, "daemon-started")) == home })
+	// A daemon the shim restarts logs where any other daemon does: lines it
+	// writes must not vanish into /dev/null.
+	waitFor(t, 5*time.Second, "daemon.log", func() bool {
+		return readFile(t, filepath.Join(home, "daemon.log")) == "fake daemon: started\n"
+	})
 }
 
 func TestBackoff(t *testing.T) {

@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/shim"
 )
 
 // LogFile is the file under the data directory a spawned daemon's output is
-// appended to.
-const LogFile = "daemon.log"
+// appended to, whether the CLI or a shim started it.
+const LogFile = shim.DaemonLogFile
 
 // ErrFile is the file under the data directory where a daemon whose start
 // failed writes why.

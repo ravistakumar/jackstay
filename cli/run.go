@@ -100,7 +100,8 @@ func runCmd(c *cmd, args []string) int {
 	if err != nil {
 		return c.fail("the workflow: %v", err)
 	}
-	if err := checkPrompts(root, wf); err != nil {
+	files, err := collectFiles(root, wf)
+	if err != nil {
 		return c.fail("the workflow: %v", err)
 	}
 	format := daemon.FormatJSON
@@ -108,7 +109,7 @@ func runCmd(c *cmd, args []string) int {
 		format = daemon.FormatYAML
 	}
 	m, reply, code := c.send(engine.CmdRunCreate, "", daemon.CreateArgs{
-		Repo: root, Intent: intent, Workflow: src, Format: format, Env: captureEnv(c.env.Environ(), wf),
+		Repo: root, Intent: intent, Workflow: src, Format: format, Env: captureEnv(c.env.Environ(), wf), Files: files,
 	})
 	run, _ := engine.RunIDFor(m.ID)
 	if reply == nil {
@@ -152,29 +153,6 @@ func repoRoot(c *cmd) (string, int) {
 
 // sortedKeys returns m's keys in order.
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
-
-// checkPrompts checks that every prompt file wf names is a regular file
-// under <root>/.jackstay/, reached without a symbolic link: .jackstay and
-// the directories below it are links in a hostile repository as easily as
-// the file is.
-func checkPrompts(root string, wf *workflow.Workflow) error {
-	for _, p := range wf.PromptFiles() {
-		stage := ""
-		for _, s := range wf.Stages {
-			if s.Type == workflow.TypeAgent && s.Prompt == p {
-				stage = s.ID
-				break
-			}
-		}
-		path := filepath.Join(root, ".jackstay", filepath.FromSlash(p))
-		if err := regularUnder(root, path); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("stage %q: prompt %s: %s does not exist", stage, p, path)
-		} else if err != nil {
-			return fmt.Errorf("stage %q: prompt %s: %w", stage, p, err)
-		}
-	}
-	return nil
-}
 
 // regularUnder checks that path, below dir, is a regular file and that no
 // directory between dir and it is a symbolic link.

@@ -52,7 +52,7 @@ func assertInitWrote(t *testing.T, root string, checks workflow.Checks) {
 	if err != nil {
 		t.Fatalf("the workflow init wrote: %v", err)
 	}
-	if err := checkPrompts(root, wf); err != nil {
+	if _, err := collectFiles(root, wf); err != nil {
 		t.Errorf("the workflow init wrote fails run's prompt check: %v", err)
 	}
 	_, i, _ := wf.Stage("verify")

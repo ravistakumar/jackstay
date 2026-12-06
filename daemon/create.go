@@ -36,6 +36,11 @@ type CreateArgs struct {
 	Format string `json:"format,omitempty"`
 	// Env is the environment the CLI captured for the run's children.
 	Env CreateEnv `json:"env"`
+	// Files are the prompt files and fake agent scripts the workflow
+	// names, by their slash-separated path under .jackstay/, as the CLI
+	// read them (base64 in JSON). The daemon stores each as a blob: a run
+	// never reads them from the repository again.
+	Files map[string][]byte `json:"files,omitempty"`
 }
 
 // CreateEnv is the environment captured for a run.

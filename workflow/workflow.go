@@ -133,6 +133,12 @@ type Agent struct {
 	// Fallback is another runner to use when Runner is not installed, or
 	// empty.
 	Fallback string `json:"fallback,omitempty"`
+	// Scripts is the directory, a slash-separated path relative to
+	// .jackstay/, that holds the fake agent's scripts: set when Runner or
+	// Fallback is [RunnerFake], and only then. The script for an attempt is
+	// the first that exists of <stage>.<visit>.<n>.json,
+	// <stage>.<visit>.json and <stage>.json in it.
+	Scripts string `json:"scripts,omitempty"`
 }
 
 // Shell is the allow-list an agent's shell is held to where the agent cannot
@@ -275,4 +281,17 @@ func (w *Workflow) PromptFiles() []string {
 		}
 	}
 	return files
+}
+
+// ScriptDirs returns the scripts directories of the workflow's agents, as
+// written (relative to .jackstay/), each once, sorted.
+func (w *Workflow) ScriptDirs() []string {
+	var dirs []string
+	for _, a := range w.Agents {
+		if a.Scripts != "" && !slices.Contains(dirs, a.Scripts) {
+			dirs = append(dirs, a.Scripts)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
 }

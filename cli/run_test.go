@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -66,6 +68,7 @@ func TestRunRefusals(t *testing.T) {
 	os.MkdirAll(filepath.Join(linkPrompt, ".jackstay", "prompts"), 0o755)
 	os.WriteFile(filepath.Join(linkPrompt, "elsewhere.md"), []byte("Review.\n"), 0o644)
 	os.Symlink(filepath.Join(linkPrompt, "elsewhere.md"), filepath.Join(linkPrompt, ".jackstay", "prompts", "review.md"))
+	noScripts := initRepoFile(t, "workflow.yaml", wfFakeYAML)
 	for _, c := range []struct {
 		name, dir string
 		args      []string
@@ -82,6 +85,7 @@ func TestRunRefusals(t *testing.T) {
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},
 		{"linked workflow", linkWF, []string{"run", "x"}, 1, "symbolic link"},
 		{"missing prompt file", noPrompt, []string{"run", "x"}, 1, `stage "review": prompt prompts/review.md: ` + filepath.Join(noPrompt, ".jackstay", "prompts", "review.md") + " does not exist"},
+		{"missing scripts", noScripts, []string{"run", "x"}, 1, `agent "bot": scripts fake: ` + filepath.Join(noScripts, ".jackstay", "fake") + " does not exist"},
 		{"linked prompt file", linkPrompt, []string{"run", "x"}, 1, `stage "review": prompt prompts/review.md: ` + filepath.Join(linkPrompt, ".jackstay", "prompts", "review.md") + " is a symbolic link"},
 		{"missing --workflow file", noWF, []string{"run", "--workflow", "nope.json", "x"}, 1, "nope.json"},
 		{"no intent", noWF, []string{"run"}, 2, "usage"},
@@ -147,9 +151,10 @@ func designExampleBuiltin(t *testing.T) string {
 	return doc
 }
 
-// checkPrompts accepts built-in prompts and regular files under .jackstay/,
-// and refuses a missing file or a symbolic link anywhere on the way.
-func TestCheckPrompts(t *testing.T) {
+// collectFiles reads every prompt file and every fake agent's script under
+// .jackstay/, accepts built-in prompts, and refuses a missing file, a
+// symbolic link anywhere on the way, and anything too large to send.
+func TestCollectFiles(t *testing.T) {
 	parse := func(src string) *workflow.Workflow {
 		t.Helper()
 		wf, err := workflow.Parse("wf.yaml", []byte(src))
@@ -159,31 +164,101 @@ func TestCheckPrompts(t *testing.T) {
 		return wf
 	}
 	root := t.TempDir()
-	if err := checkPrompts(root, parse(designExampleBuiltin(t))); err != nil {
-		t.Errorf("built-in prompts: %v", err)
+	if files, err := collectFiles(root, parse(designExampleBuiltin(t))); err != nil || len(files) != 0 {
+		t.Errorf("built-in prompts: %v %v", files, err)
 	}
 	wf := parse(wfAgentYAML)
 	prompt := filepath.Join(root, ".jackstay", "prompts", "review.md")
-	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), `stage "review": prompt prompts/review.md: `+prompt+" does not exist") {
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), `stage "review": prompt prompts/review.md: `+prompt+" does not exist") {
 		t.Errorf("missing prompt: %v", err)
 	}
 	os.MkdirAll(filepath.Dir(prompt), 0o755)
 	os.WriteFile(prompt, []byte("Review.\n"), 0o644)
-	if err := checkPrompts(root, wf); err != nil {
-		t.Errorf("a prompt file: %v", err)
+	if files, err := collectFiles(root, wf); err != nil || len(files) != 1 || string(files["prompts/review.md"]) != "Review.\n" {
+		t.Errorf("a prompt file: %q %v", files, err)
 	}
+	// A prompt too large to send.
+	os.WriteFile(prompt, bytes.Repeat([]byte("x"), maxSentFile+1), 0o644)
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), `stage "review": prompt prompts/review.md: `) ||
+		!strings.Contains(err.Error(), "larger than") {
+		t.Errorf("a prompt too large: %v", err)
+	}
+	os.WriteFile(prompt, []byte("Review.\n"), 0o644)
 	// A directory on the way that is a link is refused too.
 	other := filepath.Join(t.TempDir(), "prompts")
 	os.Rename(filepath.Dir(prompt), other)
 	os.Symlink(other, filepath.Dir(prompt))
-	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Errorf("prompt under a linked directory: %v", err)
 	}
 	// So is a directory where the file should be.
 	os.Remove(filepath.Dir(prompt))
 	os.MkdirAll(prompt, 0o755)
-	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), "directory") {
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), "directory") {
 		t.Errorf("a directory as the prompt: %v", err)
+	}
+}
+
+// wfFakeYAML has a fake agent whose scripts are in .jackstay/fake.
+const wfFakeYAML = `version: 1
+agents:
+  bot: {runner: fake, scripts: fake}
+stages:
+  - id: spec
+    type: agent
+    agent: bot
+    access: read
+    prompt: builtin:spec
+    produces: [spec]
+`
+
+// A fake agent's scripts are every regular *.json in its scripts
+// directory; anything else there is left out, and a link, a missing
+// directory or too much in all is refused.
+func TestCollectFilesScripts(t *testing.T) {
+	wf, err := workflow.Parse("wf.yaml", []byte(wfFakeYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, ".jackstay", "fake")
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), `agent "bot": scripts fake: `+dir+" does not exist") {
+		t.Errorf("missing scripts directory: %v", err)
+	}
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "spec.json"), []byte(`[]`), 0o644)
+	os.WriteFile(filepath.Join(dir, "spec.2.json"), []byte(`[{"exit": 1}]`), 0o644)
+	os.WriteFile(filepath.Join(dir, "README.md"), []byte("not a script"), 0o644)
+	os.WriteFile(filepath.Join(dir, "sub", "x.json"), []byte(`[]`), 0o644)
+	files, err := collectFiles(root, wf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"fake/spec.json": "[]", "fake/spec.2.json": `[{"exit": 1}]`}; len(files) != len(want) ||
+		string(files["fake/spec.json"]) != want["fake/spec.json"] || string(files["fake/spec.2.json"]) != want["fake/spec.2.json"] {
+		t.Errorf("files = %q", files)
+	}
+	// A script that is a link is refused, not followed.
+	os.Symlink("/dev/zero", filepath.Join(dir, "implement.json"))
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), `agent "bot": scripts fake: implement.json:`) ||
+		!strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("linked script: %v", err)
+	}
+	os.Remove(filepath.Join(dir, "implement.json"))
+	// Too much in all.
+	big := bytes.Repeat([]byte(" "), maxSentFile)
+	for i := range maxSentTotal/maxSentFile + 1 {
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("big%d.json", i)), big, 0o644)
+	}
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), "in all") {
+		t.Errorf("too much in all: %v", err)
+	}
+	// The scripts directory itself as a link.
+	other := t.TempDir()
+	os.RemoveAll(dir)
+	os.Symlink(other, dir)
+	if _, err := collectFiles(root, wf); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("linked scripts directory: %v", err)
 	}
 }
 

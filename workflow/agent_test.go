@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -269,6 +270,24 @@ func TestAgentValidation(t *testing.T) {
 		{"fallback is the runner", top(`"agents": {"b": {"runner": "claude", "fallback": §"claude"}}`),
 			[]string{`agents.b: fallback "claude" is the runner itself; it must be another runner`}},
 
+		// scripts: the fake agent's, and nobody else's.
+		{"scripts on a claude agent", top(`"agents": {"b": {"runner": "claude", "scripts": §"fake"}}`),
+			[]string{`agents.b: scripts is only for the fake runner, and neither runner "claude" nor a fallback is fake`}},
+		{"fake agent without scripts", top(`"agents": {"b": §{"runner": "fake"}}`),
+			[]string{`agents.b: missing "scripts" (a directory under .jackstay/ holding the fake agent's scripts)`}},
+		{"fake fallback without scripts", top(`"agents": {"b": §{"runner": "claude", "fallback": "fake"}}`),
+			[]string{`agents.b: missing "scripts" (a directory under .jackstay/ holding the fake agent's scripts)`}},
+		{"scripts not a string", top(`"agents": {"b": {"runner": "fake", "scripts": §5}}`),
+			[]string{`agents.b: scripts must be a directory under .jackstay/`}},
+		{"scripts absolute", top(`"agents": {"b": {"runner": "fake", "scripts": §"/etc"}}`),
+			[]string{`agents.b: scripts "/etc" must be a path relative to .jackstay/`}},
+		{"scripts escapes", top(`"agents": {"b": {"runner": "fake", "scripts": §"a/../.."}}`),
+			[]string{`agents.b: scripts "a/../.." must stay inside .jackstay/: it has a ".." part`}},
+		{"scripts empty", top(`"agents": {"b": {"runner": "fake", "scripts": §""}}`),
+			[]string{`agents.b: scripts must not be empty`}},
+		{"scripts trailing slash", top(`"agents": {"b": {"runner": "fake", "scripts": §"fake/"}}`),
+			[]string{`agents.b: scripts "fake/" has an empty part (a doubled or trailing /)`}},
+
 		// defaults.
 		{"defaults.agent names no agent", agentWF(`  "defaults": {"agent": §"buider"},`+"\n", cmdA),
 			[]string{`defaults.agent "buider" names no agent in agents; did you mean "builder"?`}},
@@ -532,12 +551,50 @@ func TestValidAgentWorkflowsParse(t *testing.T) {
 // The fake runner, a test stand-in, is a runner like the others, as runner
 // or as fallback.
 func TestFakeRunnerAccepted(t *testing.T) {
-	doc := top(`"agents": {"t": {"runner": "fake"}, "u": {"runner": "claude", "fallback": "fake"}}`)
+	doc := top(`"agents": {"t": {"runner": "fake", "scripts": "fake"}, "u": {"runner": "claude", "fallback": "fake", "scripts": "fake"}}`)
 	wf, err := Parse("w.json", []byte(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if wf.Agents["t"].Runner != RunnerFake || wf.Agents["u"].Fallback != RunnerFake || RunnerFake != "fake" {
 		t.Fatalf("agents = %+v", wf.Agents)
+	}
+}
+
+// A fake agent names its scripts directory, which ScriptDirs lists; an
+// agent whose fallback is fake may name one too.
+func TestFakeScripts(t *testing.T) {
+	got, err := Parse("wf.yaml", []byte(`version: 1
+agents:
+  a: {runner: fake, scripts: fake}
+  b: {runner: claude, fallback: fake, scripts: tests/scripts}
+  c: {runner: fake, scripts: fake}
+  d: {runner: codex}
+stages:
+  - {id: x, type: agent, agent: a, access: read, prompt: builtin:spec}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Agents["a"]; a.Runner != RunnerFake || a.Scripts != "fake" {
+		t.Errorf("agent a = %+v", a)
+	}
+	if b := got.Agents["b"]; b.Fallback != RunnerFake || b.Scripts != "tests/scripts" {
+		t.Errorf("agent b = %+v", b)
+	}
+	if dirs := got.ScriptDirs(); !reflect.DeepEqual(dirs, []string{"fake", "tests/scripts"}) {
+		t.Errorf("ScriptDirs = %q", dirs)
+	}
+	// The key round-trips through JSON.
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse("wf.json", b)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if !reflect.DeepEqual(again, got) {
+		t.Errorf("round trip:\n%+v\n%+v", again, got)
 	}
 }

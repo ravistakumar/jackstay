@@ -21,7 +21,7 @@ const (
 )
 
 var (
-	agentKeys      = []string{"runner", "fallback"}
+	agentKeys      = []string{"runner", "fallback", "scripts"}
 	shellKeys      = []string{"allow"}
 	agentStageKeys = []string{"id", "type", "agent", "access", "prompt", "produces", "needs", "session", "network",
 		"budget_usd", "result", "on_result", "on_fail", "max_loops", "timeout"}
@@ -73,6 +73,23 @@ func (c *checker) agents(n *node) map[string]Agent {
 					c.addf(f.off, "%s: fallback %q is the runner itself; it must be another runner", scope, f.str)
 				default:
 					a.Fallback = f.str
+				}
+			}
+			fake := am["runner"] != nil && am["runner"].str == RunnerFake ||
+				am["fallback"] != nil && am["fallback"].str == RunnerFake
+			switch sc, ok := am["scripts"]; {
+			case !ok && fake:
+				c.addf(m.val.off, `%s: missing "scripts" (a directory under .jackstay/ holding the fake agent's scripts)`, scope)
+			case !ok:
+			case !fake:
+				c.addf(sc.off, "%s: scripts is only for the fake runner, and neither runner %q nor a fallback is fake", scope, a.Runner)
+			case sc.kind != kString:
+				c.addf(sc.off, "%s: scripts must be a directory under .jackstay/", scope)
+			default:
+				if msg := pathProblem("scripts", sc.str); msg != "" {
+					c.addf(sc.off, "%s: %s", scope, msg)
+				} else {
+					a.Scripts = sc.str
 				}
 			}
 		}
@@ -318,20 +335,26 @@ func promptProblem(p string) string {
 		}
 		return msg + " (want builtin:spec, builtin:implement or builtin:review)"
 	}
+	return pathProblem("prompt", p)
+}
+
+// pathProblem says what is wrong with p as the value of key, a path
+// relative to .jackstay/, or returns "".
+func pathProblem(key, p string) string {
 	switch {
 	case p == "":
-		return "prompt must not be empty"
+		return key + " must not be empty"
 	case strings.HasPrefix(p, "/"):
-		return fmt.Sprintf("prompt %q must be a path relative to .jackstay/", p)
+		return fmt.Sprintf("%s %q must be a path relative to .jackstay/", key, p)
 	case strings.Contains(p, `\`):
-		return fmt.Sprintf(`prompt %q must separate its parts with /, not \`, p)
+		return fmt.Sprintf(`%s %q must separate its parts with /, not \`, key, p)
 	}
 	parts := strings.Split(p, "/")
 	if slices.Contains(parts, "..") {
-		return fmt.Sprintf(`prompt %q must stay inside .jackstay/: it has a ".." part`, p)
+		return fmt.Sprintf(`%s %q must stay inside .jackstay/: it has a ".." part`, key, p)
 	}
 	if slices.Contains(parts, "") {
-		return fmt.Sprintf("prompt %q has an empty part (a doubled or trailing /)", p)
+		return fmt.Sprintf("%s %q has an empty part (a doubled or trailing /)", key, p)
 	}
 	return ""
 }

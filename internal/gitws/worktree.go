@@ -145,7 +145,12 @@ func isAncestor(ctx context.Context, g call, a, b string) (bool, error) {
 //     The branch must descend from wt.Base, or ErrDiverged is returned.
 //   - Otherwise `git worktree add --no-track -b` creates both from wt.Base.
 //
-// A failed add is retried once after `git worktree prune`, but only when a
+// A failed add is looked at again first: if a registration is now at
+// wt.Path (another add, a killed daemon's that git finished on its own, got
+// there between the read and the add), it is waited for and reconciled as
+// above.
+//
+// A failed add is otherwise retried once after `git worktree prune`, but only when a
 // registration git would prune is at this path or on this branch (a worktree
 // directory deleted by hand, or an interrupted add): pruning also drops the
 // registrations of the user's own worktrees whose directories are missing, so
@@ -248,11 +253,29 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 				return "", false, fmt.Errorf("gitws: %w", err)
 			}
 		}
+		if beforeAdd != nil {
+			beforeAdd()
+		}
 		_, err = runListingAll(ctx, call{dir: repo, outDir: wt.TempDir}, args...)
 		if err == nil {
 			break
 		}
-		if attempt > 0 || ctx.Err() != nil || errors.Is(err, ErrRetryable) {
+		if ctx.Err() != nil || errors.Is(err, ErrRetryable) {
+			return "", false, err
+		}
+		if mayWait {
+			// Another add (a killed daemon's, finishing on its own) may have
+			// made the branch or the directory since the registrations were
+			// read: if it registered the worktree, that is the run's.
+			again, lerr := raced(ctx, common, wt)
+			if lerr != nil {
+				return "", false, lerr
+			}
+			if again {
+				return ensureWorktree(ctx, repo, wt, false)
+			}
+		}
+		if attempt > 0 {
 			return "", false, err
 		}
 		stale, lerr := hasStaleRegistration(common, wt)
@@ -277,6 +300,32 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 		return "", false, err
 	}
 	return oneLine(out), false, nil
+}
+
+// raced reports whether, after a failed add, a registration that git
+// would not prune is at wt's path, or one is still being written (its
+// gitdir names no directory yet): the add lost a race with another. It
+// waits for an add still at work first (waitForAdd), so the caller can
+// look again and reconcile what that add made.
+func raced(ctx context.Context, common string, wt Worktree) (bool, error) {
+	regs, err := readRegistrations(common)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, r := range regs {
+		switch {
+		case r.prunable:
+		case r.path != "" && samePath(r.path, wt.Path):
+			waitForAdd(ctx, r.admin)
+			found = true
+		case r.path == "" && r.locked:
+			if waitForAdd(ctx, r.admin) {
+				found = true
+			}
+		}
+	}
+	return found, nil
 }
 
 // hasStaleRegistration reports whether a registration in common that git
@@ -424,6 +473,10 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	_, err = runListingAll(ctx, g, "branch", "-D", branch)
 	return err
 }
+
+// beforeAdd, when set (by tests only), runs just before EnsureWorktree
+// starts `worktree add`.
+var beforeAdd func()
 
 // addLockWait bounds how long EnsureWorktree waits for a `worktree add` still
 // in progress, counted from when the add locked the worktree. A variable so

@@ -883,3 +883,30 @@ func TestDeleteRunRefsRejectsBadNames(t *testing.T) {
 		}
 	}
 }
+
+// A daemon killed while its `worktree add` ran leaves git finishing the add
+// on its own. A restarted daemon that looked before that add registered
+// anything starts an add of its own, which fails because the other one
+// made the directory (or the branch) meanwhile. The failure is not the
+// end: EnsureWorktree looks again, finds the other add's worktree, and
+// reports it reconciled. (internal/crashtest saw this as `already exists`
+// under load at inbox.after_reply.)
+func TestEnsureWorktreeLosesARaceToAnotherAdd(t *testing.T) {
+	isolatedEnv(t) // serial: it sets beforeAdd
+	setAddSettle(t, 10*time.Millisecond)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	beforeAdd = func() {
+		beforeAdd = nil
+		gitT(t, repo, "worktree", "add", "-q", "--no-track", "-b", wt.Branch, wt.Path, base)
+	}
+	t.Cleanup(func() { beforeAdd = nil })
+	head, reconciled, err := EnsureWorktree(t.Context(), repo, wt)
+	if err != nil || !reconciled || head != base {
+		t.Fatalf("head=%s reconciled=%v err=%v", head, reconciled, err)
+	}
+	if n := strings.Count(gitT(t, repo, "worktree", "list", "--porcelain"), "worktree "); n != 2 {
+		t.Errorf("%d worktrees listed, want 2", n)
+	}
+}

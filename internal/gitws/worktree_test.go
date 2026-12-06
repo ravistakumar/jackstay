@@ -386,6 +386,82 @@ func TestEnsureWorktreeWaitIsBoundedByItsOwnClock(t *testing.T) {
 	}
 }
 
+// `worktree add` creates the admin dir before it takes its lock, and points
+// HEAD at the branch only near the end. A daemon restarted in between finds a
+// registration with no lock and a HEAD that names no branch: it waits for the
+// add as it does for the lock, unless that HEAD is older than addLockWait.
+func TestEnsureWorktreeWaitsForAHeadNotYetWritten(t *testing.T) {
+	isolatedEnv(t) // serial: it sets addLockWait
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	setAddLockWait(t, 30*time.Second)
+	for _, c := range []struct {
+		name  string
+		age   time.Duration
+		comes bool // the add finishes and HEAD names the branch
+	}{
+		{"add in progress", 0, true},
+		{"old detached head", time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := strings.ReplaceAll(c.name, " ", "-")
+			wt := Worktree{Path: filepath.Join(t.TempDir(), name), Branch: "jackstay/" + name + "-ab12", Base: base}
+			if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
+				t.Fatal(err)
+			}
+			head := filepath.Join(repo, ".git", "worktrees", name, "HEAD")
+			if err := os.WriteFile(head, []byte(strings.Repeat("0", 40)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.age > 0 {
+				old := time.Now().Add(-c.age)
+				if err := os.Chtimes(head, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.comes {
+				go func() {
+					time.Sleep(300 * time.Millisecond)
+					os.WriteFile(head, []byte("ref: refs/heads/"+wt.Branch+"\n"), 0o644)
+				}()
+			}
+			start := time.Now()
+			_, reconciled, err := EnsureWorktree(t.Context(), repo, wt)
+			if c.comes {
+				if err != nil || !reconciled {
+					t.Fatalf("reconciled=%v err=%v", reconciled, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "not on branch") {
+				t.Fatalf("err = %v, want the wrong-branch error", err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("waited %v for an old detached HEAD", d)
+			}
+		})
+	}
+}
+
+// The add's output goes to TempDir when it is set (see TestRunGivesGitFilesNotPipes).
+func TestEnsureWorktreeAddWritesToTempDir(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	tmp := filepath.Join(t.TempDir(), "tmp", "git") // made on first use
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base, TempDir: tmp}
+	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(tmp)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("TempDir: %v %v", fi, err)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("left behind in TempDir: %v", entries)
+	}
+}
+
 func TestEnsureWorktreePrunesOnlyWhatItNeeds(t *testing.T) {
 	testEnv(t)
 	repo := initRepo(t)

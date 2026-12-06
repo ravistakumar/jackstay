@@ -98,7 +98,7 @@ func (x *executor) Do(ctx context.Context, run string, s engine.RunState, id str
 		fpBeforeDo.Hit()
 		switch spec.Kind {
 		case engine.EffectWorktree:
-			res, reconciled, err = worktree(ctx, repo, spec)
+			res, reconciled, err = worktree(ctx, repo, spec, x.opt.GitTemp)
 		case engine.EffectCommit:
 			res, reconciled, err = commit(ctx, x.opt.GitTemp, repo, run, s, id, spec)
 		case engine.EffectGateMaterial:
@@ -172,9 +172,9 @@ func (x *executor) checkWorktree(run string, s engine.RunState, spec engine.Effe
 }
 
 // worktree creates the run's worktree, or finds it made.
-func worktree(ctx context.Context, repo string, spec engine.EffectSpec) (engine.EffectResult, bool, error) {
+func worktree(ctx context.Context, repo string, spec engine.EffectSpec, tmp string) (engine.EffectResult, bool, error) {
 	p := spec.Params
-	sha, reconciled, err := gitws.EnsureWorktree(ctx, repo, gitws.Worktree{Path: p.Path, Branch: p.Branch, Base: p.Base})
+	sha, reconciled, err := gitws.EnsureWorktree(ctx, repo, gitws.Worktree{Path: p.Path, Branch: p.Branch, Base: p.Base, TempDir: tmp})
 	if err != nil {
 		return engine.EffectResult{}, false, err
 	}

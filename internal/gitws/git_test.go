@@ -343,6 +343,20 @@ type failWriter struct{ err error }
 
 func (w failWriter) Write([]byte) (int, error) { return 0, w.err }
 
+// With outDir set, git writes to regular files, not pipes. A git child that outlives a killed
+// daemon (a worktree add, a commit) would otherwise die of SIGPIPE at its next
+// message and, for an add, delete the worktree it was making after the
+// restarted daemon had already found it.
+func TestRunGivesGitFilesNotPipes(t *testing.T) {
+	testEnv(t)
+	repo := initRepo(t)
+	g := call{dir: repo, outDir: t.TempDir(), args: []string{"-c", "alias.probe=!test ! -p /dev/stdout && test ! -p /dev/stderr && echo files"}}
+	out, err := g.run(t.Context(), "probe")
+	if err != nil || strings.TrimSpace(string(out)) != "files" {
+		t.Fatalf("out %q err %v: git's stdout or stderr is a pipe", out, err)
+	}
+}
+
 func TestRunHonoursContext(t *testing.T) {
 	testEnv(t)
 	repo := initRepo(t)

@@ -123,6 +123,9 @@ type call struct {
 	env   []string // extra KEY=VALUE pairs, after the inherited environment
 	args  []string // extra git options, after harnessArgs and before the command
 	stdin []byte
+	// outDir, when set, is a private directory (the harness's <home>/tmp/git)
+	// in which git's output goes to unlinked files instead of pipes; see exec.
+	outDir string
 }
 
 // maxStderr bounds what is kept of git's stderr: its last 64 KiB. Messages
@@ -159,8 +162,25 @@ func (c call) exec(ctx context.Context, w io.Writer, args []string) error {
 	}
 	stdout := &firstErrWriter{w: w}
 	stderr := &tailBuffer{max: maxStderr}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	var outFile, errFile *os.File
+	if c.outDir != "" {
+		// git writes to unnamed regular files, not to pipes: a git that
+		// outlives a killed daemon must finish rather than die of SIGPIPE
+		// at its next message, which for `worktree add` means deleting the
+		// worktree it was making. Its output is copied out once it exits.
+		var err error
+		if outFile, err = anonymousFile(c.outDir); err != nil {
+			return err
+		}
+		defer outFile.Close()
+		if errFile, err = anonymousFile(c.outDir); err != nil {
+			return err
+		}
+		defer errFile.Close()
+		cmd.Stdout, cmd.Stderr = outFile, errFile
+	} else {
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+	}
 	// git runs in a process group of its own. When the context ends, ask
 	// the whole group to stop: git removes its lock files on SIGTERM, and
 	// anything git started (an alias's shell, a hook, a filter) goes with it
@@ -170,7 +190,18 @@ func (c call) exec(ctx context.Context, w io.Writer, args []string) error {
 	cmd.Cancel = func() error { return signalGroup(cmd.Process, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 
-	if err := cmd.Run(); err != nil || stdout.err != nil {
+	err := cmd.Run()
+	if outFile != nil {
+		// With pipes, Run waits for everything that holds them, git's own
+		// children included; with files it returns when git exits. Wait
+		// for the rest of git's process group just as long.
+		waitGroup(cmd.Process, cmd.WaitDelay)
+		if cerr := copyFrom(stdout, outFile, -1); cerr != nil && stdout.err == nil {
+			stdout.err = fmt.Errorf("gitws: reading git's output: %w", cerr)
+		}
+		copyFrom(stderr, errFile, maxStderr)
+	}
+	if err != nil || stdout.err != nil {
 		if stdout.err != nil {
 			// git most likely died of the closed pipe; the writer's
 			// error is the cause worth reporting.
@@ -185,6 +216,53 @@ func (c call) exec(ctx context.Context, w io.Writer, args []string) error {
 		return ge
 	}
 	return nil
+}
+
+// waitGroup waits up to d for the process group led by p (which has exited)
+// to be empty, then kills what is left of it.
+func waitGroup(p *os.Process, d time.Duration) {
+	if p == nil || p.Pid <= 1 {
+		return
+	}
+	deadline := time.Now().Add(d)
+	for syscall.Kill(-p.Pid, 0) == nil {
+		if time.Now().After(deadline) {
+			syscall.Kill(-p.Pid, syscall.SIGKILL)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// anonymousFile creates a file in dir and unlinks it at once,
+// returning it open for reading and writing. The name exists only for that
+// moment (made with O_EXCL and a random suffix), so nothing is left behind,
+// even by a daemon killed while git runs.
+func anonymousFile(dir string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, "out-*")
+	if err != nil {
+		return nil, fmt.Errorf("gitws: %w", err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("gitws: %w", err)
+	}
+	return f, nil
+}
+
+// copyFrom copies f, from its start, to w; with tail >= 0, only its last
+// tail bytes.
+func copyFrom(w io.Writer, f *os.File, tail int64) error {
+	start := int64(0)
+	if tail >= 0 {
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		start = max(0, fi.Size()-tail)
+	}
+	_, err := io.Copy(w, io.NewSectionReader(f, start, 1<<62))
+	return err
 }
 
 // firstErrWriter passes writes to w and remembers the first error.

@@ -36,6 +36,9 @@ type Worktree struct {
 	// when the run begins, so that a branch found after a crash can be checked
 	// against it.
 	Base string
+	// TempDir, when set, is a private directory (PrivateTempDir) for the
+	// output of `worktree add`; see EnsureWorktree. The daemon always sets it.
+	TempDir string
 }
 
 func (w Worktree) validate() error {
@@ -189,6 +192,9 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 			continue
 		}
 		switch ref := headRef(r.head); {
+		case ref == "" && mayWait && waitForAdd(ctx, r.admin):
+			// An add was still writing the registration; it has finished.
+			return ensureWorktree(ctx, repo, wt, false)
 		case ref != "refs/heads/"+wt.Branch:
 			return "", false, fmt.Errorf("gitws: worktree %s is on %q, not on branch %s", wt.Path, ref, wt.Branch)
 		case r.locked && mayWait && waitForAdd(ctx, r.admin):
@@ -224,7 +230,15 @@ func ensureWorktree(ctx context.Context, repo string, wt Worktree, mayWait bool)
 		if err := requireQuietRegistrations(common); err != nil {
 			return "", false, err
 		}
-		_, err = runListingAll(ctx, g, args...)
+		// The add's output goes to files in TempDir: an add that outlives a
+		// killed daemon then finishes instead of dying of SIGPIPE and
+		// removing the worktree after the next daemon has found it.
+		if wt.TempDir != "" {
+			if err := os.MkdirAll(wt.TempDir, 0o700); err != nil {
+				return "", false, fmt.Errorf("gitws: %w", err)
+			}
+		}
+		_, err = runListingAll(ctx, call{dir: repo, outDir: wt.TempDir}, args...)
 		if err == nil {
 			break
 		}
@@ -406,31 +420,64 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 // tests can change it.
 var addLockWait = 2 * time.Minute
 
-// waitForAdd waits while the worktree whose admin dir is admin carries git's
-// "initializing" lock, and reports whether the lock went away. It stops at
-// once for a lock with any other reason, or one taken more than addLockWait
-// ago, and in any case after addLockWait of its own clock or when ctx ends,
-// so no lock file (whatever its modification time says) holds it longer.
+// waitForAdd waits while the registration whose admin dir is admin looks
+// like a `worktree add` still at work: it carries git's "initializing" lock,
+// or (since git makes the admin dir before it takes the lock, and points HEAD
+// at the branch only near the end) its HEAD names no branch yet. It reports
+// whether the add finished: the lock went away, HEAD came to name a branch,
+// or the whole admin dir went (an add that failed and cleaned up).
 //
-// When the lock goes away it waits addSettle more before reporting: an add
-// that fails removes its lock first and its admin dir and worktree after, and
-// the caller must look again only once that clean-up is over.
+// It stops at once for a lock with any other reason, and for a lock or HEAD
+// last written more than addLockWait ago; in any case it stops after
+// addLockWait of its own clock or when ctx ends, so no file (whatever its
+// modification time says) holds it longer.
+//
+// When the add finishes it waits addSettle more before reporting: an add that
+// fails removes its lock first and its admin dir and worktree after, and the
+// caller must look again only once that clean-up is over.
 func waitForAdd(ctx context.Context, admin string) bool {
-	locked := filepath.Join(admin, "locked")
 	deadline := time.Now().Add(addLockWait)
+	fresh := func(fi fs.FileInfo) bool {
+		return fi.Mode().IsRegular() && time.Since(fi.ModTime()) <= addLockWait && time.Now().Before(deadline)
+	}
 	for {
+		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrNotExist) {
+			return settle(ctx)
+		}
+		locked := filepath.Join(admin, "locked")
 		fi, err := os.Lstat(locked)
-		if errors.Is(err, fs.ErrNotExist) {
-			return settle(ctx)
-		}
-		if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) > addLockWait || time.Now().After(deadline) {
-			return false
-		}
-		b, err := fsread.Read(locked, 4096)
-		if errors.Is(err, fs.ErrNotExist) {
-			return settle(ctx)
-		}
-		if err != nil || strings.TrimSpace(string(b)) != "initializing" {
+		switch {
+		case err == nil:
+			if !fresh(fi) {
+				return false
+			}
+			b, err := fsread.Read(locked, 4096)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil || strings.TrimSpace(string(b)) != "initializing" {
+				return false
+			}
+		case errors.Is(err, fs.ErrNotExist):
+			head := filepath.Join(admin, "HEAD")
+			fi, err := os.Lstat(head)
+			if errors.Is(err, fs.ErrNotExist) {
+				if time.Now().After(deadline) {
+					return false
+				}
+				break // not written yet
+			}
+			if err != nil || !fresh(fi) {
+				return false
+			}
+			b, err := fsread.Read(head, 4096)
+			if err != nil {
+				return false
+			}
+			if headRef(string(b)) != "" {
+				return settle(ctx)
+			}
+		default:
 			return false
 		}
 		select {

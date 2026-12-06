@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/claudestandin"
+	"github.com/ravistakumar/jackstay/internal/codexstandin"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
 )
@@ -31,6 +32,11 @@ func TestMain(m *testing.M) {
 		// The stand-in claude: this binary, linked as "claude" on a run's
 		// PATH.
 		os.Exit(claudestandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	if os.Getenv(envE2E) == "1" && filepath.Base(os.Args[0]) == "codex" {
+		// The stand-in codex: this binary, linked as "codex" on a run's
+		// PATH.
+		os.Exit(codexstandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if os.Getenv(envE2E) == "1" || len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
 		// A daemon waits a second and a half before resuming a failed

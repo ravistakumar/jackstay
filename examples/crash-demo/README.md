@@ -15,10 +15,10 @@ running, and shows that:
 You need Go, git 2.40 or later, and a POSIX `sh`. From the repository root:
 
 ```sh
-sh examples/crash-demo/run.sh
+make demo                       # or: sh examples/crash-demo/run.sh
 ```
 
-It takes about ten seconds. Everything happens in a new temporary
+It takes about fifteen seconds. Everything happens in a new temporary
 directory: it builds `jackstay` there, uses a data directory there as
 `JACKSTAY_HOME`, and makes a throwaway git repository there. It never
 touches `~/.jackstay` or your own repositories, and it stops its daemon and

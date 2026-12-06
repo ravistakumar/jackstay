@@ -5,119 +5,125 @@
 [![Go](https://img.shields.io/badge/go-1.25%2B-00ADD8.svg)](go.mod)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
-**A durable workflow engine for coding agents.** jackstay runs software work
-as recorded stages (spec, implement, verify, review, ship) with human
-approvals in between. It runs underneath the agents you already use (Claude
-Code, Codex) instead of being another agent. Everything it does goes into a
-hash-chained journal that anyone can check.
+**Agent work that survives a crash, with a record anyone can check.**
 
-> **Status: early, not yet released.** Milestone 1, the durable core, is
-> done: command stages, human gates, harness commits, crash recovery and
-> `jackstay verify` work end to end. Milestone 2, which runs coding agents
-> as stages, is in progress. **jackstay does not run agents yet.** See
+jackstay runs software work as stages (change, test, review, ship) with
+your approvals in between, underneath the coding agents you already use.
+Each step keeps running if the orchestrator dies, and a restarted daemon
+picks the run up without running anything twice. Everything that happens
+goes into a hash-chained journal that `jackstay verify` checks, and every
+approval is tied to the exact commit you saw. One Go binary, standard
+library only, no server, no database.
+
+> **Status: early, not yet released. jackstay does not run coding agents
+> yet.** Milestone 1, the durable core, works end to end: command stages,
+> human gates, commits, crash recovery and `verify`. Milestone 2, which
+> runs Claude Code and Codex as stages, is in progress. See
 > [Status and roadmap](#status-and-roadmap).
 
-## The problem
+## See it survive `kill -9`
 
-You can run an agent in a loop with a shell script, or inside an
-orchestrator that keeps its state in one process. Both break in the same
-ways:
+`make demo` starts a run in a throwaway repository, kills the daemon with
+`kill -9` halfway through a five-second step, and restarts it. Real
+output, abridged:
 
-- **A crash loses the run.** Kill the orchestrator, close the laptop, or
-  lose the agent process, and you start again by hand, often repeating
-  work that already happened (or worse, a command that should run once).
-- **"The tests pass" is the agent's claim.** Afterwards there is no record
-  you can check of what was asked, what ran, what you approved, and at
-  which commit.
-- **Approvals drift.** You approve a diff, the branch moves, and what
-  ships is not what you saw.
+```
+== kill -9 the daemon ==
+killed daemon 74000
 
-jackstay replaces that glue with a small engine whose only source of truth
-is an append-only journal:
+== the step keeps running without a daemon ==
+shim 74423 is alive: build is still running
 
-- **Work outlives the orchestrator.** Each step runs under a detached
-  shim, so it keeps running when jackstay's daemon dies. A restarted daemon
-  picks the run up from the journal, and steps are not run twice. In M2,
-  an agent that dies is resumed in its same session.
-- **Evidence without a secret.** Every record is hash-chained; harness
-  commits carry the journal hash in a trailer; checks are run by jackstay,
-  not reported by the agent. `jackstay verify` names the first record that
-  does not check out.
-- **Approvals are bound to what you saw.** A gate records the exact head
-  commit and patch digest it showed you. If the branch moved, the approval
-  does not carry over.
-- **One Go binary, standard library only.** A small trust base for a tool
-  that supervises agents. No server, no database, no ports: files only.
+== restart the daemon ==
+daemon running (pid 75382), started
+…
+ ✔ build.1        command  succeeded exit 0  4.9s  commit 15590e0
+ ✔ approve.1      gate     succeeded commit 15590e0  approve
+ ✔ ship.1         command  succeeded exit 0  16ms  commit 28518bc
 
-## Quick start: the crash demo
+== build ran exactly once ==
+build.txt has 1 line(s)
+
+== verify the run ==
+run_01m94zwf9myfpdefa77p0wnkp8 ok  27 records, 2 anchors, sealed, 6 blobs, 2 commits
+
+== flip one byte inside record 3 of events.log ==
+== verify again: it must fail and name the record ==
+run_01m94zwf9myfpdefa77p0wnkp8 FAIL …/events.log: record seq 3 is bad: hash mismatch: …
+```
+
+## Quick start
 
 You need Go 1.25 or later and git 2.40 or later, on macOS or Linux.
 
 ```sh
 git clone https://github.com/ravistakumar/jackstay
 cd jackstay
-sh examples/crash-demo/run.sh
+make demo                  # about 15 seconds; uses a temporary directory only
+go install ./cmd/jackstay  # puts jackstay in $(go env GOPATH)/bin
 ```
 
-In about ten seconds, in a temporary directory, it builds jackstay, starts
-a three-stage run in a throwaway repository, and kills the daemon with
-`kill -9` in the middle of a step. Abridged output:
-
-```
-== kill -9 the daemon ==
-killed daemon 32440
-
-== the step keeps running without a daemon ==
-shim 32799 is alive: build is still running
-
-== restart the daemon ==
-daemon running (pid 33705), started
-…
- ✔ build.1        command  succeeded exit 0  4.9s  commit 2392bef
- ✔ approve.1      gate     succeeded commit 2392bef  approve
- ✔ ship.1         command  succeeded exit 0  17ms  commit 7d4109b
-
-== build ran exactly once ==
-build.txt has 1 line(s)
-
-== verify the run ==
-run_01m94wjnan0ffnqxt9p1jbcn3s ok  27 records, 2 anchors, sealed, 6 blobs, 2 commits
-
-== flip one byte inside record 3 of events.log ==
-== verify again: it must fail and name the record ==
-run_01m94wjnan0ffnqxt9p1jbcn3s FAIL …/events.log: record seq 3 is bad: hash mismatch: …
-```
-
-It never touches `~/.jackstay` or your own repositories. See
-[examples/crash-demo](examples/crash-demo/README.md) for the full output.
-
-## Using it on your own repository
-
-Today (M1) a workflow is a JSON file of command and gate stages at
-`.jackstay/workflow.json`:
-
-```json
-{"version": 1, "stages": [
-  {"id": "test", "type": "command", "run": ["go test ./..."], "timeout": "10m"},
-  {"id": "approve", "type": "gate", "show": ["diff", "test"]},
-  {"id": "ship", "type": "command", "run": ["echo ready"], "timeout": "1m"}
-]}
-```
+Then, in any git repository of yours with at least one commit, describe
+the stages in `.jackstay/workflow.json`. Replace `go test ./...` with your
+own test command:
 
 ```sh
-go install ./cmd/jackstay                  # from this checkout; puts jackstay in $(go env GOPATH)/bin
-cd your-repo                               # a git repository with at least one commit
-jackstay run "describe the change"        # starts the daemon on demand, then follows the run
-jackstay gates                            # open approvals
-jackstay approve approve.1                # or reject with --comment
-jackstay status <run>
-jackstay verify <run>
+mkdir -p .jackstay
+cat > .jackstay/workflow.json <<'EOF'
+{"version": 1, "stages": [
+  {"id": "test",   "type": "command", "run": ["go test ./..."], "timeout": "10m"},
+  {"id": "review", "type": "gate",    "show": ["diff", "test"]},
+  {"id": "ship",   "type": "command", "run": ["git log --oneline -1"], "idempotent": false}
+]}
+EOF
+jackstay run "Check this branch"
 ```
 
-Each run works in its own git worktree on a branch `jackstay/<slug>-<id>`;
+In a terminal, `jackstay run` follows the run and asks you at the gate:
+
+```
+gate review.1: [a]pprove [r]eject [v]iew [d]etach >
+```
+
+The run works in its own git worktree on a branch `jackstay/<slug>-<id>`;
 your checkout, index and current branch are never touched. Data lives in
-`~/.jackstay` (override with `JACKSTAY_HOME`), outside the repository, so
-`git clean` cannot remove the audit trail.
+`~/.jackstay` (or `$JACKSTAY_HOME`), outside the repository. From another
+shell: `jackstay status`, `jackstay gates`, `jackstay approve review.1`,
+`jackstay verify`.
+
+**[Read the usage guide](docs/usage.md)** for every command with real
+output, the workflow reference, recovery and troubleshooting.
+
+## Why it is different
+
+You can run an agent in a loop with a shell script, or inside an
+orchestrator that keeps its state in one process. Both break in the same
+ways, and jackstay is built around those breaks:
+
+- **A crash does not lose the run.** Each step runs under a detached shim,
+  so it keeps running when the daemon dies, and the shim starts a new
+  daemon. The journal says what already happened, so nothing runs twice. A
+  step that must run once (a deploy) is never repeated on a guess: if a
+  crash leaves its outcome unknown, jackstay asks you.
+- **Evidence, not the agent's claim.** jackstay runs the checks itself and
+  records what ran, its output and its exit code. Every record is
+  hash-chained, the commits it makes carry the journal hash in a trailer,
+  and `jackstay verify` names the first record that does not check out.
+  The format is [documented](docs/journal-format.md) so that others can
+  write their own verifier.
+- **Approvals are bound to what you saw.** A gate records the commit and
+  the patch digest it showed you. If the branch moved after that, the run
+  stops instead of shipping something you did not see.
+- **Small enough to trust.** One Go binary using only the standard library:
+  no server, no database, no ports. Processes talk through files.
+- **Not another agent.** From M2 it runs Claude Code and Codex as stages,
+  underneath them rather than in their place; today a stage is any shell
+  command.
+
+The crash behaviour is tested, not just claimed: a suite kills the daemon
+at every named crash point, a seeded soak kills it at random, and both
+check that each step ran once and the journal verifies. The recovery
+matrix is in [docs/design.md](docs/design.md).
 
 ## How it works
 

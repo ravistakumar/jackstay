@@ -45,8 +45,37 @@ func TestEnsureStartsOnce(t *testing.T) {
 	}
 }
 
+// A daemon that holds the lock for a while before it is ready is waited for:
+// Ensure returns once it is ready, and reports it started.
+func TestEnsureWaitsUntilReady(t *testing.T) {
+	t.Setenv(envHoldLockFirst, "500ms")
+	home := newHome(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	started, err := Ensure(ctx, testExe(t), home)
+	if err != nil || !started {
+		t.Fatalf("Ensure = %v, %v; log:\n%s", started, err, daemonLog(home))
+	}
+	held, info, _ := journal.ProbeLock(home)
+	if !held || !info.Ready || info.PID <= 0 {
+		t.Fatalf("after Ensure: held=%v info=%+v", held, info)
+	}
+}
+
 // A daemon whose start fails writes daemon.err, and Ensure reports its text.
+// It does so even when the daemon held the lock for a while before failing,
+// as a real daemon does while it reads its ledger: holding the lock is not
+// having started.
 func TestEnsureReportsDaemonErr(t *testing.T) {
+	for _, hold := range []string{"", "500ms"} {
+		t.Run("hold="+hold, func(t *testing.T) {
+			t.Setenv(envHoldLockFirst, hold)
+			testEnsureReportsDaemonErr(t)
+		})
+	}
+}
+
+func testEnsureReportsDaemonErr(t *testing.T) {
 	home := newHome(t, true)
 	if err := os.WriteFile(filepath.Join(home, "ledger.log"), []byte("garbage\nmore garbage\n"), 0o600); err != nil {
 		t.Fatal(err)

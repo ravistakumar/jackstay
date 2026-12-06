@@ -101,12 +101,19 @@ func Run(ctx context.Context, opt Options) error {
 		return startFailed(home, err)
 	}
 	eng, err := start(home, dir, opt)
+	if err == nil {
+		// daemon.err goes before the lock says ready, so that a caller
+		// that sees a ready daemon never sees the last start's failure.
+		if rerr := os.Remove(filepath.Join(home, ErrFile)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			opt.Logf("daemon: removing %s: %v", ErrFile, rerr)
+		}
+		if err = dir.MarkReady(); err != nil {
+			eng.Close()
+		}
+	}
 	if err != nil {
 		dir.Close(false)
 		return startFailed(home, err)
-	}
-	if err := os.Remove(filepath.Join(home, ErrFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		opt.Logf("daemon: removing %s: %v", ErrFile, err)
 	}
 	opt.Logf("daemon: started (epoch %d, pid %d)", dir.Epoch(), os.Getpid())
 

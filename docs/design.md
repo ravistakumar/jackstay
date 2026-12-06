@@ -32,7 +32,7 @@ Output and tool calls land in files, so a child keeps working while the daemon i
 ### Data dir (`~/.jackstay`)
 
 ```
-daemon.lock                        flock held by the daemon; holds pid, epoch, version
+daemon.lock                        flock held by the daemon; holds pid, epoch, version, and ready once it has started
 daemon.log                         the detached daemon's stdout and stderr, appended
 stopped                            written by `jackstay down`; disables self-healing
 daemon.err                         why the last daemon start failed; pauses self-healing until the next command

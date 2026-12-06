@@ -188,7 +188,7 @@ func TestShimRestartsKilledDaemon(t *testing.T) {
 	d.waitExit(t, 5*time.Second)
 	eventually(t, 15*time.Second, "the shim to start a new daemon", func() bool {
 		held, info, _ := journal.ProbeLock(home)
-		return held && info.PID != d.proc.Pid
+		return held && info.Ready && info.PID != d.proc.Pid
 	})
 	gate.open(t)
 	eventually(t, 30*time.Second, "the run to complete", func() bool {

@@ -132,13 +132,16 @@ func TestQueuedWhenNoDaemonStarts(t *testing.T) {
 func TestReplyTimeoutIsNotAnError(t *testing.T) {
 	home := newHome(t)
 	env, _, _ := testEnv(t, home, t.TempDir())
-	// A process that holds nothing: Ensure keeps waiting for the lock, so
-	// stand in a lock holder instead and never answer.
+	// Stand in for a daemon that has started (it holds the lock and says
+	// it is ready) and never answers.
 	dir, err := journal.OpenDir(home, journal.DirOptions{Version: "test", NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dir.Close(true)
+	if err := dir.MarkReady(); err != nil {
+		t.Fatal(err)
+	}
 	env.Wait = 300 * time.Millisecond
 	r := cliRun(t, env, "cancel", "run_01abc")
 	if r.code != 0 || !strings.Contains(r.errOut, "queued") {

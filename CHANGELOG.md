@@ -10,6 +10,11 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- A command that starts the daemon now waits until the daemon has finished
+  starting, not just until it holds `daemon.lock`. Before, a daemon whose
+  start failed after it took the lock (a damaged ledger, say) could be
+  reported as started. `daemon.lock` now records `ready` once recovery is
+  done.
 - A stage's commit is refused (`workspace_diverged`) when the run branch
   moved during the stage by anyone but the harness, even if the new commit
   descends from the stage's start.

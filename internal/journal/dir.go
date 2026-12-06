@@ -64,10 +64,17 @@ type DirOptions struct {
 
 // LockInfo is what daemon.lock says about the daemon holding it. It is
 // informational: the flock, not the content, is the lock.
+//
+// A daemon empties daemon.lock the moment it takes the lock, writes its PID,
+// epoch and version once its ledger has been read, and sets Ready once it
+// has finished starting ([Dir.MarkReady]). Holding the lock is therefore not
+// having started: a daemon holds it while it reads its ledger, and lets go
+// if that fails.
 type LockInfo struct {
 	PID     int    `json:"pid"`
 	Epoch   uint64 `json:"epoch"`
 	Version string `json:"version"`
+	Ready   bool   `json:"ready,omitempty"`
 }
 
 // Dir is a data directory opened by its one daemon: it holds the daemon lock,
@@ -553,7 +560,17 @@ func (d *Dir) repairData(run string, r *Repair) repairData {
 // writeLockInfo replaces the content of daemon.lock with this daemon's
 // LockInfo.
 func (d *Dir) writeLockInfo() error {
-	b, err := json.Marshal(LockInfo{PID: os.Getpid(), Epoch: d.epoch, Version: d.opt.Version})
+	return d.writeLockInfoReady(false)
+}
+
+// MarkReady records in daemon.lock that the daemon holding it has finished
+// starting. [ProbeLock] reports it as LockInfo.Ready.
+func (d *Dir) MarkReady() error {
+	return d.writeLockInfoReady(true)
+}
+
+func (d *Dir) writeLockInfoReady(ready bool) error {
+	b, err := json.Marshal(LockInfo{PID: os.Getpid(), Epoch: d.epoch, Version: d.opt.Version, Ready: ready})
 	if err != nil {
 		return fmt.Errorf("journal: %w", err)
 	}
@@ -582,6 +599,12 @@ func lockDaemon(home string) (*os.File, error) {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		switch {
 		case err == nil:
+			// What the file says is the last holder's; this one has not
+			// read its ledger, let alone started.
+			if err := f.Truncate(0); err != nil {
+				f.Close()
+				return nil, fmt.Errorf("journal: clearing %s: %w", path, err)
+			}
 			return f, nil
 		case errors.Is(err, syscall.EINTR):
 			continue

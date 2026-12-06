@@ -145,11 +145,16 @@ func (w *world) startDaemon(extra ...string) *proc {
 	return p
 }
 
-// waitStarted waits until p holds the daemon lock or has exited.
+// waitStarted waits until a daemon has finished starting, or p has exited.
+// Holding the lock is not enough: the lock is taken before recovery.
 func (w *world) waitStarted(p *proc) {
 	w.t.Helper()
-	w.eventually(20*time.Second, "the daemon to take its lock or exit", func() bool {
-		return p.exited() || w.lockHeld()
+	w.eventually(20*time.Second, "the daemon to finish starting or exit", func() bool {
+		if p.exited() {
+			return true
+		}
+		held, info, err := journal.ProbeLock(w.home)
+		return err == nil && held && info.Ready
 	})
 }
 
@@ -174,8 +179,18 @@ func (w *world) ensure() {
 // waits until the lock is free. It reports whether it killed one.
 func (w *world) killDaemon() bool {
 	w.t.Helper()
-	held, info, err := journal.ProbeLock(w.home)
-	if err != nil || !held || info.PID <= 1 {
+	// A daemon that has just taken the lock (one a shim started, say) has
+	// not written its pid yet: give it a moment to.
+	var held bool
+	var info journal.LockInfo
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var err error
+		held, info, err = journal.ProbeLock(w.home)
+		if err != nil || !held || info.PID > 1 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if !held || info.PID <= 1 {
 		return false
 	}
 	syscall.Kill(info.PID, syscall.SIGKILL)

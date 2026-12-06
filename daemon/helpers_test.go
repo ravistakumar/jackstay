@@ -27,6 +27,24 @@ import (
 // shim` when it is re-executed by a test, a shim or Spawn.
 const envTestMain = "JACKSTAY_DAEMON_TEST_MAIN"
 
+// envHoldLockFirst, set to a duration, makes a re-executed daemon hold
+// daemon.lock that long before it starts for real: a stand-in for the window
+// in which a real daemon holds the lock but has not yet read its ledger.
+const envHoldLockFirst = "JACKSTAY_DAEMON_TEST_HOLD_LOCK"
+
+func holdLockFor(home string, d time.Duration) {
+	f, err := os.OpenFile(filepath.Join(home, "daemon.lock"), os.O_RDWR|os.O_CREATE|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+		return
+	}
+	time.Sleep(d)
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}
+
 // pidDir is where every daemon process a test (or a test's shim) starts
 // records its pid, so cleanup can reap it.
 const pidDir = ".test-pids"
@@ -54,6 +72,9 @@ func TestMain(m *testing.M) {
 			}
 			os.Exit(shim.Run(os.Args[2]))
 		case "daemon":
+			if d, err := time.ParseDuration(os.Getenv(envHoldLockFirst)); err == nil {
+				holdLockFor(os.Getenv("JACKSTAY_HOME"), d)
+			}
 			os.Exit(Main("test", os.Stderr))
 		}
 		// The test binary itself, run again with the marker inherited: a
@@ -480,15 +501,14 @@ func startInProc(t *testing.T, home string, tweak func(*Options)) *inProc {
 			t.Errorf("the daemon did not stop")
 		}
 	})
-	eventually(t, 10*time.Second, "the daemon lock", func() bool {
+	eventually(t, 10*time.Second, "the daemon to finish starting", func() bool {
 		select {
 		case err := <-p.done:
 			p.done <- err
 			return true
 		default:
 		}
-		held, _, _ := journal.ProbeLock(home)
-		return held
+		return daemonReady(home)
 	})
 	return p
 }
@@ -547,13 +567,19 @@ func resend(t *testing.T, home string, c mailbox.Command) {
 	}
 }
 
-// waitLock waits until a daemon holds home's lock.
+// waitLock waits until a daemon holds home's lock and has finished
+// starting. Holding the lock alone is not enough: the lock is taken before
+// recovery, and a start can still fail after it.
 func waitLock(t *testing.T, home string, d time.Duration) {
 	t.Helper()
-	eventually(t, d, "the daemon lock", func() bool {
-		held, _, _ := journal.ProbeLock(home)
-		return held
-	})
+	eventually(t, d, "the daemon to finish starting", func() bool { return daemonReady(home) })
+}
+
+// daemonReady reports whether a daemon holds home's lock and has finished
+// starting.
+func daemonReady(home string) bool {
+	held, info, err := journal.ProbeLock(home)
+	return err == nil && held && info.Ready
 }
 
 // daemonLog returns home/daemon.log, for failure messages.

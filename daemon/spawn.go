@@ -99,44 +99,57 @@ func spawn(exe, home string, extra []string) (*process, error) {
 	return p, nil
 }
 
-// Ensure makes sure a daemon runs for home. If the daemon lock is held it
-// starts nothing and returns false. Otherwise it spawns `exe daemon` (see
-// Spawn) and waits until the lock is held, returning true. It returns an
-// error, with started true, if the new daemon writes a new daemon.err (the
-// error carries its text), if it exits without either, or when ctx ends.
+// Ensure makes sure a daemon runs for home and has finished starting. It
+// returns false at once if a daemon holds the lock and says it is ready
+// (journal.LockInfo.Ready). A daemon that holds the lock but is still
+// starting is waited for. When the lock is free it spawns `exe daemon` (see
+// Spawn) and waits until a daemon holds the lock and is ready, returning true.
+//
+// Holding the lock is not enough: a daemon takes it before it reads its
+// ledger, and lets go if that fails. Ensure returns an error, with started
+// true if it spawned a daemon, if a new daemon.err appears (the error
+// carries its text), if the daemon it spawned exits before one is ready, or
+// when ctx ends.
 //
 // Ensure neither clears nor obeys the `stopped` and daemon.err markers: a
 // command that needs the daemon clears them first. A daemon.err already
-// there before the spawn is not taken for the new daemon's.
+// there before Ensure began is not taken for a new daemon's.
 func Ensure(ctx context.Context, exe, home string) (started bool, err error) {
-	held, _, err := journal.ProbeLock(home)
-	if err != nil {
-		return false, fmt.Errorf("daemon: %w", err)
-	}
-	if held {
-		return false, nil
-	}
 	errPath := filepath.Join(home, ErrFile)
 	before, _ := os.Stat(errPath)
-	p, err := spawn(exe, home, nil)
-	if err != nil {
-		return false, err
-	}
+	var p *process
 	tick := time.NewTicker(ensurePoll)
 	defer tick.Stop()
 	for {
-		if held, _, err := journal.ProbeLock(home); err == nil && held {
-			return true, nil
+		held, info, err := journal.ProbeLock(home)
+		if err != nil {
+			return p != nil, fmt.Errorf("daemon: %w", err)
+		}
+		if held && info.Ready {
+			return p != nil, nil
 		}
 		if msg, ok := newErrFile(errPath, before); ok {
-			return true, fmt.Errorf("daemon: the daemon could not start: %s", msg)
+			return p != nil, fmt.Errorf("daemon: the daemon could not start: %s", msg)
+		}
+		if !held && p == nil {
+			if p, err = spawn(exe, home, nil); err != nil {
+				return false, err
+			}
+		}
+		var done <-chan struct{}
+		if p != nil {
+			done = p.done
 		}
 		select {
-		case <-p.done:
+		case <-done:
 			// Look once more: it may have exited because another daemon
 			// won the lock, or after writing daemon.err.
-			if held, _, err := journal.ProbeLock(home); err == nil && held {
-				return true, nil
+			if held, info, err := journal.ProbeLock(home); err == nil && held {
+				if info.Ready {
+					return true, nil
+				}
+				p = nil // another daemon is starting: wait for it
+				continue
 			}
 			if msg, ok := newErrFile(errPath, before); ok {
 				return true, fmt.Errorf("daemon: the daemon could not start: %s", msg)
@@ -144,7 +157,7 @@ func Ensure(ctx context.Context, exe, home string) (started bool, err error) {
 			return true, fmt.Errorf("daemon: %s daemon exited (%v) without starting; see %s",
 				exe, p.ps, filepath.Join(home, LogFile))
 		case <-ctx.Done():
-			return true, fmt.Errorf("daemon: waiting for the daemon to start: %w", ctx.Err())
+			return p != nil, fmt.Errorf("daemon: waiting for the daemon to start: %w", ctx.Err())
 		case <-tick.C:
 		}
 	}

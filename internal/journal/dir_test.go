@@ -169,6 +169,36 @@ func TestOpenDirLaysOutTheDirectory(t *testing.T) {
 	}
 }
 
+// The holder of daemon.lock says it is ready only once MarkReady is called;
+// until then what the file says is not ready, and a stale "ready" left by
+// the last holder is cleared the moment the lock is taken.
+func TestLockInfoReady(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "daemon.lock"), []byte(`{"pid":1,"epoch":9,"version":"old","ready":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := lockDaemon(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, info, _ := ProbeLock(home); info.Ready || info.PID != 0 {
+		t.Errorf("just after the lock is taken, daemon.lock says %+v", info)
+	}
+	f.Close()
+
+	d := openDir(t, home, dirOptions())
+	if _, info, _ := ProbeLock(home); info.Ready {
+		t.Errorf("before MarkReady, daemon.lock says %+v", info)
+	}
+	if err := d.MarkReady(); err != nil {
+		t.Fatal(err)
+	}
+	if held, info, _ := ProbeLock(home); !held || !info.Ready || info.PID != os.Getpid() {
+		t.Errorf("after MarkReady: held=%v %+v", held, info)
+	}
+	closeDir(t, d, true)
+}
+
 func TestSecondOpenDirIsLocked(t *testing.T) {
 	home := t.TempDir()
 	d := openDir(t, home, dirOptions())

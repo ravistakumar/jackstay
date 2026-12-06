@@ -296,9 +296,9 @@ func startDaemon(t *testing.T, home string) *inProc {
 		})
 	}()
 	t.Cleanup(func() { p.stop(t) })
-	eventually(t, 10*time.Second, "the daemon lock", func() bool {
-		held, _, _ := journal.ProbeLock(home)
-		return held
+	eventually(t, 10*time.Second, "the daemon to finish starting", func() bool {
+		held, info, _ := journal.ProbeLock(home)
+		return held && info.Ready
 	})
 	return p
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravistakumar/jackstay/internal/failpoint"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -26,6 +27,17 @@ const (
 	followBackoffMin = time.Second
 	followBackoffMax = 30 * time.Second
 )
+
+// journaled holds the failpoints hit once a record of their type is
+// durable and folded, before anything is decided from it: the crash
+// suite kills the daemon there to reach the agent rows of the recovery
+// matrix (an agent turn under way, a tool call not yet answered, an
+// attempt parked on its question).
+var journaled = map[string]failpoint.Point{
+	EventAttemptStarted:       failpoint.Declare("attempt.started.journaled"),
+	EventAttemptToolRequested: failpoint.Declare("attempt.tool_requested.journaled"),
+	EventAttemptParked:        failpoint.Declare("attempt.parked.journaled"),
+}
 
 // inputKind says what an actor input carries.
 type inputKind int
@@ -363,6 +375,11 @@ func (a *actor) append(ds []journal.Draft) ([]journal.Record, error) {
 				return recs, err
 			}
 			a.e.logf("%v", err)
+		}
+	}
+	for _, r := range recs {
+		if fp, ok := journaled[r.Type]; ok {
+			fp.Hit()
 		}
 	}
 	return recs, nil

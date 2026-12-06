@@ -23,6 +23,8 @@ import (
 	"github.com/ravistakumar/jackstay/internal/mailbox"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/internal/standin"
+	"github.com/ravistakumar/jackstay/mcp"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // envTestMain makes the test binary act as `jackstay daemon` or `jackstay
@@ -57,6 +59,15 @@ func TestMain(m *testing.M) {
 	// Every process Spawn starts, here or in a re-executed child, records
 	// its pid under its home.
 	onSpawn = recordPID
+	// The fake agent and the tool server it starts are reached by their
+	// first argument alone: a run's processes get the run's environment,
+	// which does not carry envTestMain.
+	if len(os.Args) >= 2 && os.Args[1] == "fake-agent" {
+		os.Exit(runner.FakeMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "mcp" {
+		os.Exit(mcp.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv(envTestMain) == "1" && len(os.Args) >= 2 {
 		switch os.Args[1] {
 		case "shim":

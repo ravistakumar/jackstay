@@ -9,9 +9,12 @@ import (
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/mcp"
+	"github.com/ravistakumar/jackstay/runner"
 
 	// Every package that declares a failpoint, so that failpoint.Names
 	// lists them all. Most are imported anyway; the list is the contract.
+	_ "github.com/ravistakumar/jackstay/engine"
 	_ "github.com/ravistakumar/jackstay/engine/effects"
 	_ "github.com/ravistakumar/jackstay/internal/journal"
 	_ "github.com/ravistakumar/jackstay/internal/mailbox"
@@ -34,6 +37,12 @@ const envShimOnce = "JACKSTAY_CRASHTEST_SHIM_ONCE"
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
+	// The fake agent and the tool server it starts are reached by their
+	// first argument alone: a run's processes get the run's environment,
+	// which does not carry envMain.
+	if len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
+		os.Exit(mainAs(os.Args[1:]))
+	}
 	if os.Getenv(envMain) == "1" && len(os.Args) >= 2 {
 		os.Exit(mainAs(os.Args[1:]))
 	}
@@ -77,6 +86,10 @@ func mainAs(args []string) int {
 		}
 		shimFailpoint()
 		return shim.Run(args[1])
+	case "fake-agent":
+		return runner.FakeMain(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "mcp":
+		return mcp.Main(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "daemon":
 		if len(args) != 1 {
 			return 2

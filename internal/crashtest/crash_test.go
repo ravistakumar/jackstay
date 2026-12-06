@@ -1,6 +1,8 @@
 package crashtest
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +25,9 @@ type crashPoint struct {
 	// inShim marks a point hit in the shim rather than the daemon: the
 	// daemon lives on, and only the first shim keeps the failpoint.
 	inShim bool
+	// agent runs agentWorkflow, with its agent stage ask, instead of
+	// fixtureWorkflow.
+	agent bool
 	// lost names the stages whose attempt may be lost once (see expect).
 	lost map[string]bool
 	// check, if set, makes extra assertions once the run converged.
@@ -88,6 +93,65 @@ var crashPoints = map[string]crashPoint{
 	// has two lines.
 	"attempt.spawn.after_fork": {spec: "attempt.spawn.after_fork@1", inShim: true,
 		lost: map[string]bool{"build": true}, check: wantLost},
+
+	// The agent rows run agentWorkflow, whose ask stage is the fake agent.
+	//
+	// A kill during an agent turn: the daemon dies as soon as ask's first
+	// attempt is journaled started (build's is hit 1). The agent goes on
+	// without it: its first tool call is spooled and waits for an answer,
+	// which the next daemon gives after it reattaches. Nothing re-runs.
+	"attempt.started.journaled": {spec: "attempt.started.journaled@2", agent: true, check: wantAgent},
+	// The agent's first tool call is journaled, its answer not decided or
+	// written: the next daemon decides it from the journal and writes
+	// in/<n>.json; the call is journaled once.
+	"attempt.tool_requested.journaled": {spec: "attempt.tool_requested.journaled@1", agent: true, check: wantAgent},
+	// The attempt is journaled parked on its question: the next daemon
+	// keeps the gate open (it does not open it again), and the answer
+	// resumes the session.
+	"attempt.parked.journaled": {spec: "attempt.parked.journaled@1", agent: true, check: wantAgent},
+}
+
+// wantAgent checks agentWorkflow's ask stage ran as the script says, once:
+// two attempts (the turn that asked, and the resume the answer started),
+// neither lost; each tool call journaled once and answered at most once;
+// one question
+// gate, one park; the notes artifact recorded.
+func wantAgent(w *world, run string) {
+	w.t.Helper()
+	recs := w.records(run)
+	count := map[string]int{}
+	for _, r := range recs {
+		if r.Stage != "ask" {
+			continue
+		}
+		key := r.Type
+		switch r.Type {
+		case engine.EventAttemptToolRequested, engine.EventAttemptToolAnswered:
+			var d struct {
+				OutSeq uint64 `json:"out_seq"`
+			}
+			json.Unmarshal(r.Data, &d)
+			key = fmt.Sprintf("%s a%d/%d", r.Type, r.Attempt, d.OutSeq)
+		}
+		count[key]++
+	}
+	for key, want := range map[string]int{
+		engine.EventAttemptRequested: 2, engine.EventAttemptStarted: 2, engine.EventAttemptLost: 0,
+		engine.EventAttemptParked: 1, engine.EventGateOpened: 1, engine.EventArtifactRecorded: 1,
+		engine.EventAttemptToolRequested + " a1/1": 1, engine.EventAttemptToolAnswered + " a1/1": 1,
+		engine.EventAttemptToolRequested + " a1/2": 1, engine.EventAttemptToolAnswered + " a1/2": 1,
+		// The question is asked with no wait: the turn ends unanswered, and
+		// the answer reaches the resumed session in its prompt.
+		engine.EventAttemptToolRequested + " a1/3": 1, engine.EventAttemptToolAnswered + " a1/3": 0,
+		engine.EventAttemptToolRequested + " a2/1": 1, engine.EventAttemptToolAnswered + " a2/1": 1,
+	} {
+		if count[key] != want {
+			w.t.Errorf("ask has %d %s, want %d (all: %v)\n%s", count[key], key, want, count, w.diag(run))
+		}
+	}
+	if a := w.fold(recs).Attempts["ask.1.a2"]; a.Completion == nil {
+		w.t.Errorf("ask.1.a2 did not complete: %+v", a)
+	}
 }
 
 // wantRepaired checks the ledger records the repair of the run's torn tail.
@@ -119,6 +183,11 @@ func TestCrash(t *testing.T) {
 	for _, n := range names {
 		if _, ok := crashPoints[n]; !ok {
 			t.Errorf("failpoint %s has no entry in crashPoints: say which hit to kill at", n)
+		}
+	}
+	for n := range crashPoints {
+		if !slices.Contains(names, n) {
+			t.Errorf("crashPoints has %s, which no package declares", n)
 		}
 	}
 	var ran atomic.Int64
@@ -166,6 +235,7 @@ func crashAt(t *testing.T, name string, pt crashPoint) []string {
 	w.waitStarted(p)
 
 	d := w.driver()
+	d.agent = pt.agent
 	run := d.create("crash at " + name)
 	fired := func() bool {
 		if pt.inShim {
@@ -226,7 +296,7 @@ func TestCrashENOSPC(t *testing.T) {
 	p := w.startDaemon("JACKSTAY_FAILPOINT=journal.append.torn@8:enospc")
 	w.waitStarted(p)
 	d := w.driver()
-	c, run := w.sendCreateWorkflow("disk full", wf)
+	c, run := w.sendCreateWorkflow("disk full", wf, nil)
 	d.cmds[run] = []string{c.ID}
 
 	w.eventually(driveTimeout, "the daemon to exit after ENOSPC", p.exited)
@@ -366,7 +436,7 @@ func TestCrashLedgerWriteFailure(t *testing.T) {
 			w.waitStarted(p)
 			d := w.driver()
 
-			cb, runB := w.sendCreateWorkflow("waits", gatedWorkflow(t, waiting, gate))
+			cb, runB := w.sendCreateWorkflow("waits", gatedWorkflow(t, waiting, gate), nil)
 			d.cmds[runB] = []string{cb.ID}
 			w.eventually(driveTimeout, "run B's child to wait", func() bool {
 				_, err := os.Stat(waiting)

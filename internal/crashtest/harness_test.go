@@ -33,6 +33,36 @@ const fixtureWorkflow = `{"version": 1, "stages": [
   {"id": "ship", "type": "command", "run": ["echo s >> ship.txt"], "timeout": "10m"}
 ]}`
 
+// agentWorkflow is fixtureWorkflow with an agent stage, ask, between build
+// and the gate: the fake agent (agentScripts) notes something, writes the
+// notes artifact, asks a question and ends its turn, so the stage parks on
+// the question; the answer resumes it, and the second attempt completes.
+// The stage only reads, so it makes no commit of its own.
+const agentWorkflow = `{"version": 1,
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
+  "stages": [
+  {"id": "build", "type": "command", "run": ["echo x >> build.txt"], "timeout": "10m"},
+  {"id": "ask", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["notes"], "timeout": "10m"},
+  {"id": "approve", "type": "gate", "show": ["diff", "build", "notes"]},
+  {"id": "ship", "type": "command", "run": ["echo s >> ship.txt"], "timeout": "10m"}
+]}`
+
+// agentScripts are the fake agent's scripts for agentWorkflow's ask stage,
+// as the run carries them.
+var agentScripts = map[string][]byte{
+	"fake/ask.1.1.json": []byte(`[
+  {"tool": {"name": "jackstay_note", "args": {"text": "reading the README"}}},
+  {"tool": {"name": "jackstay_artifact_write", "args": {"name": "notes", "content": "the README says hello\n"}}},
+  {"tool": {"name": "jackstay_ask_human", "args": {"question": "Ship it?", "wait_seconds": 0}}}
+]`),
+	"fake/ask.1.2.json": []byte(`[
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "noted"}}}
+]`),
+}
+
+// answer is what the driver answers every question with.
+const answer = "yes"
+
 // driveTimeout bounds how long a run may take to converge. A lost attempt
 // is re-run only after a 10s backoff, so it is generous.
 const driveTimeout = 60 * time.Second
@@ -203,13 +233,14 @@ func (w *world) killDaemon() bool {
 // command and its run.
 func (w *world) sendCreate(intent string) (mailbox.Command, string) {
 	w.t.Helper()
-	return w.sendCreateWorkflow(intent, fixtureWorkflow)
+	return w.sendCreateWorkflow(intent, fixtureWorkflow, nil)
 }
 
-// sendCreateWorkflow sends a run.create for the workflow wf.
-func (w *world) sendCreateWorkflow(intent, wf string) (mailbox.Command, string) {
+// sendCreateWorkflow sends a run.create for the workflow wf, which carries
+// files (agent scripts, by their path under .jackstay/).
+func (w *world) sendCreateWorkflow(intent, wf string, files map[string][]byte) (mailbox.Command, string) {
 	w.t.Helper()
-	args := daemon.CreateArgs{Repo: w.repo, Intent: intent, Workflow: []byte(wf),
+	args := daemon.CreateArgs{Repo: w.repo, Intent: intent, Workflow: []byte(wf), Files: files,
 		Env: daemon.CreateEnv{Vars: map[string]string{"PATH": standin.PathWithoutAgents()}}}
 	c := w.send(engine.CmdRunCreate, "", args)
 	run, err := engine.RunIDFor(c.ID)
@@ -234,13 +265,16 @@ func (w *world) send(typ, run string, args any) mailbox.Command {
 }
 
 // driver drives runs to completion: it approves each open gate once, with
-// the digest its journal records, and restarts the daemon (without any
+// the digest its journal records (answering a question with answer), and
+// restarts the daemon (without any
 // failpoint) whenever none holds the lock.
 type driver struct {
 	w    *world
 	cmds map[string][]string // run -> the IDs of the commands sent for it
 	// approved holds run + "/" + gate for each gate approved.
 	approved map[string]bool
+	// agent makes create use agentWorkflow instead of fixtureWorkflow.
+	agent bool
 	// beforeRestart, if set, is called before each restart.
 	beforeRestart func()
 	restarts      int
@@ -252,7 +286,11 @@ func (w *world) driver() *driver {
 
 // create sends a run.create and remembers its command.
 func (d *driver) create(intent string) string {
-	c, run := d.w.sendCreate(intent)
+	wf, files := fixtureWorkflow, map[string][]byte(nil)
+	if d.agent {
+		wf, files = agentWorkflow, agentScripts
+	}
+	c, run := d.w.sendCreateWorkflow(intent, wf, files)
 	d.cmds[run] = append(d.cmds[run], c.ID)
 	return run
 }
@@ -278,7 +316,11 @@ func (d *driver) step(restart bool) bool {
 			if g.Status != engine.GateStatusOpen || d.approved[run+"/"+id] {
 				continue
 			}
-			c := w.send(engine.CmdGateDecide, run, engine.GateDecideArgs{Gate: id, Choice: "approve", Seen: g.Subject.Digest})
+			choice := engine.ChoiceApprove
+			if g.Kind == engine.GateQuestion {
+				choice = answer
+			}
+			c := w.send(engine.CmdGateDecide, run, engine.GateDecideArgs{Gate: id, Choice: choice, Seen: g.Subject.Digest})
 			d.cmds[run] = append(d.cmds[run], c.ID)
 			d.approved[run+"/"+id] = true
 		}

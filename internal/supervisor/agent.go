@@ -2,12 +2,14 @@ package supervisor
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
@@ -35,11 +38,14 @@ const PromptFile = "prompt.md"
 type RunnerFor func(spec engine.AttemptSpec, script []byte) (runner.Runner, error)
 
 // defaultRunners is the registry Options.Runners defaults to: the fake
-// runner, run by exe.
+// runner, run by exe, and Claude Code's, whose tool server is exe.
 func defaultRunners(exe string) map[string]RunnerFor {
 	return map[string]RunnerFor{
 		workflow.RunnerFake: func(_ engine.AttemptSpec, script []byte) (runner.Runner, error) {
 			return runner.NewFake(exe, script), nil
+		},
+		workflow.RunnerClaude: func(engine.AttemptSpec, []byte) (runner.Runner, error) {
+			return runner.NewClaude(exe), nil
 		},
 	}
 }
@@ -64,6 +70,39 @@ func (s *Supervisor) runnerOf(spec engine.AttemptSpec, script []byte) (runner.Ru
 		return nil, noStart("runner %s: %v", spec.Runner, err)
 	}
 	return r, nil
+}
+
+// sandboxDirs fills in what a runner that sandboxes its agent needs: the
+// repository's common git directory (not to be written), the data
+// directory and the home directory the agent runs with (HOME in the run's
+// captured environment, else this process's), under which its secrets are
+// not to be read.
+func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
+	if repo == "" {
+		return noStart("the attempt does not name its repository")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	common, err := gitws.CommonDir(ctx, repo)
+	if err != nil {
+		return noStart("%v", err)
+	}
+	env := map[string]string{}
+	if err := shim.ReadJSON(envFile(s.opt.Home, run), &env); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	home := env["HOME"]
+	if !filepath.IsAbs(home) {
+		if home, err = os.UserHomeDir(); err != nil {
+			return noStart("no home directory: %v", err)
+		}
+	}
+	data, err := filepath.Abs(s.opt.Home)
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	turn.GitCommonDir, turn.DataDir, turn.HomeDir = common, data, home
+	return nil
 }
 
 // readDigest returns the content of the blob with digest d.
@@ -112,7 +151,18 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 	}
 	turn := runner.Turn{AttemptDir: dir, Workdir: spec.Workdir, PromptFile: PromptFile, Session: spec.Session, Resume: spec.Resume}
 	if p := spec.Policy; p != nil {
-		turn.Policy = runner.Policy{Access: p.Access, Network: p.Network, Shell: slices.Clone(p.Shell), BudgetUSD: p.BudgetUSD}
+		turn.Policy = runner.Policy{Access: p.Access, Network: p.Network, Shell: slices.Clone(p.Shell),
+			BudgetUSD: p.BudgetUSD, SpentUSD: p.SpentUSD}
+	}
+	if r.Capabilities().NativeSandbox {
+		if err := s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
+			return shim.Launch{}, err
+		}
+	}
+	if p, ok := r.(runner.Preflighter); ok {
+		if err := p.Preflight(turn); err != nil {
+			return shim.Launch{}, noStart("%v", err)
+		}
 	}
 	l, err := r.Launch(turn)
 	if err != nil {

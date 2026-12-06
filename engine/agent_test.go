@@ -114,7 +114,7 @@ func TestAgentAttemptRequested(t *testing.T) {
 		Preamble: PreambleDigest(testRun, "spec", 1, "do the thing"),
 		Script:   "d-spec-script",
 		Produces: []string{"spec"},
-		Context:  &AgentContext{Intent: "do the thing"},
+		Context:  &AgentContext{Intent: "do the thing", Repo: "/repo"},
 	}
 	if !reflect.DeepEqual(*in.Attempt, want) {
 		t.Fatalf("spec\n got %+v\nwant %+v", *in.Attempt, want)

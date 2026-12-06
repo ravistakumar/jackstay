@@ -198,7 +198,7 @@ func TestAgentCannotStart(t *testing.T) {
 	for name, change := range map[string]func(*engine.AttemptSpec){
 		"prompt missing":   func(s *engine.AttemptSpec) { s.Prompt = strings.Repeat("ab", 32) },
 		"script missing":   func(s *engine.AttemptSpec) { s.Script = strings.Repeat("cd", 32) },
-		"unknown runner":   func(s *engine.AttemptSpec) { s.Runner = "claude" },
+		"unknown runner":   func(s *engine.AttemptSpec) { s.Runner = "codex" },
 		"preamble differs": func(s *engine.AttemptSpec) { s.Context.Intent = "something else" },
 		"artifact missing": func(s *engine.AttemptSpec) {
 			s.Artifacts = map[string]blob.Ref{"spec": {SHA256: strings.Repeat("ef", 32), Size: 1}}

@@ -426,6 +426,9 @@ type AgentContext struct {
 	Intent  string
 	Notes   []Note
 	Answers []QuestionAnswer
+	// Repo is the run's repository (RunCreated.Repo), whose common git
+	// directory an agent's sandbox must not write.
+	Repo string
 }
 
 // QuestionAnswer is a person's answer to a question gate of a stage

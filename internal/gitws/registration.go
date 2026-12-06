@@ -245,3 +245,11 @@ func (c repoConfig) mainWorktree(common string) string {
 	}
 	return common
 }
+
+// CommonDir returns the common git directory of the repository at repo, as
+// an absolute path with links resolved: the directory an agent's sandbox
+// must not write.
+func CommonDir(ctx context.Context, repo string) (string, error) {
+	common, _, err := readRepo(ctx, repo)
+	return common, err
+}

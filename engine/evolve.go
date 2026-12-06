@@ -589,7 +589,7 @@ func applyAttemptRequested(s *RunState, r journal.Record, d AttemptRequested) er
 	return nil
 }
 
-func applyAttemptStarted(s *RunState, r journal.Record, _ AttemptStarted) error {
+func applyAttemptStarted(s *RunState, r journal.Record, d AttemptStarted) error {
 	a, err := attemptOf(s, r, AttemptStatusRequested, AttemptStatusCancelling)
 	if err != nil {
 		return err
@@ -601,6 +601,7 @@ func applyAttemptStarted(s *RunState, r journal.Record, _ AttemptStarted) error 
 		a.Status = AttemptStatusRunning
 	}
 	a.StartedAt = r.TS
+	a.Warnings = slices.Clone(d.Warnings)
 	s.Attempts[a.ID] = a
 	return nil
 }

@@ -288,3 +288,33 @@ func TestAgentSessionMismatchWarns(t *testing.T) {
 		}
 	})
 }
+
+// What the supervisor warns of when it reports an attempt started is
+// journaled with attempt.started and kept on the attempt; a start with no
+// warning has no such member.
+func TestAttemptStartedWarnings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.sup.DeliverTwice(true)
+		warning := "/home/user/.claude has more than 4096 directories below its top level"
+		h.sup.Script("spec", enginetest.Script{PerStart: []enginetest.Script{
+			{Delay: time.Second, BindSession: true, Codes: []int{1}, TurnEnded: "error", Warnings: []string{warning}},
+			{CannotStart: "stop here"},
+		}})
+		h.open()
+		defer h.done()
+		run := h.create(wfOneAgent)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		started := h.ofType(run, engine.EventAttemptStarted)
+		if len(started) != 1 {
+			t.Fatalf("journal %v", h.types(run))
+		}
+		var d engine.AttemptStarted
+		json.Unmarshal(started[0].Data, &d)
+		if !slices.Equal(d.Warnings, []string{warning}) || !slices.Equal(h.state(run).Attempts["spec.1.a1"].Warnings, []string{warning}) {
+			t.Fatalf("attempt.started %s; attempt %+v", started[0].Data, h.state(run).Attempts["spec.1.a1"])
+		}
+	})
+}

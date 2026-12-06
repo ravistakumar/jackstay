@@ -67,6 +67,10 @@ type attemptJSON struct {
 	// Unlike stdout, stderr is not stored as a blob or cited by the
 	// journal, so it is not covered by verify.
 	StderrTail string `json:"stderr_tail,omitempty"`
+	// Warnings are what jackstay warned of when it launched the attempt
+	// (attempt.started): a home secret directory too big to search whole
+	// for links, say.
+	Warnings []string `json:"warnings,omitempty"`
 	// WaitingOnChildLock and ChildLock are as in statusJSON, for this
 	// attempt.
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
@@ -96,7 +100,7 @@ func showCmd(c *cmd, args []string) int {
 	}
 	for _, a := range attemptsInOrder(v.State) {
 		x := attemptJSON{ID: a.ID, Stage: a.Stage, Visit: a.Visit, N: a.N, Status: string(a.Status), Code: a.Code,
-			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout}
+			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout, Warnings: a.Warnings}
 		if !a.StartedAt.IsZero() {
 			t := a.StartedAt
 			x.Started = &t
@@ -136,6 +140,9 @@ func showCmd(c *cmd, args []string) int {
 		c.out("%s", line)
 		if x.wait != nil {
 			c.out("  %s", x.wait.text())
+		}
+		for _, w := range x.Warnings {
+			c.out("  warning: %s", oneLine(w))
 		}
 		for _, cmd := range x.Commands {
 			c.out("  $ %s", oneLine(cmd))

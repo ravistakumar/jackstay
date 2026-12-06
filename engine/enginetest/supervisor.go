@@ -46,6 +46,8 @@ type Script struct {
 	// right after started, or Session if set.
 	BindSession bool
 	Session     string
+	// Warnings are reported with started.
+	Warnings []string
 	// TurnEnded, ResetAt and Usage are reported with the exit.
 	TurnEnded string
 	ResetAt   *time.Time
@@ -314,6 +316,7 @@ type behaviour struct {
 	resetAt  *time.Time
 	usage    engine.Usage
 	noStart  string
+	warnings []string
 }
 
 // plan works out a start's behaviour from its commands' scripts, as a shell
@@ -339,6 +342,7 @@ func (f *FakeSupervisor) plan(ref engine.AttemptRef, spec engine.AttemptSpec) be
 			b.session = spec.Session
 		}
 		b.turn, b.usage, b.resetAt = s.TurnEnded, s.Usage, s.ResetAt
+		b.warnings = s.Warnings
 		if s.CannotStart != "" {
 			b.noStart = s.CannotStart
 			return b
@@ -419,7 +423,7 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 	for _, fn := range b.before {
 		fn(b.spec)
 	}
-	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid})
+	a.emit(engine.Observation{Kind: engine.ObsStarted, ShimPID: pid, Warnings: b.warnings})
 	if b.session != "" {
 		a.emit(engine.Observation{Kind: engine.ObsSessionBound, Session: b.session, Model: "fake-model", Version: "fake"})
 	}

@@ -11,7 +11,8 @@ import (
 
 // Observation kinds: what a supervisor saw happen to an attempt.
 const (
-	// ObsStarted: the shim claimed the attempt. ShimPID is set.
+	// ObsStarted: the shim claimed the attempt. ShimPID is set, and
+	// Warnings when the launch has any.
 	ObsStarted = "started"
 	// ObsProgress: output was ingested up to Offset (the end of the last
 	// whole stdout line), with cumulative Usage.
@@ -45,13 +46,17 @@ type Observation struct {
 	Ref  AttemptRef
 	Kind string // one of the Obs* constants
 
-	ShimPID int       // started
-	Offset  int64     // progress, exited
-	Usage   Usage     // progress, exited: an agent's cumulative usage
-	Code    int       // exited
-	Signal  string    // exited
-	Stdout  *blob.Ref // exited
-	Reason  string    // lost; tool: why the spool file is not a valid request
+	ShimPID int // started
+	// Warnings, on started, are what the supervisor wants a person to
+	// know about how the attempt was launched (a search it cut short,
+	// say); journaled with attempt.started.
+	Warnings []string
+	Offset   int64     // progress, exited
+	Usage    Usage     // progress, exited: an agent's cumulative usage
+	Code     int       // exited
+	Signal   string    // exited
+	Stdout   *blob.Ref // exited
+	Reason   string    // lost; tool: why the spool file is not a valid request
 	// TurnEnded is why an agent's last turn ended (runner.Reason*), on
 	// exited; ResetAt, for a turn that ended on its usage limit, when the
 	// agent said the limit resets.

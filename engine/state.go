@@ -107,6 +107,9 @@ type Attempt struct {
 	// LostReason and CannotStart come from attempt.lost.
 	LostReason  string
 	CannotStart bool
+	// Warnings come from attempt.started: what the supervisor reported
+	// about the launch. Evolve never writes the slice in place.
+	Warnings []string
 	// NativeSession comes from attempt.session_bound.
 	NativeSession string
 	// Completion is the agent's accepted jackstay_complete

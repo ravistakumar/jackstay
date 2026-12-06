@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -405,7 +406,7 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 		if started {
 			return journal.Draft{}, false
 		}
-		typ, data = EventAttemptStarted, AttemptStarted{ShimPID: o.ShimPID}
+		typ, data = EventAttemptStarted, AttemptStarted{ShimPID: o.ShimPID, Warnings: slices.Clone(o.Warnings)}
 	case ObsProgress:
 		if !started || o.Offset <= at.Cursor.Offset {
 			return journal.Draft{}, false

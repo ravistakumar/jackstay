@@ -476,9 +476,13 @@ type AttemptRequested struct {
 	Idempotent bool `json:"idempotent"`
 }
 
-// AttemptStarted records that the shim claimed the attempt.
+// AttemptStarted records that the shim claimed the attempt. Warnings are
+// what the supervisor reported about the launch that a person should know
+// and that did not stop it: a search for links inside a home secret that
+// was cut short, say.
 type AttemptStarted struct {
-	ShimPID int `json:"shim_pid"`
+	ShimPID  int      `json:"shim_pid"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AttemptSessionBound records the agent session an attempt runs in, as the

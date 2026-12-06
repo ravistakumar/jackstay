@@ -135,7 +135,7 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, invalidf("the workflow: %v", err)
 	}
-	runners, err := chooseRunners(wf)
+	runners, err := chooseRunners(wf, a.Env.Vars["PATH"])
 	if err != nil {
 		return nil, err
 	}

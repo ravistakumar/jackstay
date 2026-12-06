@@ -158,11 +158,12 @@ func TestPrepareCreateInvalid(t *testing.T) {
 		"unknown format": {func() []byte { a := ok; a.Format = "toml"; return mustJSON(a) }, "format"},
 		"not JSON":       {func() []byte { return []byte(`[`) }, "arguments"},
 		"codex agent":    {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) }, `agent "rev": runner "codex" is not supported yet`},
-		"claude agent": {func() []byte {
+		"claude agent, not installed": {func() []byte {
 			a := ok
 			a.Workflow = []byte(strings.Replace(wfAgent, `"codex"`, `"claude", "fallback": "codex"`, 1))
+			a.Env.Vars = map[string]string{"PATH": notRepo}
 			return mustJSON(a)
-		}, `agent "rev": runner "claude" is not supported yet, nor is its fallback "codex"`},
+		}, `agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not supported yet`},
 		"prompt not sent": {func() []byte { a := fakeArgs(ok); delete(a.Files, "prompts/spec.md"); return mustJSON(a) }, `stage "spec": prompt file prompts/spec.md was not sent`},
 		"file not named":  {func() []byte { a := fakeArgs(ok); a.Files["prompts/other.md"] = []byte("x"); return mustJSON(a) }, `file prompts/other.md is neither a prompt nor a script the workflow names`},
 		"not a script":    {func() []byte { a := fakeArgs(ok); a.Files["fake/notes.md"] = []byte("x"); return mustJSON(a) }, `file fake/notes.md is neither a prompt nor a script the workflow names`},

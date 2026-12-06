@@ -125,8 +125,8 @@ func TestInit(t *testing.T) {
 		filepath.Join(root, ".jackstay", "prompts", "implement.md"),
 		filepath.Join(root, ".jackstay", "prompts", "review.md"),
 		"go", "go build ./...", "go test ./...",
-		"agents use claude and codex, whose runners are not supported yet",
-		"jackstay run refuses this workflow", "with the fake runner (runner: fake)", "next:",
+		"Claude Code (claude) must be on your PATH", "Codex's runner is not supported yet",
+		"the reviewer falls back to claude", "next:",
 	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("output does not mention %q:\n%s", want, r.out)

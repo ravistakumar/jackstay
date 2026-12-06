@@ -3,7 +3,9 @@ package daemon
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -19,14 +21,45 @@ const (
 	MaxCreateFiles = 512 << 10
 )
 
-// supportedRunners are the runners a run can use now. Claude Code and
-// Codex come with their adapters.
-var supportedRunners = []string{workflow.RunnerFake}
+// supportedRunners are the runners a run can use now. Codex comes with its
+// adapter.
+var supportedRunners = []string{workflow.RunnerFake, workflow.RunnerClaude}
+
+// runnerProblem says why runner cannot run with path, the PATH the run
+// captured: it is not supported yet, or (Claude Code) its binary is not on
+// that PATH, which is the one the shim will look it up on. Empty means it
+// can run.
+func runnerProblem(runner, path string) string {
+	switch {
+	case !slices.Contains(supportedRunners, runner):
+		return "is not supported yet"
+	case runner == workflow.RunnerClaude && !onPath(workflow.RunnerClaude, path):
+		return "is not installed (no claude on the PATH jackstay run captured)"
+	}
+	return ""
+}
+
+// onPath reports whether an executable regular file named name is in one of
+// the absolute directories of path. Relative entries are skipped: the
+// shim's working directory is the worktree, not the daemon's.
+func onPath(name, path string) bool {
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // chooseRunners picks the runner of each agent an agent stage of wf uses:
-// its runner if it can run, else its fallback if that can. An agent with
-// neither makes the run.create invalid.
-func chooseRunners(wf *workflow.Workflow) (map[string]string, error) {
+// its runner if it can run with path (the PATH the run captured), else its
+// fallback if that can. An agent with neither makes the run.create
+// invalid.
+func chooseRunners(wf *workflow.Workflow, path string) (map[string]string, error) {
 	var out map[string]string
 	for _, s := range wf.Stages {
 		if s.Type != workflow.TypeAgent {
@@ -37,15 +70,18 @@ func chooseRunners(wf *workflow.Workflow) (map[string]string, error) {
 		}
 		a := wf.Agents[s.Agent]
 		var chosen string
+		why := runnerProblem(a.Runner, path)
 		switch {
-		case slices.Contains(supportedRunners, a.Runner):
+		case why == "":
 			chosen = a.Runner
-		case a.Fallback != "" && slices.Contains(supportedRunners, a.Fallback):
-			chosen = a.Fallback
 		case a.Fallback != "":
-			return nil, invalidf("the workflow: agent %q: runner %q is not supported yet, nor is its fallback %q", s.Agent, a.Runner, a.Fallback)
+			fwhy := runnerProblem(a.Fallback, path)
+			if fwhy != "" {
+				return nil, invalidf("the workflow: agent %q: runner %q %s, and its fallback %q %s", s.Agent, a.Runner, why, a.Fallback, fwhy)
+			}
+			chosen = a.Fallback
 		default:
-			return nil, invalidf("the workflow: agent %q: runner %q is not supported yet", s.Agent, a.Runner)
+			return nil, invalidf("the workflow: agent %q: runner %q %s", s.Agent, a.Runner, why)
 		}
 		if out == nil {
 			out = map[string]string{}

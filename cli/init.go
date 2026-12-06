@@ -114,8 +114,8 @@ func initCmd(c *cmd, args []string) int {
 	for _, r := range checks.Run {
 		c.out("  %s", r)
 	}
-	c.out("The workflow's agents use claude and codex, whose runners are not supported yet, so")
-	c.out("jackstay run refuses this workflow. Agent stages run today only with the fake runner (runner: fake).")
+	c.out("The workflow's agents use Claude Code: Claude Code (claude) must be on your PATH when you run")
+	c.out("jackstay run. Codex's runner is not supported yet, so the reviewer falls back to claude.")
 	c.out("next: read and edit %s and the prompts, then commit .jackstay/.", files[0].path)
 	return ExitOK
 }

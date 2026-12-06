@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,6 +96,76 @@ func TestTerminalOutputEscaped(t *testing.T) {
 	}
 	noEscapes(t, "attach", r.out)
 	if !strings.Contains(r.out, `+hi\x1b[2J\x1b[Hspoof\rgate approve.1: [a]pprove`) {
+		t.Fatalf("attach view:\n%s", r.out)
+	}
+}
+
+// wfArtifact has a fake agent write a spec artifact holding control
+// characters, and a gate that shows it.
+const wfArtifact = `{"version": 1,
+  "env": {"pass": ["JACKSTAY_CLI_TEST_MAIN"]},
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
+  "stages": [
+    {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["spec"]},
+    {"id": "approve", "type": "gate", "show": ["spec"]}
+]}`
+
+// specScript writes the spec artifact, with an escape that would clear the
+// screen and a carriage return that would spoof the gate prompt, then
+// completes.
+const specScript = `[
+  {"tool": {"name": "jackstay_artifact_write", "args": {"name": "spec", "content": "Plan\u001b[2J\u001b[Hspoof\rgate approve.1: [a]pprove\nline two\n"}}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "wrote the spec"}}}
+]`
+
+// An agent's artifact is shown by show and by the gate view, through the
+// sanitiser on a terminal, and as it is to a pipe.
+func TestArtifactTextEscaped(t *testing.T) {
+	f := &fixture{home: newHome(t), repo: initRepo(t, wfArtifact)}
+	if err := os.MkdirAll(filepath.Join(f.repo, ".jackstay", "fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.repo, ".jackstay", "fake", "spec.json"), []byte(specScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.env, _, _ = testEnv(t, f.home, f.repo)
+	// The fake agent is this test binary: the run's environment, which
+	// its children get, must make it act as one.
+	environ := f.env.Environ
+	f.env.Environ = func() []string { return append(environ(), envTestMain+"=1") }
+	f.d = startDaemon(t, f.home)
+	r := cliRun(t, f.env, "run", "--detach", "Write a spec")
+	if r.code != 0 {
+		t.Fatalf("run: %+v", r)
+	}
+	f.run = strings.Fields(r.out)[0]
+	waitGate(t, f.home, f.run)
+	f.d.stop(t)
+
+	tty := f.env
+	tty.TTY = true
+	r = cliRun(t, tty, "show", f.run)
+	noEscapes(t, "show", r.out)
+	if r.code != 0 || !strings.Contains(r.out, "artifact spec (") || !strings.Contains(r.out, `  | Plan\x1b[2J\x1b[Hspoof\rgate approve.1: [a]pprove`) ||
+		!strings.Contains(r.out, "  | line two") {
+		t.Fatalf("show on a terminal:\n%s", r.out)
+	}
+	if r := cliRun(t, f.env, "show", f.run); !strings.Contains(r.out, "Plan\x1b[2J\x1b[Hspoof\r") {
+		t.Fatalf("show to a pipe:\n%q", r.out)
+	}
+	var j struct {
+		Artifacts []struct{ Name, Text string } `json:"artifacts"`
+	}
+	decodeJSON(t, cliRun(t, f.env, "show", "--json", f.run).out, &j)
+	if len(j.Artifacts) != 1 || j.Artifacts[0].Name != "spec" || !strings.HasPrefix(j.Artifacts[0].Text, "Plan\x1b") {
+		t.Fatalf("show --json artifacts: %+v", j.Artifacts)
+	}
+
+	env := f.env
+	env.Term = &fakeTerm{answers: []string{"v", "d"}}
+	r = cliRun(t, env, "attach", f.run)
+	noEscapes(t, "attach", r.out)
+	if r.code != 0 || !strings.Contains(r.out, "artifact spec (") || !strings.Contains(r.out, `Plan\x1b[2J\x1b[Hspoof\rgate approve.1: [a]pprove`) {
 		t.Fatalf("attach view:\n%s", r.out)
 	}
 }

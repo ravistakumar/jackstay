@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
@@ -193,6 +194,18 @@ func (c *cmd) view(v *runView, id string) error {
 	for _, name := range sortedKeys(m.Results) {
 		r := m.Results[name]
 		c.out("  result %s: %s exited %d", name, r.Attempt, r.Code)
+	}
+	for _, name := range sortedKeys(m.Artifacts) {
+		ref := m.Artifacts[name]
+		b, err := readBlob(blob.New(c.env.Home), ref)
+		if err != nil {
+			return fmt.Errorf("gate %s's artifact %s: %w", id, name, err)
+		}
+		c.out("artifact %s (%d bytes)", name, ref.Size)
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			b = append(b, '\n')
+		}
+		c.write(b)
 	}
 	if patch != nil {
 		c.write(patch)

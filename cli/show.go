@@ -31,7 +31,18 @@ const tailBytes = 64 << 10
 // showJSON is `show --json`.
 type showJSON struct {
 	statusJSON
-	Attempts []attemptJSON `json:"attempts"`
+	Attempts  []attemptJSON  `json:"attempts"`
+	Artifacts []artifactJSON `json:"artifacts"`
+}
+
+// artifactJSON is the latest version of one artifact in `show --json`.
+type artifactJSON struct {
+	Name string   `json:"name"`
+	Blob blob.Ref `json:"blob"`
+	// Text is the artifact, as the agent wrote it, up to the first
+	// tailBytes; Problem says why it is not shown.
+	Text    string `json:"text,omitempty"`
+	Problem string `json:"problem,omitempty"`
 }
 
 // attemptJSON is one attempt in `show --json`.
@@ -75,8 +86,14 @@ func showCmd(c *cmd, args []string) int {
 	if v == nil {
 		return c.fail("%v", err)
 	}
-	j := showJSON{statusJSON: summary(c.env.Home, v, err), Attempts: []attemptJSON{}}
+	j := showJSON{statusJSON: summary(c.env.Home, v, err), Attempts: []attemptJSON{}, Artifacts: []artifactJSON{}}
 	blobs := blob.New(c.env.Home)
+	for _, name := range sortedKeys(v.State.Artifacts) {
+		ref := v.State.Artifacts[name]
+		x := artifactJSON{Name: name, Blob: ref}
+		x.Text, x.Problem = head(blobs, ref)
+		j.Artifacts = append(j.Artifacts, x)
+	}
 	for _, a := range attemptsInOrder(v.State) {
 		x := attemptJSON{ID: a.ID, Stage: a.Stage, Visit: a.Visit, N: a.N, Status: string(a.Status), Code: a.Code,
 			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout}
@@ -137,10 +154,44 @@ func showCmd(c *cmd, args []string) int {
 			}
 		}
 	}
+	for _, x := range j.Artifacts {
+		c.out("artifact %s (%d bytes)", x.Name, x.Blob.Size)
+		if x.Problem != "" {
+			c.out("  %s", x.Problem)
+			continue
+		}
+		lines := strings.Split(strings.TrimRight(x.Text, "\n"), "\n")
+		more := 0
+		if len(lines) > tailLines {
+			lines, more = lines[:tailLines], len(lines)-tailLines
+		}
+		for _, l := range lines {
+			c.out("  | %s", l)
+		}
+		if more > 0 {
+			c.out("  ... %d more lines", more)
+		}
+	}
 	if err != nil {
 		return ExitError
 	}
 	return ExitOK
+}
+
+// head returns the start of the blob ref cites, up to tailBytes, or why it
+// cannot.
+func head(blobs *blob.Store, ref blob.Ref) (text, problem string) {
+	b, err := readBlob(blobs, ref)
+	if errors.Is(err, blob.ErrMissing) {
+		return "", fmt.Sprintf("missing (blob %s was deleted)", ref.SHA256)
+	}
+	if err != nil {
+		return "", err.Error()
+	}
+	if len(b) > tailBytes {
+		b = b[:tailBytes]
+	}
+	return string(b), ""
 }
 
 // attemptsInOrder returns s's attempts in the order they were requested.

@@ -278,3 +278,158 @@ func settle(home string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// agentRepo returns a repository whose .jackstay holds workflow wf and the
+// fake agent's scripts, by name under .jackstay/fake, and the data
+// directory for it, reaped at cleanup.
+func agentRepo(t *testing.T, wf string, scripts map[string]string) (home, repo string) {
+	t.Helper()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = filepath.Join(tmp, "home")
+	t.Cleanup(func() { reap(t, home); settle(home) })
+	repo = filepath.Join(tmp, "repo")
+	os.MkdirAll(filepath.Join(repo, ".jackstay", "fake"), 0o755)
+	gitT(t, repo, "init", "-q", "-b", "main", "--template=")
+	os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, ".jackstay", "workflow.json"), []byte(wf), 0o644)
+	for name, s := range scripts {
+		os.WriteFile(filepath.Join(repo, ".jackstay", "fake", name), []byte(s), 0o644)
+	}
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+	return home, repo
+}
+
+// waitRun polls `jackstay status run` until its output holds want.
+func waitRun(t *testing.T, home, repo, run, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, out, _ := jackstay(t, home, repo, nil, "status", run)
+		if strings.Contains(out, want) {
+			return out
+		}
+		if time.Now().After(deadline) {
+			_, show, _ := jackstay(t, home, repo, nil, "show", run)
+			t.Fatalf("run %s never showed %q:\n%s", run, want, show)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// The fake agent's scripts of the agent end-to-end tests. The fake agent
+// and the tool server it starts are this test binary, so the workflow
+// passes JACKSTAY_E2E_MAIN to the run's processes.
+const (
+	agentSpecScript = `[
+  {"tool": {"name": "jackstay_note", "args": {"text": "read the README"}}},
+  {"tool": {"name": "jackstay_artifact_write", "args": {"name": "spec", "content": "# Spec\n\nAdd hello.txt saying hello.\n"}}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "wrote the spec"}}}
+]`
+	agentImplementScript = `[
+  {"write_file": {"path": "hello.txt", "content": "hello\n"}},
+  {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "added hello.txt"}}}
+]`
+	agentFailScript = `[
+  {"tool": {"name": "jackstay_complete", "args": {"status": "failed", "summary": "cannot do it"}}}
+]`
+)
+
+// Agent stages end to end through the binary and a real daemon: a fake
+// agent writes a spec, a gate shows it and is approved with the CLI, a
+// second fake agent changes a file, and a command stage checks it. The run
+// completes, its branch has the harness commit with the agent's file, and
+// verify passes.
+func TestEndToEndAgentStages(t *testing.T) {
+	home, repo := agentRepo(t, `{"version": 1,
+  "env": {"pass": ["JACKSTAY_E2E_MAIN"]},
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
+  "stages": [
+    {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["spec"]},
+    {"id": "approve-spec", "type": "gate", "show": ["spec"]},
+    {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "builtin:implement", "needs": ["spec"]},
+    {"id": "verify", "type": "command", "run": ["grep -qx hello hello.txt"], "timeout": "10m"}
+]}`, map[string]string{"spec.json": agentSpecScript, "implement.json": agentImplementScript})
+
+	code, out, errOut := jackstay(t, home, repo, nil, "run", "Add hello.txt")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+	waitRun(t, home, repo, run, "waiting on approve-spec.1")
+
+	_, out, _ = jackstay(t, home, repo, nil, "show", run)
+	if !strings.Contains(out, "artifact spec (") || !strings.Contains(out, "  | Add hello.txt saying hello.") {
+		t.Fatalf("show does not show the spec:\n%s", out)
+	}
+	if code, out, errOut := jackstay(t, home, repo, nil, "approve", "approve-spec.1", "--run", run); code != 0 || !strings.Contains(out, "approved approve-spec.1") {
+		t.Fatalf("approve: %d %q %q", code, out, errOut)
+	}
+	status := waitRun(t, home, repo, run, "status completed")
+
+	var branch string
+	for _, l := range strings.Split(status, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "branch" {
+			branch = f[1]
+		}
+	}
+	if branch == "" {
+		t.Fatalf("no branch in status:\n%s", status)
+	}
+	if got := gitT(t, repo, "show", branch+":hello.txt"); got != "hello" {
+		t.Fatalf("hello.txt on %s: %q", branch, got)
+	}
+	if files := gitT(t, repo, "diff", "--name-only", "main", branch); files != "hello.txt" {
+		t.Fatalf("the branch changes %q, want hello.txt alone", files)
+	}
+	if code, out, errOut := jackstay(t, home, repo, nil, "verify"); code != 0 || !strings.Contains(out, run+" ok") {
+		t.Fatalf("verify: %d %q %q", code, out, errOut)
+	}
+	_, log, _ := jackstay(t, home, repo, nil, "log", run)
+	for _, want := range []string{"attempt.session_bound spec.1.a1", "attempt.tool_answered spec.1.a1", "note.added",
+		"artifact.recorded", "attempt.completed implement.1.a1", "stage.succeeded verify.1"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the journal has no %q:\n%s", want, log)
+		}
+	}
+	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("down: %d %q", code, out)
+	}
+}
+
+// An agent that completes failed sends the run back along on_fail, once,
+// and then fails it.
+func TestEndToEndAgentFails(t *testing.T) {
+	home, repo := agentRepo(t, `{"version": 1,
+  "env": {"pass": ["JACKSTAY_E2E_MAIN"]},
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}},
+  "stages": [
+    {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "builtin:spec", "produces": ["spec"]},
+    {"id": "implement", "type": "agent", "agent": "bot", "access": "write", "prompt": "builtin:implement", "needs": ["spec"], "on_fail": "spec", "max_loops": 1}
+]}`, map[string]string{"spec.json": agentSpecScript, "implement.json": agentFailScript})
+
+	code, out, errOut := jackstay(t, home, repo, nil, "run", "Add hello.txt")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+	waitRun(t, home, repo, run, "status failed")
+	_, log, _ := jackstay(t, home, repo, nil, "log", run)
+	for _, want := range []string{"stage.failed implement.1", "stage.entered spec.2", "stage.failed implement.2", "run.failed"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the journal has no %q:\n%s", want, log)
+		}
+	}
+	if !strings.Contains(log, "agent_failed") {
+		t.Errorf("no failure of class agent_failed:\n%s", log)
+	}
+	if code, out, errOut := jackstay(t, home, repo, nil, "verify", run); code != 0 || !strings.Contains(out, run+" ok") {
+		t.Fatalf("verify: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("down: %d %q", code, out)
+	}
+}

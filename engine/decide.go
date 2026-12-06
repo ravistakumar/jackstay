@@ -159,9 +159,10 @@ func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
 //   - no attempt yet: request one that runs all the stage's commands in
 //     order (or, with no commands, succeed at once);
 //   - running past its timeout: ask it to stop, for "timeout";
-//   - exited 0: commit the worktree, then succeed with the commit;
-//   - exited otherwise: fail, class "timeout" if it was stopped for that,
-//     else "exit";
+//   - exited 0: commit the worktree, then succeed with the commit, unless
+//     it was stopped for its timeout and is idempotent;
+//   - exited otherwise (or 0 after a timeout, idempotent): fail, class
+//     "timeout" if it was stopped for that, else "exit";
 //   - lost and idempotent: fail with class "timeout" if it was being
 //     stopped for that, else run it again after a backoff, up to
 //     MaxLostRetries times, then fail the run;
@@ -183,10 +184,16 @@ func decideCommand(s RunState, st workflow.Stage, now time.Time) []journal.Draft
 				AttemptCancelRequested{Reason: ReasonTimeout})}
 		}
 	case AttemptStatusExited:
-		if a.Code == 0 && a.Signal == "" {
+		// The stage timeout applies even to an exit 0 reported after it
+		// fired (the supervisor reports the end only once child.lock is
+		// free, so a straggler holding it can carry the attempt past its
+		// deadline). A run-once stage that exited 0 did its work, though:
+		// failing it would invite running it again.
+		timedOut := a.CancelReason == ReasonTimeout
+		if a.Code == 0 && a.Signal == "" && (!timedOut || !a.Idempotent) {
 			return commitStep(s, st, now)
 		}
-		if a.CancelReason == ReasonTimeout {
+		if timedOut {
 			return stageFailed(s, st, ClassTimeout, "timed out after "+a.Spec.Timeout.String())
 		}
 		if a.Signal != "" {

@@ -25,6 +25,16 @@ func TestMain(m *testing.M) {
 			shim.StartDaemon = func(string) error { return nil }
 			os.Exit(shim.Run(os.Args[2]))
 		}
+		if len(os.Args) == 3 && os.Args[1] == "setsid" {
+			// A descendant that leaves the child's process group (and
+			// session), keeping the descriptors it inherited, child.lock
+			// among them: what an agent's tool shell may do.
+			if _, err := syscall.Setsid(); err != nil {
+				os.Exit(3)
+			}
+			syscall.Exec("/bin/sh", []string{"sh", "-c", os.Args[2]}, os.Environ())
+			os.Exit(4)
+		}
 		os.Exit(2)
 	}
 	// Shims inherit this process's environment.

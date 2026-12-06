@@ -598,3 +598,42 @@ func TestDirectoryRemovedMidFollow(t *testing.T) {
 		t.Fatalf("end = %+v", end)
 	}
 }
+
+// A descendant that left the child's process group outlives the shim's
+// sweep and keeps child.lock: exited is reported only once it has ended,
+// since harness git must not run while anything from the attempt does. A
+// cancel meanwhile (the engine's stage timeout) changes nothing about that.
+func TestExitWaitsForChildLock(t *testing.T) {
+	s, home := newSupervisor(t)
+	gate := filepath.Join(t.TempDir(), "go")
+	finished := filepath.Join(t.TempDir(), "finished")
+	t.Cleanup(func() { os.WriteFile(gate, nil, 0o600) }) // lets the straggler end
+	bg := waitFile(gate) + "; echo done > " + finished
+	spec := cmdSpec(t.TempDir(), envTestMain+"=1 '"+os.Args[0]+"' setsid '"+bg+"' &", "echo parent done")
+	var k sink
+	done := result(func() error { return s.StartAttempt(context.Background(), ref, spec, &k) })
+	dir := AttemptDir(home, ref)
+	waitFor(t, 10*time.Second, "exit.json", func() bool {
+		_, err := os.Stat(filepath.Join(dir, shim.ExitFile))
+		return err == nil
+	})
+	if err := s.CancelAttempt(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // fifteen polls
+	for _, o := range k.all() {
+		if o.Kind == engine.ObsLost || o.Kind == engine.ObsExited {
+			t.Fatalf("end reported while a descendant holds child.lock: %+v", o)
+		}
+	}
+	open(t, gate)
+	if err := await(t, done, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if end := k.last(t); end.Kind != engine.ObsExited || end.Code != 0 {
+		t.Fatalf("end = %+v", end)
+	}
+	if readFile(t, finished) != "done\n" {
+		t.Fatal("exited was reported before the descendant finished")
+	}
+}

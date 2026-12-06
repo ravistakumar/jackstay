@@ -413,13 +413,13 @@ A killed daemon can leave a `git` child finishing: treat `index.lock` contention
 - Cancel and `max_wall_ms` ladder: `interrupt` to the child, then SIGTERM to `-pgid`, then SIGKILL to `-pgid`.
 - Child env is the run's captured environment (`env.json`): the allow-list `PATH HOME USER SHELL LANG LC_* TMPDIR TZ`, the names each runner declares, and the names in workflow `env.pass`, as they were in the shell that ran `jackstay run`. Secrets are captured only for names listed in workflow `env.secret`; they live only in `env.json` (0600, removed at seal), never in the journal or a blob. Agents normally need none, because they use their own stored login. The shim sets `JACKSTAY_AGENT=1` last, so no launch file can drop it; the CLI refuses decisions (exit 3) when it is set. It is an advisory marker, not a boundary: a child can unset it (trust model).
 - The shim checks every few seconds that `daemon.lock` is held; if not, and there is neither a `stopped` marker nor a `daemon.err`, it starts `jackstay daemon`, backing off from 5 s to 5 min. A daemon whose startup fails writes `daemon.err`; the next CLI command clears it. A daemon that fails closed on a journal write error writes no `daemon.err`, so shims keep trying to start one.
-- When the child exits, the shim sweeps what is left of the child's process group before it writes `exit.json`.
+- When the child exits, the shim sweeps what is left of the child's process group before it writes `exit.json`. A descendant that left the group (its own process group or session) survives the sweep; while it keeps the inherited `child.lock`, the daemon does not report the attempt ended, so no harness git runs on the worktree.
 
 Daemon verdict for an attempt the journal says is running:
 
 | `exit.json` | `shim.lock` | Verdict | Action |
 |---|---|---|---|
-| present | any | finished | drain output from the journaled offset; record exit |
+| present | any | finished, once `child.lock` is free | while `child.lock` is held, a descendant that left the child's process group is still running: wait (the stage timeout still fires, and an idempotent stage whose exit comes after it fails as timed out); then drain output from the journaled offset and record exit |
 | absent | held | alive | reattach: tail from offset, whole lines only |
 | absent | free, claim present | shim died | signal nothing. While `child.lock` is held, something from the attempt is still running: wait, and if the stage timeout passes, ask you to stop it. Once the lock is free: record lost; resume or re-run |
 | absent | free, no claim | never started | start again |

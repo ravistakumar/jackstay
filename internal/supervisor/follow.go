@@ -18,7 +18,9 @@ import (
 
 // follow polls the attempt directory dir until the attempt ends, reporting
 // progress past from (coalesced to one observation per ProgressEvery) and
-// then the end. It returns nil once the end was reported, ctx's error when
+// then the end. The end is reported only once child.lock is free, whether
+// the shim recorded an exit or died: until then something from the attempt
+// still runs. It returns nil once the end was reported, ctx's error when
 // ctx is done first, and another error only when the directory cannot be
 // read.
 func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir string, from int64, sink engine.Sink) error {
@@ -31,9 +33,15 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, dir stri
 		}
 		switch v.State {
 		case shim.Exited:
-			if s.lostChildRunning(dir, v.Exit) {
-				// The child ran but its status is unknown: report it lost
-				// only once nothing it started is still running.
+			if s.childLockHeld(dir) {
+				// exit.json is written, but something the child started
+				// still holds child.lock: a descendant that left the
+				// child's process group, which the shim's sweep missed.
+				// The end is reported only once nothing from the attempt
+				// runs, because harness git on the worktree follows it at
+				// once (design appendix K, "Precondition"). The engine's
+				// stage timeout still runs meanwhile: the attempt is not
+				// ended in the journal, so its deadline fires as usual.
 				break
 			}
 			return s.reportExit(ref, dir, v.Exit, sink)
@@ -97,14 +105,11 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 	return nil
 }
 
-// lostChildRunning reports whether e is an exit with no status (code -1)
-// for a child that did start (child.json exists: a Wait that failed, not a
-// spawn failure or a cancel before start) while child.lock is still held.
-// A lock that cannot be probed counts as held: the next poll tries again.
-func (s *Supervisor) lostChildRunning(dir string, e *shim.Exit) bool {
-	if e.ExitCode != -1 || !exists(filepath.Join(dir, shim.ChildFile)) {
-		return false
-	}
+// childLockHeld reports whether child.lock is still held after the shim
+// wrote exit.json: by the shim in the moment before it exits, or by a
+// process the child started that kept the descriptor. A lock that cannot be
+// probed counts as held: the next poll tries again.
+func (s *Supervisor) childLockHeld(dir string) bool {
 	held, err := shim.LockHeld(filepath.Join(dir, shim.ChildLockFile))
 	if err != nil {
 		s.opt.Logf("supervisor: %v; probing again", err)

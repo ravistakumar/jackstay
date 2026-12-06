@@ -777,3 +777,44 @@ func TestGoldenApprovalChecksTheBranchTip(t *testing.T) {
 		t.Fatal("ship ran after a failed approval check")
 	}
 }
+
+// A command whose exit is reported only after its stage timeout passed (the
+// supervisor waits while a descendant holds child.lock) has its timeout
+// applied: the deadline still fires while the end is unreported, and an
+// idempotent stage then fails as timed out even if the exit was 0. A
+// run-once stage that exits 0 did its work, and succeeds.
+func TestGoldenTimeoutAppliesToALateExit(t *testing.T) {
+	for _, tc := range []struct {
+		wf, id string
+		want   Phase
+	}{
+		{wfMain, "build.1.a1", PhaseFailed},
+		{`{"version": 1, "stages": [{"id": "ship", "type": "command", "run": ["deploy"], "idempotent": false, "timeout": "10m"}]}`,
+			"ship.1.a1", PhaseSucceeded},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			m := newSim(t, tc.wf)
+			m.prepare()
+			m.start(tc.id)
+			m.settle()
+			wake, _ := NextWake(m.s)
+			m.now = wake
+			m.settle()
+			if a := m.attempt(tc.id); a.Status != AttemptStatusCancelling || a.CancelReason != ReasonTimeout {
+				t.Fatalf("attempt = %+v", a)
+			}
+			m.exit(tc.id, 0)
+			m.settle()
+			m.effects()
+			m.settle()
+			if tc.want == PhaseFailed {
+				m.wantStatus(StatusFailed)
+				if m.s.FailClass != ClassTimeout {
+					t.Fatalf("class %q", m.s.FailClass)
+				}
+				return
+			}
+			m.wantStatus(StatusCompleted)
+		})
+	}
+}

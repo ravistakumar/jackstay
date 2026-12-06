@@ -386,7 +386,9 @@ func TestClaudeTempDir(t *testing.T) {
 		if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 			t.Fatal(err)
 		}
-		var settings struct{ Sandbox struct{ Filesystem struct{ AllowWrite []string } } }
+		var settings struct {
+			Sandbox struct{ Filesystem struct{ AllowWrite []string } }
+		}
 		readJSONFile(t, filepath.Join(AttemptDir(home, agentRef), runner.ClaudeSettingsFile), &settings)
 		real, _ := filepath.EvalSymlinks(tmp)
 		if got := settings.Sandbox.Filesystem.AllowWrite; !slices.Equal(got, []string{real}) {

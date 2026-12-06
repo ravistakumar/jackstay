@@ -10,6 +10,21 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- Ready to release: `make dist VERSION=vX.Y.Z` (`scripts/dist.sh`)
+  builds `jackstay_<version>_<os>_<arch>.tar.gz` for Linux and macOS on
+  amd64 and arm64, each with `jackstay`, `LICENSE`, `README.md` and
+  `CHANGELOG.md`, and a `SHA256SUMS`; the binaries are built with
+  `-trimpath` and the archives with a fixed order, owner and time, so two
+  builds on one machine match. A pushed `v*` tag runs the CI checks
+  again and creates a draft release with the archives and the tag's
+  section of this file as notes; it never publishes. The maintainer's
+  steps are in [docs/releasing.md](docs/releasing.md); README and
+  [docs/usage.md](docs/usage.md) say how to install with `go install` or
+  from a release archive.
+- The journal format's version 1 is frozen from the first tagged
+  release: after it, a change a version 1 reader would reject or misread
+  needs version 2 ([docs/journal-format.md](docs/journal-format.md),
+  "Versions").
 - First live runs (M2 task 9), in a throwaway repository: the default
   pipeline from spec to ship with Claude Code 2.1.326 (`haiku`) writing and
   Codex 0.167.0 (effort `low`) reviewing, through a `kill -9` of the daemon
@@ -139,7 +154,8 @@ once it does, and the journal format is versioned on its own
   `attempt.started.journaled`, `attempt.tool_requested.journaled`,
   `attempt.parked.journaled`).
 - The Codex runner (`runner: codex`), built and tested against recorded
-  transcripts and a stand-in program and **not yet run live**: `codex exec
+  transcripts and a stand-in program, and run live as a read-only
+  reviewer in the first live runs above (Codex 0.167.0): `codex exec
   --json` with the user's configuration, rules, plugins, apps, hooks,
   memories and skills off, no login shell, jackstay's tool server as its
   only MCP server, and no `CODEX_*`, `OPENAI_*`, `CLAUDE_*` or
@@ -147,8 +163,9 @@ once it does, and the journal format is versioned on its own
   run under a Codex permissions profile (over `:read-only` and
   `:workspace`) that keeps `.git`, `.codex` and `.agents` read-only and
   denies reading the same home secrets as for Claude Code and jackstay's
-  data directory; that Codex enforces the profile is not yet checked by
-  a live run. `access: full` is `-s danger-full-access`. An attempt whose
+  data directory. Live, `codex exec` applied the `access: read` profile
+  on a new thread; that `exec resume` and `access: write` apply it is not
+  yet seen live. `access: full` is `-s danger-full-access`. An attempt whose
   worktree has a `.codex` or `.agents` (any case, or a link to one) does
   not start; the repository's `AGENTS.md` is read. A thread is bound from
   Codex's first event and resumed with `codex exec resume <thread>`; an
@@ -164,7 +181,10 @@ once it does, and the journal format is versioned on its own
   start is warned of it (`attempt.started` `warnings`, `jackstay show`).
   Its tokens are journaled.
 - The Claude Code runner (`runner: claude`), tested against a stand-in
-  program and **not yet run against a live Claude Code session**:
+  program, and run live in the first live runs above (Claude Code
+  2.1.326; what they did not exercise, such as `network: on` and the
+  budget flag, is listed under "Claude Code" in
+  [docs/usage.md](docs/usage.md)):
   `claude -p` with stream-json output, a preset session resumed with
   `--resume`, jackstay's tool server as its only MCP server, no setting
   source of the user's or the repository's (`--setting-sources=`), no
@@ -284,10 +304,8 @@ once it does, and the journal format is versioned on its own
   `pytest.ini`, a `Makefile` with a `test` target), or those given with
   `--check`. It refuses, writing nothing, when a file it writes exists
   (unless `--force`), when `.jackstay/workflow.json` exists, or when
-  `.jackstay` or `.jackstay/prompts` is a symbolic link. Its agents use
-  `claude` and `codex`, whose runners are not supported yet, so `jackstay
-  run` refuses the workflow it writes; agent stages run only with the
-  fake runner.
+  `.jackstay` or `.jackstay/prompts` is a symbolic link. Its agents run
+  on Claude Code and Codex (the runners above).
   `jackstay run` with no workflow file now suggests `jackstay init`.
 - The workflow schema has agents and agent stages: top-level `agents`
   (`runner`: `claude` or `codex`, optional `fallback`), `defaults.agent`,

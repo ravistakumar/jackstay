@@ -407,22 +407,28 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 var addLockWait = 2 * time.Minute
 
 // waitForAdd waits while the worktree whose admin dir is admin carries git's
-// "initializing" lock, taken less than addLockWait ago, and reports whether
-// the lock went away. A lock with any other reason, an older one, or ctx
-// ending stops the wait at once.
+// "initializing" lock, and reports whether the lock went away. It stops at
+// once for a lock with any other reason, or one taken more than addLockWait
+// ago, and in any case after addLockWait of its own clock or when ctx ends,
+// so no lock file (whatever its modification time says) holds it longer.
+//
+// When the lock goes away it waits addSettle more before reporting: an add
+// that fails removes its lock first and its admin dir and worktree after, and
+// the caller must look again only once that clean-up is over.
 func waitForAdd(ctx context.Context, admin string) bool {
 	locked := filepath.Join(admin, "locked")
+	deadline := time.Now().Add(addLockWait)
 	for {
 		fi, err := os.Lstat(locked)
 		if errors.Is(err, fs.ErrNotExist) {
-			return true
+			return settle(ctx)
 		}
-		if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) > addLockWait {
+		if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) > addLockWait || time.Now().After(deadline) {
 			return false
 		}
 		b, err := fsread.Read(locked, 4096)
 		if errors.Is(err, fs.ErrNotExist) {
-			return true
+			return settle(ctx)
 		}
 		if err != nil || strings.TrimSpace(string(b)) != "initializing" {
 			return false
@@ -432,5 +438,17 @@ func waitForAdd(ctx context.Context, admin string) bool {
 			return false
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// addSettle is how long waitForAdd waits after the lock goes away.
+var addSettle = time.Second
+
+func settle(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(addSettle):
+		return true
 	}
 }

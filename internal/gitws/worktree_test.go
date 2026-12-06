@@ -235,7 +235,7 @@ func TestEnsureWorktreeKeepsForeignDirectory(t *testing.T) {
 }
 
 func TestEnsureWorktreeLockedNeedsAnUnlock(t *testing.T) {
-	testEnv(t)
+	isolatedEnv(t) // serial: it sets addLockWait
 	repo := initRepo(t)
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
@@ -276,7 +276,7 @@ func setAddLockWait(t *testing.T, d time.Duration) {
 // add (up to addLockWait from when the lock was taken) instead of failing the
 // run for a person to unlock.
 func TestEnsureWorktreeWaitsForAnAddInProgress(t *testing.T) {
-	testEnv(t)
+	isolatedEnv(t) // serial: it sets addLockWait
 	repo := initRepo(t)
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
@@ -303,7 +303,7 @@ func TestEnsureWorktreeWaitsForAnAddInProgress(t *testing.T) {
 // A lock someone took on purpose, or an "initializing" lock older than
 // addLockWait, is not waited for.
 func TestEnsureWorktreeDoesNotWaitForOtherLocks(t *testing.T) {
-	testEnv(t)
+	isolatedEnv(t) // serial: it sets addLockWait
 	repo := initRepo(t)
 	base := gitT(t, repo, "rev-parse", "HEAD")
 	setAddLockWait(t, 30*time.Second)
@@ -333,6 +333,56 @@ func TestEnsureWorktreeDoesNotWaitForOtherLocks(t *testing.T) {
 				t.Fatalf("waited %v", d)
 			}
 		})
+	}
+}
+
+// An add that fails (git killed by SIGPIPE once the daemon that read its
+// output is gone, say) removes its lock first and then its admin dir and
+// worktree. EnsureWorktree must not take the moment between for a finished
+// add and hand out a worktree that is about to vanish.
+func TestEnsureWorktreeAfterAFailedAdd(t *testing.T) {
+	isolatedEnv(t) // serial: it sets addLockWait
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+	setAddLockWait(t, 30*time.Second)
+	admin := filepath.Join(repo, ".git", "worktrees", "run_01")
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		os.Remove(filepath.Join(admin, "locked"))
+		time.Sleep(150 * time.Millisecond)
+		os.RemoveAll(admin)
+		os.RemoveAll(wt.Path)
+	}()
+	if _, _, err := EnsureWorktree(t.Context(), repo, wt); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // past the failed add's clean-up
+	if _, err := os.Stat(filepath.Join(wt.Path, ".git")); err != nil {
+		t.Fatalf("the worktree handed out is gone: %v", err)
+	}
+}
+
+// The wait is bounded by EnsureWorktree's own clock, so a lock file whose
+// modification time is in the future cannot hold it longer than addLockWait.
+func TestEnsureWorktreeWaitIsBoundedByItsOwnClock(t *testing.T) {
+	isolatedEnv(t) // serial: it sets addLockWait
+	repo := initRepo(t)
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	wt := Worktree{Path: filepath.Join(t.TempDir(), "run_01"), Branch: "jackstay/x-ab12", Base: base}
+	gitT(t, repo, "worktree", "add", "-q", "--lock", "--reason", "initializing", "--no-track", "-b", wt.Branch, wt.Path, base)
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, ".git", "worktrees", "run_01", "locked"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	setAddLockWait(t, 300*time.Millisecond)
+	start := time.Now()
+	if _, _, err := EnsureWorktree(t.Context(), repo, wt); !errors.Is(err, ErrWorktreeLocked) {
+		t.Fatalf("err = %v, want ErrWorktreeLocked", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("waited %v for a lock dated in the future", d)
 	}
 }
 

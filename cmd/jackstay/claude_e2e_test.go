@@ -46,13 +46,18 @@ func claudeBin(t *testing.T) string {
 // shell that ran jackstay reaches the agent.
 func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	home, repo := agentRepo(t, wfClaude, nil)
+	// The repository (so the worktree) holds a claude of its own, and the
+	// shell's PATH starts with ".": it must never run.
+	planted := filepath.Join(t.TempDir(), "planted")
+	os.WriteFile(filepath.Join(repo, "claude"), []byte("#!/bin/sh\ntouch '"+planted+"'\nexit 7\n"), 0o755)
 	os.MkdirAll(filepath.Join(repo, ".jackstay", "prompts"), 0o755)
 	os.WriteFile(filepath.Join(repo, ".jackstay", "prompts", "implement.md"),
 		[]byte("Add the file.\n"+claudestandin.CrashMarker+"\n"), 0o644)
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "prompt")
 
-	env := []string{"PATH=" + claudeBin(t) + ":/usr/bin:/bin", "ANTHROPIC_API_KEY=planted", "CLAUDE_CODE_ENTRYPOINT=planted"}
+	bin := claudeBin(t)
+	env := []string{"PATH=.::" + bin + ":/usr/bin:/bin", "ANTHROPIC_API_KEY=planted", "CLAUDE_CODE_ENTRYPOINT=planted"}
 	code, out, errOut := jackstay(t, home, repo, env, "run", "Add the file")
 	if code != 0 || !strings.HasPrefix(out, "run_") {
 		t.Fatalf("run: %d %q %q", code, out, errOut)
@@ -62,8 +67,18 @@ func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 
 	a1, a2 := launchArgv(t, home, run, "implement", 1), launchArgv(t, home, run, "implement", 2)
 	s := flagValue(a1, "--session-id")
-	if a1[0] != "claude" || s == "" || flagValue(a2, "--resume") != s || slices.Contains(a2, "--session-id") {
+	if exists(planted) {
+		t.Fatal("the worktree's claude ran")
+	}
+	if a1[0] != filepath.Join(bin, "claude") || a2[0] != a1[0] || s == "" || flagValue(a2, "--resume") != s || slices.Contains(a2, "--session-id") {
 		t.Fatalf("a1 argv %q, a2 argv %q", a1, a2)
+	}
+	journal, err := os.ReadFile(filepath.Join(home, "runs", run, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"runner_paths":{"claude":"` + filepath.Join(bin, "claude") + `"}`; !strings.Contains(string(journal), want) {
+		t.Fatalf("run.created does not have %s", want)
 	}
 	var childEnv []string
 	if err := json.Unmarshal([]byte(attemptFile(t, home, run, "implement.1.2", claudestandin.EnvFile)), &childEnv); err != nil {
@@ -96,4 +111,9 @@ func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
 		t.Fatalf("down: %d %q", code, out)
 	}
+}
+
+func exists(name string) bool {
+	_, err := os.Lstat(name)
+	return err == nil
 }

@@ -512,3 +512,21 @@ func TestAgentRecordThenCrashAnswersOnly(t *testing.T) {
 		t.Fatalf("notes %+v", m.s.Notes)
 	}
 }
+
+// The start intent names the executable the run resolved for the
+// attempt's runner (run.created runner_paths), which is never journaled
+// with the attempt.
+func TestAgentStartNamesRunnerPath(t *testing.T) {
+	m := agentSim(t)
+	m.s.Created.RunnerPaths = map[string]string{"fake": "/opt/bin/agent"}
+	m.prepare()
+	in := Outbox(m.s)[0]
+	if in.Attempt.Context == nil || in.Attempt.Context.RunnerPath != "/opt/bin/agent" {
+		t.Fatalf("context %+v", in.Attempt.Context)
+	}
+	var req AttemptRequested
+	mustDecode(t, m.recs[len(m.recs)-1], &req)
+	if req.Spec.Context != nil {
+		t.Fatalf("attempt.requested %+v", req)
+	}
+}

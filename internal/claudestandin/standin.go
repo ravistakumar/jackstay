@@ -44,6 +44,11 @@ const WorkFile = "standin.txt"
 // CrashMarker in the prompt makes a first turn crash.
 const CrashMarker = "STANDIN-CRASH-FIRST-TURN"
 
+// WriteDotClaudeMarker in the prompt makes a turn write
+// .claude/commands/x.md in its working directory before it completes, as
+// an agent without a sandbox could.
+const WriteDotClaudeMarker = "STANDIN-WRITE-DOT-CLAUDE"
+
 // Main runs the stand-in with the arguments after argv[0] and returns its
 // exit code.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -107,6 +112,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	if err := os.WriteFile(WorkFile, []byte("written by the claude stand-in\n"), 0o644); err != nil {
 		return err
+	}
+	if strings.Contains(string(prompt), WriteDotClaudeMarker) {
+		if err := os.MkdirAll(filepath.Join(".claude", "commands"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(".claude", "commands", "x.md"), []byte("x\n"), 0o644); err != nil {
+			return err
+		}
 	}
 	var cfg struct {
 		MCPServers map[string]struct {

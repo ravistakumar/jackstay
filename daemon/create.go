@@ -135,16 +135,19 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, invalidf("the workflow: %v", err)
 	}
-	runners, err := chooseRunners(wf, a.Env.Vars["PATH"])
+	vars := maps.Clone(a.Env.Vars)
+	if vars == nil {
+		vars = map[string]string{}
+	}
+	if p, ok := vars["PATH"]; ok {
+		vars["PATH"] = absolutePath(p)
+	}
+	runners, runnerPaths, err := chooseRunners(wf, vars["PATH"], home)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkFiles(wf, a.Files); err != nil {
 		return nil, err
-	}
-	vars := a.Env.Vars
-	if vars == nil {
-		vars = map[string]string{}
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(vars[k], "\x00") {
@@ -193,6 +196,7 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		EnvDigest:      envRef.SHA256,
 		Files:          files,
 		Runners:        runners,
+		RunnerPaths:    runnerPaths,
 	}
 	out, err := json.Marshal(rc)
 	if err != nil {

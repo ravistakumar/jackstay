@@ -255,6 +255,11 @@ type RunCreated struct {
 	// for it when the run was created: its runner, or its fallback when
 	// the runner cannot run.
 	Runners map[string]string `json:"runners,omitempty"`
+	// RunnerPaths maps each runner in Runners whose agent is a program of
+	// the user's ("claude") to the absolute path of its executable, found
+	// on the run's PATH when the run was created. Attempts launch that
+	// path, never a name looked up again.
+	RunnerPaths map[string]string `json:"runner_paths,omitempty"`
 }
 
 // RunRecovered is a run's first record in a new daemon epoch.
@@ -429,6 +434,9 @@ type AgentContext struct {
 	// Repo is the run's repository (RunCreated.Repo), whose common git
 	// directory an agent's sandbox must not write.
 	Repo string
+	// RunnerPath is the executable of the attempt's runner, as
+	// RunCreated.RunnerPaths resolved it; empty for the fake runner.
+	RunnerPath string
 }
 
 // QuestionAnswer is a person's answer to a question gate of a stage

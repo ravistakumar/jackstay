@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
+	"github.com/ravistakumar/jackstay/internal/id"
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
@@ -29,7 +33,14 @@ func binWith(t *testing.T, name string) (exe, plain string) {
 // agent's fallback if that can run; Codex is not supported yet.
 func TestChooseRunners(t *testing.T) {
 	withClaude, plainClaude := binWith(t, "claude")
-	empty := t.TempDir()
+	empty, home := t.TempDir(), t.TempDir()
+	inData := filepath.Join(home, "worktrees", "run_x")
+	mustMkdirT(t, inData)
+	os.WriteFile(filepath.Join(inData, "claude"), []byte("#!/bin/sh\n"), 0o755)
+	// A link in a PATH directory outside the data directory that leads
+	// into it.
+	linkDir := t.TempDir()
+	os.Symlink(filepath.Join(inData, "claude"), filepath.Join(linkDir, "claude"))
 	wf := func(t *testing.T, runner, fallback string) *workflow.Workflow {
 		src := `{"version": 1, "agents": {"rev": {"runner": "` + runner + `"`
 		if fallback != "" {
@@ -60,12 +71,15 @@ func TestChooseRunners(t *testing.T) {
 			`agent "rev": runner "claude" is not installed (no claude on the PATH jackstay run captured), and its fallback "codex" is not supported yet`},
 		{"codex", "codex", "", withClaude, `agent "rev": runner "codex" is not supported yet`},
 		{"codex, claude fallback", "codex", "claude", withClaude, "claude"},
+		{"claude in the data directory skipped", "claude", "", inData + ":" + withClaude, "claude"},
+		{"claude only in the data directory", "claude", "", inData, `runner "claude" is not installed`},
+		{"claude a link into the data directory", "claude", "", linkDir, `runner "claude" is not installed`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.path == "." {
 				t.Chdir(withClaude)
 			}
-			got, err := chooseRunners(wf(t, tc.runner, tc.fallback), tc.path)
+			got, paths, err := chooseRunners(wf(t, tc.runner, tc.fallback), tc.path, home)
 			if strings.Contains(tc.want, " ") {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("chooseRunners = %v, %v; want an error with %q", got, err, tc.want)
@@ -75,6 +89,56 @@ func TestChooseRunners(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, map[string]string{"rev": tc.want}) {
 				t.Fatalf("chooseRunners = %v, %v; want %s", got, err, tc.want)
 			}
+			// The executable is resolved once, to the first absolute
+			// match outside the data directory; the fake runner has none.
+			wantPaths := map[string]string(nil)
+			if tc.want == "claude" {
+				wantPaths = map[string]string{"claude": filepath.Join(withClaude, "claude")}
+			}
+			if !reflect.DeepEqual(paths, wantPaths) {
+				t.Fatalf("paths %v, want %v", paths, wantPaths)
+			}
 		})
+	}
+}
+
+func mustMkdirT(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A run's captured PATH keeps only its absolute entries (an empty or
+// relative one would be looked up from the agent's worktree), and the
+// claude it resolved is journaled in run.created runner_paths.
+func TestPrepareCreateClaude(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	bin, _ := binWith(t, "claude")
+	wf := strings.Replace(wfAgent, `"codex"`, `"claude"`, 1)
+	path := strings.Join([]string{".", "", "rel/bin", bin, "/usr/bin"}, string(os.PathListSeparator))
+	args := CreateArgs{Repo: repo, Intent: "x", Workflow: []byte(wf), Env: CreateEnv{Vars: map[string]string{"PATH": path}}}
+	cmdID := id.New("cmd")
+	out, err := prepareCreate(home, blob.New(home), cmdID, mustJSON(args), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rc engine.RunCreated
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rc.Runners, map[string]string{"rev": "claude"}) ||
+		!reflect.DeepEqual(rc.RunnerPaths, map[string]string{"claude": filepath.Join(bin, "claude")}) {
+		t.Fatalf("runners %v, paths %v", rc.Runners, rc.RunnerPaths)
+	}
+	run, _ := engine.RunIDFor(cmdID)
+	var env map[string]string
+	b, err := os.ReadFile(filepath.Join(home, "runs", run, "env.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &env); err != nil || env["PATH"] != bin+string(os.PathListSeparator)+"/usr/bin" {
+		t.Fatalf("env.json PATH %q, %v", env["PATH"], err)
 	}
 }

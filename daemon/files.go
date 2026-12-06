@@ -25,70 +25,107 @@ const (
 // adapter.
 var supportedRunners = []string{workflow.RunnerFake, workflow.RunnerClaude}
 
-// runnerProblem says why runner cannot run with path, the PATH the run
-// captured: it is not supported yet, or (Claude Code) its binary is not on
-// that PATH, which is the one the shim will look it up on. Empty means it
-// can run.
-func runnerProblem(runner, path string) string {
+// runnerProblem says why runner cannot run, or "" when it can, with the
+// executable it runs ("" for the fake runner, which jackstay itself runs).
+// path is the run's PATH and home the data directory.
+func runnerProblem(runner, path, home string) (problem, exe string) {
 	switch {
 	case !slices.Contains(supportedRunners, runner):
-		return "is not supported yet"
-	case runner == workflow.RunnerClaude && !onPath(workflow.RunnerClaude, path):
-		return "is not installed (no claude on the PATH jackstay run captured)"
+		return "is not supported yet", ""
+	case runner == workflow.RunnerClaude:
+		if exe = findExecutable(workflow.RunnerClaude, path, home); exe == "" {
+			return "is not installed (no claude on the PATH jackstay run captured)", ""
+		}
+		return "", exe
 	}
-	return ""
+	return "", ""
 }
 
-// onPath reports whether an executable regular file named name is in one of
-// the absolute directories of path. Relative entries are skipped: the
-// shim's working directory is the worktree, not the daemon's.
-func onPath(name, path string) bool {
+// findExecutable returns the first regular executable file named name in
+// an absolute directory of path, skipping one that is, or leads through a
+// link to, a file inside home (where the agents' worktrees are); "" when
+// there is none. Relative and empty entries are skipped: they would be
+// looked up from the agent's worktree.
+func findExecutable(name, path, home string) string {
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		realHome = home
+	}
 	for _, dir := range filepath.SplitList(path) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(dir, name))
-		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
-			return true
+		exe := filepath.Join(dir, name)
+		fi, err := os.Stat(exe)
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(exe)
+		if err != nil || within(exe, home) || within(real, home) || within(real, realHome) {
+			continue
+		}
+		return exe
+	}
+	return ""
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// absolutePath keeps the absolute entries of a PATH, in order: the PATH a
+// run's processes get, so that no command or agent is looked up from its
+// working directory, which an agent can write.
+func absolutePath(path string) string {
+	var keep []string
+	for _, dir := range filepath.SplitList(path) {
+		if filepath.IsAbs(dir) {
+			keep = append(keep, dir)
 		}
 	}
-	return false
+	return strings.Join(keep, string(os.PathListSeparator))
 }
 
 // chooseRunners picks the runner of each agent an agent stage of wf uses:
 // its runner if it can run with path (the PATH the run captured), else its
 // fallback if that can. An agent with neither makes the run.create
-// invalid.
-func chooseRunners(wf *workflow.Workflow, path string) (map[string]string, error) {
-	var out map[string]string
+// invalid. paths holds the executable of each chosen runner that has one.
+func chooseRunners(wf *workflow.Workflow, path, home string) (runners, paths map[string]string, err error) {
 	for _, s := range wf.Stages {
 		if s.Type != workflow.TypeAgent {
 			continue
 		}
-		if _, done := out[s.Agent]; done {
+		if _, done := runners[s.Agent]; done {
 			continue
 		}
 		a := wf.Agents[s.Agent]
-		var chosen string
-		why := runnerProblem(a.Runner, path)
+		chosen := a.Runner
+		why, exe := runnerProblem(a.Runner, path, home)
 		switch {
 		case why == "":
-			chosen = a.Runner
 		case a.Fallback != "":
-			fwhy := runnerProblem(a.Fallback, path)
+			fwhy, fexe := runnerProblem(a.Fallback, path, home)
 			if fwhy != "" {
-				return nil, invalidf("the workflow: agent %q: runner %q %s, and its fallback %q %s", s.Agent, a.Runner, why, a.Fallback, fwhy)
+				return nil, nil, invalidf("the workflow: agent %q: runner %q %s, and its fallback %q %s", s.Agent, a.Runner, why, a.Fallback, fwhy)
 			}
-			chosen = a.Fallback
+			chosen, exe = a.Fallback, fexe
 		default:
-			return nil, invalidf("the workflow: agent %q: runner %q %s", s.Agent, a.Runner, why)
+			return nil, nil, invalidf("the workflow: agent %q: runner %q %s", s.Agent, a.Runner, why)
 		}
-		if out == nil {
-			out = map[string]string{}
+		if runners == nil {
+			runners = map[string]string{}
 		}
-		out[s.Agent] = chosen
+		runners[s.Agent] = chosen
+		if exe != "" {
+			if paths == nil {
+				paths = map[string]string{}
+			}
+			paths[chosen] = exe
+		}
 	}
-	return out, nil
+	return runners, paths, nil
 }
 
 // checkFiles checks the files a run.create carries against wf: each prompt

@@ -522,6 +522,7 @@ func gateArtifacts(s RunState, show []string) (out map[string]blob.Ref, missing 
 // asked.
 func agentContext(s RunState, stage string, visit int) *AgentContext {
 	c := &AgentContext{Intent: s.Created.Intent, Notes: slices.Clone(s.Notes), Repo: s.Created.Repo}
+
 	for _, g := range visitGatesOf(s, stage, visit, GateQuestion) {
 		if g.Status == GateStatusDecided {
 			c.Answers = append(c.Answers, QuestionAnswer{QuestionID: mcp.QuestionID(g.Stage, g.Visit, g.Attempt, g.OutSeq),

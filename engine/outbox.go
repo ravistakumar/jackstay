@@ -99,6 +99,7 @@ func Outbox(s RunState) []Intent {
 			spec := cloneSpec(a.Spec)
 			if kind == IntentStartAttempt && spec.Kind == AttemptKindAgent {
 				spec.Context = agentContext(s, a.Stage, a.Visit)
+				spec.Context.RunnerPath = s.Created.RunnerPaths[spec.Runner]
 			}
 			return Intent{Kind: kind, ID: id, Attempt: &spec, Ref: ref, Cursor: a.Cursor}
 		}

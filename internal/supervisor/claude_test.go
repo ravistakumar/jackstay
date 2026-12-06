@@ -21,10 +21,12 @@ const claudeSession = "11111111-2222-4333-8444-555555555555"
 
 // claudeSetup makes a repository to work in, a home directory for the
 // agent and a directory holding the stand-in claude (this test binary,
-// linked as "claude"), and returns a claude attempt's spec whose run
-// environment has that directory first on PATH and that HOME. The real
-// claude is never on that PATH.
-func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptSpec, repo, agentHome string) {
+// linked as "claude"), and returns a claude attempt's spec that names that
+// claude as the run's resolved executable, with that HOME. The run's PATH
+// starts with "." and the repository holds a claude of its own, which must
+// never run: it would leave the file planted. The real claude is never on
+// that PATH.
+func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptSpec, repo, agentHome, planted string) {
 	t.Helper()
 	repo, agentHome, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
@@ -35,13 +37,17 @@ func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptS
 	}
 	spec = agentSpec(t, s, home, repo, `[]`)
 	spec.Runner, spec.Script, spec.Session, spec.Result, spec.Produces = runner.RunnerClaude, "", claudeSession, nil, nil
-	spec.Context.Repo = repo
+	spec.Context.Repo, spec.Context.RunnerPath = repo, filepath.Join(bin, runner.ClaudeBin)
+	planted = filepath.Join(t.TempDir(), "planted")
+	if err := os.WriteFile(filepath.Join(repo, runner.ClaudeBin), []byte("#!/bin/sh\ntouch '"+planted+"'\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	spec.Policy = &engine.AgentPolicy{Access: "write", Network: "off", BudgetUSD: 200, SpentUSD: 0.5}
-	vars, _ := json.Marshal(map[string]string{"PATH": bin + ":/usr/bin:/bin", "HOME": agentHome, envTestMain: "1"})
+	vars, _ := json.Marshal(map[string]string{"PATH": ".:/usr/bin:/bin", "HOME": agentHome, envTestMain: "1"})
 	if err := os.WriteFile(envFile(home, agentRef.Run), vars, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return spec, repo, agentHome
+	return spec, repo, agentHome, planted
 }
 
 func readJSONFile(t *testing.T, name string, v any) {
@@ -65,12 +71,22 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "planted")
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "planted")
 	s, home := newSupervisor(t)
-	spec, repo, agentHome := claudeSetup(t, s, home)
+	spec, repo, agentHome, planted := claudeSetup(t, s, home)
 	var k sink
 	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	dir := AttemptDir(home, agentRef)
+	if exists(planted) {
+		t.Fatal("the worktree's claude ran")
+	}
+	var l shim.Launch
+	if err := shim.ReadJSON(filepath.Join(dir, shim.LaunchFile), &l); err != nil {
+		t.Fatal(err)
+	}
+	if l.Argv[0] != spec.Context.RunnerPath {
+		t.Fatalf("launched %q, want the resolved %s", l.Argv[0], spec.Context.RunnerPath)
+	}
 
 	var argv []string
 	readJSONFile(t, filepath.Join(dir, claudestandin.ArgvFile), &argv)
@@ -125,7 +141,7 @@ func TestClaudeAttemptRuns(t *testing.T) {
 // A resumed claude attempt continues the bound session with --resume.
 func TestClaudeAttemptResumes(t *testing.T) {
 	s, home := newSupervisor(t)
-	spec, _, _ := claudeSetup(t, s, home)
+	spec, _, _, _ := claudeSetup(t, s, home)
 	r, err := s.opt.Blobs.PutBytes([]byte(engine.ResumeText(engine.ResumeInterrupted, agentRef.Run, agentRef.Stage, agentRef.Visit)), "text/plain")
 	if err != nil {
 		t.Fatal(err)
@@ -145,25 +161,44 @@ func TestClaudeAttemptResumes(t *testing.T) {
 	}
 }
 
-// A worktree holding Claude project settings is refused before launch:
-// they would load on top of the stage's sandbox.
-func TestClaudeAttemptRefusesProjectSettings(t *testing.T) {
+// A .claude in the worktree is refused before every launch: one the agent
+// wrote during its turn keeps the resume from starting, and the run fails
+// rather than handing the next invocation what it wrote.
+func TestClaudeAttemptRefusesDotClaude(t *testing.T) {
 	s, home := newSupervisor(t)
-	spec, repo, _ := claudeSetup(t, s, home)
-	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".claude", "settings.json"), []byte(`{"disableAllHooks":false}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	spec, repo, _, _ := claudeSetup(t, s, home)
+	spec.Prompt = mustPut(t, s, "Do it.\n"+claudestandin.WriteDotClaudeMarker+"\n")
 	var k sink
-	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 10*time.Second); err != nil {
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if o := k.last(t); o.Kind != engine.ObsLost || !strings.Contains(o.Reason, ".claude/settings.json") || len(k.all()) != 1 {
-		t.Fatalf("observations %+v", k.all())
+	if !exists(filepath.Join(repo, ".claude", "commands", "x.md")) {
+		t.Fatal("the stand-in wrote no .claude")
 	}
-	if exists(filepath.Join(AttemptDir(home, agentRef), "launch.json")) {
+	r, err := s.opt.Blobs.PutBytes([]byte(engine.ResumeText(engine.ResumeInterrupted, agentRef.Run, agentRef.Stage, agentRef.Visit)), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := agentRef
+	next.N = 2
+	spec.Resume, spec.ResumePrompt = true, r.SHA256
+	var k2 sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), next, spec, &k2) }), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if o := k2.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, "the worktree has .claude") || len(k2.all()) != 1 {
+		t.Fatalf("observations %+v", k2.all())
+	}
+	if exists(filepath.Join(AttemptDir(home, next), shim.LaunchFile)) {
 		t.Fatal("launch.json was written")
 	}
+}
+
+func mustPut(t *testing.T, s *Supervisor, text string) string {
+	t.Helper()
+	r, err := s.opt.Blobs.PutBytes([]byte(text), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.SHA256
 }

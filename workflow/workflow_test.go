@@ -11,7 +11,7 @@ import (
 const fullExample = `{
   "version": 1,
   "defaults": {"timeout": "45m"},
-  "workspace": {"root": "data", "setup": ["make deps"]},
+  "workspace": {"root": "data", "setup": []},
   "env": {"pass": ["GOFLAGS"], "secret": ["NPM_TOKEN"]},
   "stages": [
     {"id": "build", "type": "command", "run": ["go build ./...", "go test ./..."],
@@ -25,7 +25,7 @@ func fullExampleWant() *Workflow {
 	return &Workflow{
 		Version:   1,
 		Defaults:  Defaults{Timeout: Duration(45 * time.Minute)},
-		Workspace: Workspace{Root: "data", Setup: []string{"make deps"}},
+		Workspace: Workspace{Root: "data", Setup: []string{}},
 		Env:       Env{Pass: []string{"GOFLAGS"}, Secret: []string{"NPM_TOKEN"}},
 		Stages: []Stage{
 			{ID: "build", Type: "command", Run: []string{"go build ./...", "go test ./..."},
@@ -81,7 +81,7 @@ func TestStageTimeoutFollowsTheWorkflowDefault(t *testing.T) {
 	got, err := Parse("workflow.json", []byte(`{
   "version": 1,
   "defaults": {"timeout": "2h"},
-  "workspace": {"root": "sibling"},
+  "workspace": {"root": "data"},
   "stages": [
     {"id": "a", "type": "command"},
     {"id": "b", "type": "command", "timeout": "1m"}
@@ -93,8 +93,8 @@ func TestStageTimeoutFollowsTheWorkflowDefault(t *testing.T) {
 	if got.Defaults.Timeout != Duration(2*time.Hour) {
 		t.Errorf("Defaults.Timeout = %v, want 2h", got.Defaults.Timeout)
 	}
-	if got.Workspace.Root != "sibling" {
-		t.Errorf("Workspace.Root = %q, want sibling", got.Workspace.Root)
+	if got.Workspace.Root != "data" {
+		t.Errorf("Workspace.Root = %q, want data", got.Workspace.Root)
 	}
 	if got.Stages[0].Timeout != Duration(2*time.Hour) {
 		t.Errorf("stage a Timeout = %v, want the 2h default", got.Stages[0].Timeout)

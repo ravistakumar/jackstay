@@ -159,8 +159,12 @@ func (c *checker) workflow(root *node) *Workflow {
 		wm := c.members(n, "workspace", workspaceKeys, nil)
 		if r, ok := wm["root"]; ok {
 			switch {
-			case r.kind == kString && (r.str == RootData || r.str == RootSibling):
+			case r.kind == kString && r.str == RootData:
 				wf.Workspace.Root = r.str
+			case r.kind == kString && r.str == RootSibling:
+				// Accepted by the schema but not built: refused rather than
+				// silently ignored (worktrees would land in the data dir).
+				c.addf(r.off, `workspace.root "sibling" is not supported until M2: worktrees live under the data dir ("data")`)
 			case r.kind == kString:
 				c.addf(r.off, `workspace.root must be "data" or "sibling" (got %q)`, r.str)
 			default:
@@ -169,6 +173,10 @@ func (c *checker) workflow(root *node) *Workflow {
 		}
 		if s, ok := wm["setup"]; ok {
 			wf.Workspace.Setup, _ = c.stringList(s, "workspace.setup")
+			if len(wf.Workspace.Setup) > 0 && len(wf.Workspace.Setup) == len(s.elems) {
+				// Nothing runs setup commands yet: refused, not ignored.
+				c.addf(s.off, `workspace.setup is not supported until M2: run setup commands in a command stage`)
+			}
 		}
 	}
 

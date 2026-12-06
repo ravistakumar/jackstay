@@ -255,11 +255,11 @@ func TestFakeLaunch(t *testing.T) {
 		argv []string
 	}{
 		{"new session", func(t Turn) Turn { return t },
-			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json", "--session", "0b6a2c1e-session"}},
+			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json", "--attempt-dir", turn.AttemptDir, "--session", "0b6a2c1e-session"}},
 		{"resume", func(t Turn) Turn { t.Resume = true; return t },
-			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json", "--resume", "0b6a2c1e-session"}},
+			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json", "--attempt-dir", turn.AttemptDir, "--resume", "0b6a2c1e-session"}},
 		{"no session", func(t Turn) Turn { t.Session = ""; return t },
-			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json"}},
+			[]string{"/opt/bin/jackstay", "fake-agent", "--script", turn.AttemptDir + "/fake-script.json", "--attempt-dir", turn.AttemptDir}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

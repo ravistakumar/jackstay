@@ -25,10 +25,11 @@ const waitFilePoll = 20 * time.Millisecond
 var errUsage = errors.New("runner: fake agent: bad usage")
 
 // FakeMain runs the fake agent, `jackstay fake-agent --script FILE
-// [--session ID | --resume ID]`, and returns its exit code. It reads the
-// prompt on stdin to the end (nil or /dev/null is fine), reports the session
-// given by --session or --resume as a session_bound event, then follows the
-// script: a JSON list of steps, each an object with one key.
+// [--attempt-dir DIR] [--session ID | --resume ID]`, and returns its exit
+// code. It reads the prompt on stdin to the end (nil or /dev/null is fine),
+// reports the session given by --session or --resume as a session_bound
+// event, then follows the script: a JSON list of steps, each an object with
+// one key.
 //
 //	{"emit": {...}}            write the event (an object) as one line of the stream
 //	{"emit_raw": "text"}       write text, which must not hold a newline, as one line
@@ -38,14 +39,25 @@ var errUsage = errors.New("runner: fake agent: bad usage")
 //	                           write a file, making its directories
 //	{"exit": 3}                exit with that code (0 to 255)
 //	{"crash": true}            kill itself with SIGKILL
+//	{"tool": {"name": "jackstay_note", "args": {...}}}
+//	                           call a jackstay tool (args default to {})
 //
 // Relative paths are relative to the working directory: this is how a fake
 // agent edits code. The stream goes to stdout, an event per line, as the
 // fake runner's decoder reads it. After the last step the agent exits 0.
 // Its own errors, such as a bad script or a step that fails, go to stderr
-// and exit 2; the whole script is checked before any step runs. Steps that
-// call jackstay's tools are not there yet: an unknown step, "tool"
-// included, is an error.
+// and exit 2; the whole script is checked before any step runs, and an
+// unknown step is an error.
+//
+// A tool step needs --attempt-dir. At the first one the agent starts
+// `<its own executable> mcp --attempt-dir DIR` with pipes and does the
+// MCP handshake; each tool step then writes a tool_call event, calls the
+// tool, and writes a tool_result event whose output is the tool's
+// structured result as JSON, with is_error. A JSON-RPC error from the
+// server is a tool_result with is_error and the error as output; a server
+// that cannot be started or stops answering is the agent's own error. The
+// tool server's stdin is closed and the server reaped before the agent
+// exits (unless it crashes, when the server sees its stdin end).
 func FakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	code, err := fakeMain(args, stdin, stdout, stderr)
 	if err != nil {
@@ -61,6 +73,7 @@ func fakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 	fs := flag.NewFlagSet("jackstay fake-agent", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	script := fs.String("script", "", "the script to follow")
+	attemptDir := fs.String("attempt-dir", "", "the attempt directory, for tool steps")
 	session := fs.String("session", "", "the new session's ID")
 	resume := fs.String("resume", "", "the ID of the session to resume")
 	if err := fs.Parse(args); err != nil {
@@ -82,6 +95,13 @@ func fakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 	if err != nil {
 		return 0, err
 	}
+	if *attemptDir == "" {
+		for i, s := range steps {
+			if s.kind == stepTool {
+				return 0, fmt.Errorf("runner: fake agent: step %d: a tool step needs --attempt-dir", i+1)
+			}
+		}
+	}
 	if stdin != nil {
 		if _, err := io.Copy(io.Discard, stdin); err != nil {
 			return 0, fmt.Errorf("runner: fake agent: reading the prompt: %w", err)
@@ -96,8 +116,25 @@ func fakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 			return 0, fmt.Errorf("runner: fake agent: %w", err)
 		}
 	}
+	a := &fakeAgent{stdout: stdout, stderr: stderr, attemptDir: *attemptDir}
+	code, err := a.runSteps(steps)
+	if cerr := a.closeTools(); cerr != nil && err == nil {
+		err = fmt.Errorf("runner: fake agent: %w", cerr)
+	}
+	return code, err
+}
+
+// fakeAgent is the state of a running fake agent.
+type fakeAgent struct {
+	stdout, stderr io.Writer
+	attemptDir     string
+	tools          *mcpClient // started by the first tool step
+	calls          int
+}
+
+func (a *fakeAgent) runSteps(steps []fakeStep) (int, error) {
 	for i, s := range steps {
-		code, done, err := s.run(stdout)
+		code, done, err := a.run(s)
 		if err != nil {
 			return 0, fmt.Errorf("runner: fake agent: step %d: %w", i+1, err)
 		}
@@ -106,6 +143,16 @@ func fakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 		}
 	}
 	return 0, nil
+}
+
+// closeTools closes the tool server, if one was started, and reaps it.
+func (a *fakeAgent) closeTools() error {
+	if a.tools == nil {
+		return nil
+	}
+	t := a.tools
+	a.tools = nil
+	return t.close()
 }
 
 // Step kinds of a fake agent's script.
@@ -117,6 +164,7 @@ const (
 	stepWriteFile = "write_file"
 	stepExit      = "exit"
 	stepCrash     = "crash"
+	stepTool      = "tool"
 )
 
 // fakeStep is one checked step of a script; kind says which fields count.
@@ -127,6 +175,8 @@ type fakeStep struct {
 	path    string        // wait_file, write_file
 	content string        // write_file
 	code    int           // exit
+	tool    string        // tool: the tool's name
+	args    []byte        // tool: its arguments, a JSON object
 }
 
 // parseScript checks a whole script and returns its steps.
@@ -200,6 +250,23 @@ func parseStep(r json.RawMessage) (fakeStep, error) {
 		if json.Unmarshal(v, &crash) != nil || !crash {
 			return s, errors.New("crash must be true")
 		}
+	case stepTool:
+		var t struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.DisallowUnknownFields()
+		var obj map[string]json.RawMessage
+		if dec.Decode(&t) != nil || t.Name == "" ||
+			t.Args != nil && (json.Unmarshal(t.Args, &obj) != nil || obj == nil) {
+			return s, errors.New(`tool must be {"name": ..., "args": {...}} with a name, and args an object if given`)
+		}
+		s.tool, s.args = t.Name, []byte("{}")
+		if t.Args != nil {
+			// json.Marshal's form, as the decoder keeps a tool call's input.
+			s.args, _ = json.Marshal(t.Args)
+		}
 	default:
 		return s, fmt.Errorf("unknown step %q", s.kind)
 	}
@@ -207,7 +274,8 @@ func parseStep(r json.RawMessage) (fakeStep, error) {
 }
 
 // run does the step. done reports that the agent is to exit with code.
-func (s fakeStep) run(stdout io.Writer) (code int, done bool, err error) {
+func (a *fakeAgent) run(s fakeStep) (code int, done bool, err error) {
+	stdout := a.stdout
 	switch s.kind {
 	case stepEmit, stepEmitRaw:
 		return 0, false, writeLine(stdout, s.line)
@@ -232,8 +300,43 @@ func (s fakeStep) run(stdout io.Writer) (code int, done bool, err error) {
 	case stepCrash:
 		crashSelf()
 		return 128 + int(syscall.SIGKILL), true, nil
+	case stepTool:
+		return 0, false, a.callTool(s)
 	}
 	return 0, false, nil
+}
+
+// callTool does a tool step: tool_call event, the call, tool_result event.
+func (a *fakeAgent) callTool(s fakeStep) error {
+	if a.tools == nil {
+		t, err := startMCP(a.attemptDir, a.stderr)
+		if err != nil {
+			return fmt.Errorf("tool %s: %w", s.tool, err)
+		}
+		a.tools = t
+	}
+	a.calls++
+	id := fmt.Sprintf("fake-%d", a.calls)
+	line, _ := json.Marshal(struct {
+		Kind   string          `json:"kind"`
+		ToolID string          `json:"tool_id"`
+		Tool   string          `json:"tool"`
+		Input  json.RawMessage `json:"input"`
+	}{KindToolCall, id, s.tool, s.args})
+	if err := writeLine(a.stdout, line); err != nil {
+		return err
+	}
+	res, err := a.tools.call(id, s.tool, s.args)
+	if err != nil {
+		return fmt.Errorf("tool %s: %w", s.tool, err)
+	}
+	line, _ = json.Marshal(struct {
+		Kind    string `json:"kind"`
+		ToolID  string `json:"tool_id"`
+		Output  string `json:"output"`
+		IsError bool   `json:"is_error"`
+	}{KindToolResult, id, string(res.StructuredContent), res.IsError})
+	return writeLine(a.stdout, line)
 }
 
 // writeLine writes line and a newline to w in one write, so that a line is

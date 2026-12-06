@@ -2,11 +2,16 @@ package runner
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ravistakumar/jackstay/mcp"
 )
 
 // writeScript writes script to a file in a new directory and returns its
@@ -165,7 +170,11 @@ func TestFakeAgentErrors(t *testing.T) {
 		{"two keys", nil, `[{"exit": 0, "sleep": "1s"}]`, "runner: fake agent: step 1: a step must be an object with one key"},
 		{"no keys", nil, `[{}]`, "runner: fake agent: step 1: a step must be an object with one key"},
 		{"unknown step", nil, `[{"exit": 0}, {"dance": true}]`, `runner: fake agent: step 2: unknown step "dance"`},
-		{"tool step not yet", nil, `[{"tool": {"name": "jackstay_note"}}]`, `runner: fake agent: step 1: unknown step "tool"`},
+		{"tool step without --attempt-dir", nil, `[{"emit": {"kind": "message"}}, {"tool": {"name": "jackstay_note"}}]`, "runner: fake agent: step 2: a tool step needs --attempt-dir"},
+		{"tool step no name", []string{"--attempt-dir", "/a"}, `[{"tool": {"args": {}}}]`, `runner: fake agent: step 1: tool must be {"name": ..., "args": {...}}`},
+		{"tool step args not an object", []string{"--attempt-dir", "/a"}, `[{"tool": {"name": "x", "args": [1]}}]`, `runner: fake agent: step 1: tool must be {"name": ..., "args": {...}}`},
+		{"tool step unknown key", []string{"--attempt-dir", "/a"}, `[{"tool": {"name": "x", "id": 1}}]`, `runner: fake agent: step 1: tool must be {"name": ..., "args": {...}}`},
+		{"tool step not an object", []string{"--attempt-dir", "/a"}, `[{"tool": "jackstay_note"}]`, `runner: fake agent: step 1: tool must be {"name": ..., "args": {...}}`},
 		{"emit not an object", nil, `[{"emit": "hi"}]`, "runner: fake agent: step 1: emit must be a JSON object"},
 		{"emit_raw not a string", nil, `[{"emit_raw": 5}]`, "runner: fake agent: step 1: emit_raw must be a string without newlines"},
 		{"emit_raw newline", nil, `[{"emit_raw": "a\nb"}]`, "runner: fake agent: step 1: emit_raw must be a string without newlines"},
@@ -199,6 +208,73 @@ func TestFakeAgentWriteFails(t *testing.T) {
 	script := writeScript(t, `[{"emit": {"kind": "message", "text": "a"}}, {"write_file": {"path": ".", "content": "x"}}]`)
 	code, stdout, stderr, _ := fakeRun(t, "", "--script", script)
 	if code != 2 || stdout != "{\"kind\":\"message\",\"text\":\"a\"}\n" || !strings.Contains(stderr, "runner: fake agent: step 2: write_file:") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+// Tool steps in process: the agent starts the test binary as `mcp`, reports
+// each call and its result (a JSON-RPC error as a failed call), and has
+// reaped the tool server by the time it returns: the server's end of the
+// stderr pipe is closed.
+func TestFakeAgentToolSteps(t *testing.T) {
+	att := t.TempDir()
+	if err := mcp.WriteContext(att, mcp.Context{RunID: "r", Stage: "spec", Produces: []string{"spec"}}); err != nil {
+		t.Fatal(err)
+	}
+	script := writeScript(t, `[
+		{"tool": {"name": "jackstay_note", "args": {"text": "a <note>"}}},
+		{"tool": {"name": "jackstay_context"}},
+		{"tool": {"name": "no_such_tool", "args": {}}},
+		{"exit": 4}
+	]`)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	var out bytes.Buffer
+	code := FakeMain([]string{"--script", script, "--attempt-dir", att}, nil, &out, pw)
+	pw.Close()
+	pr.SetReadDeadline(time.Now().Add(2 * time.Second))
+	rest, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatalf("the tool server still holds stderr open: %v", err)
+	}
+	if code != 4 {
+		t.Fatalf("exit %d, stderr %q", code, rest)
+	}
+	events := decodeAll(NewFake("jackstay", nil).NewDecoder(), out.Bytes())
+	if len(events) != 6 {
+		t.Fatalf("%d events:\n%s", len(events), out.String())
+	}
+	for i, want := range []Event{
+		{Kind: KindToolCall, ToolID: "fake-1", Tool: "jackstay_note", Input: json.RawMessage(`{"text":"a \u003cnote\u003e"}`)},
+		{Kind: KindToolResult, ToolID: "fake-1", Output: `{"id":"note-1"}`},
+		{Kind: KindToolCall, ToolID: "fake-2", Tool: "jackstay_context", Input: json.RawMessage(`{}`)},
+		{},
+		{Kind: KindToolCall, ToolID: "fake-3", Tool: "no_such_tool", Input: json.RawMessage(`{}`)},
+		{Kind: KindToolResult, ToolID: "fake-3", Output: `"error -32602: unknown tool: no_such_tool"`, IsError: true},
+	} {
+		e := events[i]
+		e.Offset = 0
+		if i == 3 {
+			if e.Kind != KindToolResult || e.IsError || !strings.Contains(e.Output, `"notes":[{"id":"note-1","stage":"spec","text":"a \u003cnote\u003e"}]`) {
+				t.Errorf("event 4 = %+v", e)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(e, want) {
+			t.Errorf("event %d = %+v\nwant %+v", i+1, e, want)
+		}
+	}
+}
+
+// A tool server that cannot start is the agent's own error.
+func TestFakeAgentToolServerFails(t *testing.T) {
+	script := writeScript(t, `[{"tool": {"name": "jackstay_note", "args": {"text": "x"}}}]`)
+	code, stdout, stderr, _ := fakeRun(t, "", "--script", script, "--attempt-dir", filepath.Join(t.TempDir(), "missing"))
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "runner: fake agent: step 1: tool jackstay_note:") ||
+		!strings.Contains(stderr, "jackstay mcp: attempt directory") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

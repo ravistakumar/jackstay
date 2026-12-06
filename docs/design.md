@@ -432,6 +432,10 @@ A killed daemon can leave a `git` child finishing: treat `index.lock` contention
 | `stdout.log`, `stderr.log` | child | opened `O_APPEND` 0600 by the shim and passed as the child's stdio fds |
 | `cancel` | daemon | presence requests cancel; shim polls every 200 ms |
 | `exit.json` | shim | `{v, exit_code, signal, ended_at, stdout_bytes, cancel:{requested}, error}`; spawn failure is `exit_code:-1` plus `error` |
+| `context.json` | daemon | agent stages, before the agent starts: what `jackstay_context` returns (appendix H) |
+| `artifacts/<name>` | daemon | the content of each earlier artifact `context.json` lists, which `jackstay_artifact_read` checks against the listed sha256 |
+| `out/<seq>.json`, `out.lock` | tool server | the agent's state-changing tool calls, numbered under a flock on `out.lock` (appendix I) |
+| `in/<seq>.json` | daemon | replies to those calls (appendix I) |
 
 - All JSON files are written tmp → fsync → rename → fsync dir.
 - Shim: `SysProcAttr{Setsid:true}`, stdin `/dev/null`. Child: `Setpgid:true`.
@@ -488,7 +492,7 @@ As built (package `runner`, M2 task 2), where it differs from the sketch above:
 - The events are one `Event` struct with a `Kind` (`session_bound`, `message`, `tool_call`, `tool_result`, `usage`, `turn_ended`, `warning`, `raw`) and the fields of each kind, rather than a type per event, so that the engine can journal any event as JSON and read it back without loss. The session ID is `Session` (not `ID`); `Usage` is a nested object whose `CostUSD` is a float, since an invocation can cost a fraction of a cent; `turn_ended` carries `Reason`, for `limit` an optional `ResetAt`, and a `Text` explanation; `raw` keeps at most 4 KiB of the line, as valid UTF-8, plus the line's whole length.
 - Every event carries `Offset`, the byte offset just past the newline of the line that produced it; `Decode`'s `off` is that offset. Only whole lines are decoded: `Replay(d, data, upTo)` feeds the whole lines that end at or before `upTo` and leaves a partial last line for later.
 - `Finish` returns the `turn_ended` a stream did not write, if any (for the fake agent: `ok` after a clean exit, otherwise `error`).
-- The fake runner's argv is `<exe> fake-agent --script <attempt>/fake-script.json`, plus `--session <id>` for a new session or `--resume <id>`: the sketch had no way to hand a preset session to the fake agent, which reports it first, as `session_bound`.
+- The fake runner's argv is `<exe> fake-agent --script <attempt>/fake-script.json --attempt-dir <attempt>`, plus `--session <id>` for a new session or `--resume <id>`: the sketch had no way to hand a preset session to the fake agent, which reports it first, as `session_bound`. A script's `tool` steps start `<exe> mcp --attempt-dir <attempt>` and call it like a real agent, writing `tool_call` and `tool_result` events.
 
 ## G. Agent command lines (confirmed by the M2 spikes, 2026-12-05: Claude Code 2.1.326, Codex CLI 0.167.0)
 
@@ -540,18 +544,20 @@ resume:  codex exec -C <worktree> -s workspace-write resume <every other flag ab
 ## H. Tool server (`jackstay mcp --attempt-dir <att>`) (M2)
 
 - stdio, newline-delimited JSON-RPC 2.0, one locked writer, logs on stderr, exits on stdin EOF, never sends requests.
-- Serves both MCP generations from one process: the older `initialize` handshake (reply with the client's protocol version, `capabilities:{tools:{}}`), and the stateless 2026-07-28 revision (per-request version in `_meta`, `server/discover`). Seen in the spikes: Claude Code sends `server/discover` (2026-07-28) first and falls back to `initialize` with `2025-11-25` on -32601; Codex sends only `initialize` with `2025-06-18`. Claude Code puts its tool-use ID in `tools/call` `_meta["claudecode/toolUseId"]`; Codex sends `notifications/cancelled` when interrupted. Both waited 130 s on a blocked call without timing out (Codex with `tool_timeout_sec` raised).
-- `tools/list` is a compiled-in table, so it works with the daemon down. `tools/call` returns `{content:[text], structuredContent, isError}`.
+- Serves the `initialize` handshake: it echoes the client's protocol version when it is `2025-03-26`, `2025-06-18` or `2025-11-25`, else answers `2025-11-25`, with `capabilities:{tools:{}}`. `server/discover` (the stateless 2026-07-28 revision) gets -32601: Claude Code then falls back to `initialize` and works, as the spike showed, while the 2026-07-28 result shape is pinned by nothing we can test, so serving only the `initialize` generation is the tested path. Requests before `initialize` are served too. Seen in the spikes: Claude Code sends `server/discover` (2026-07-28) first and falls back to `initialize` with `2025-11-25` on -32601; Codex sends only `initialize` with `2025-06-18`. Claude Code puts its tool-use ID in `tools/call` `_meta["claudecode/toolUseId"]`; Codex sends `notifications/cancelled` when interrupted. Both waited 130 s on a blocked call without timing out (Codex with `tool_timeout_sec` raised).
+- `tools/list` is a compiled-in table, so it works with the daemon down and with no `context.json`. `tools/call` returns `{content:[text], structuredContent, isError}`. A tool's own failure (bad input, a name the stage does not produce, no `context.json`, an `out/` that cannot be written) is `isError` with a plain message the model can act on; JSON-RPC errors are for protocol faults only (an unknown tool is -32602). Lines over 8 MiB are a parse error and are discarded as they arrive; batches are -32600. `tools/call` requests run concurrently, so a waiting question does not hold up the rest; `notifications/cancelled` ends a wait and its request gets no response; stdin EOF ends every wait and the server exits 0.
+- `context.json` (`mcp.Context`, `v:1`): `{run_id, stage, visit, attempt, intent, workspace, instructions, produces[], artifacts[{name, sha256, bytes}], notes[{id, stage, text}], feedback?, result_schema, answers[{question_id, question, answer}]}`. `feedback` says why the visit started (failing check output, the review, a rejection note). The content of each listed artifact is `<att>/artifacts/<name>`, placed by the daemon; a read that does not match the listed sha256 and size is refused.
+- Every state-changing call is spooled to `out/` (appendix I) and answered as soon as the file is durable, with or without a daemon; only `jackstay_ask_human` waits, for `in/<seq>.json`, polling every 200 ms. Reads come from `context.json`, `artifacts/` and the attempt's own spool, so `jackstay_context` includes the notes, artifacts and answers of this attempt, and a server restarted on the same attempt continues numbering and still refuses a second `jackstay_complete`.
 - The path to the attempt directory is the credential: no token in env or argv (agent hosts scrub credential-looking env vars and argv shows in `ps`).
 
 | Tool | Input | Output |
 |---|---|---|
-| `jackstay_context` | `{}` | `{run_id, stage, intent, workspace, artifacts[], notes[], result_schema, answers[]}` |
-| `jackstay_artifact_read` | `{name, offset?, limit?}` | `{content, sha256, next_offset?}` |
-| `jackstay_artifact_write` | `{name, content}` | `{sha256, bytes}`; name must be in the stage's `produces` |
-| `jackstay_note` | `{text}` | `{id}` |
-| `jackstay_ask_human` | `{question, options?, wait_seconds?}` | `{status: answered\|pending, answer?, question_id}` |
-| `jackstay_complete` | `{status: done\|blocked\|failed, summary, result?}` | `{accepted, errors?}`; schema errors are `isError` so the model retries |
+| `jackstay_context` | `{}` | `context.json` plus this attempt's own notes, written artifacts and arrived answers |
+| `jackstay_artifact_read` | `{name, offset?, limit?}` | `{content, sha256, next_offset?}`: byte offsets, cut at a UTF-8 boundary; `limit` defaults to 256 KiB, at most 1 MiB; an artifact this attempt wrote (latest version) or one `context.json` lists |
+| `jackstay_artifact_write` | `{name, content}` | `{sha256, bytes}`; name must be in the stage's `produces`; content UTF-8, at most 1 MiB |
+| `jackstay_note` | `{text}` (at most 16 KiB) | `{id}`, `note-<seq>` |
+| `jackstay_ask_human` | `{question, options?, wait_seconds?}` (question at most 4 KiB; at most 20 options of 256 bytes; wait default 60 s, at most 600) | `{status: answered\|pending, answer?, question_id}`, `q-<seq>`; pending when no answer came in time or the daemon is down |
+| `jackstay_complete` | `{status: done\|blocked\|failed, summary, result?}` (summary at most 4 KiB) | `{accepted}`; refused (`isError`, `{accepted:false, errors[]}` listing every problem) for a bad status, a `done` without each `result_schema` field set to one of its values, an unknown result field, or a second completion |
 
 ## I. Mailboxes (`internal/mailbox`)
 
@@ -575,11 +581,12 @@ Reply — `replies/cmd_<ulid>.json`: `{"v":1,"id":"cmd_01…","ok":true,"result"
 
 **Tool call, agent → daemon** — `attempts/<att>/out/<seq>.json`
 ```json
-{"v":1,"seq":7,"tool":"jackstay_artifact_write","at":"…","deadline":"…","args":{"name":"spec","content":"…"}}
+{"v":1,"seq":7,"tool":"jackstay_artifact_write","at":"…","call_id":"toolu_…","args":{"name":"spec","content":"…"}}
 ```
+`seq` is the file's name (`%010d.json`), the next after the highest in `out/`, taken under a flock on `<att>/out.lock`. `call_id` is the agent's own ID for the call when it gives one (Claude Code's `_meta["claudecode/toolUseId"]`); `deadline`, on `jackstay_ask_human` only, is when the tool server stops waiting. `args` are the checked arguments with defaults filled in. A question's reply has `result:{"answer":"…"}`.
 Reply — `attempts/<att>/in/<seq>.json`: `{"v":1,"seq":7,"ok":true,"result":{"sha256":"…","bytes":2113}}`.
 
-- The bridge validates locally against `context.json` (allowed artifact names, result schema), spools durably, then waits briefly for the reply. For writes, if the daemon is down it answers "recorded" and the daemon applies the call when it returns. Reads are served from `context.json` plus the bridge's own spool.
+- The bridge validates locally against `context.json` (allowed artifact names, result schema), spools durably, and answers the call itself, so the daemon applies it whenever it is up; only `jackstay_ask_human` waits, for a while, for the reply. Reads are served from `context.json` plus the bridge's own spool.
 - A forged `in/` file only misleads the agent that wrote it; the journal is the record.
 
 ## J. Workflow file (YAML in M2)

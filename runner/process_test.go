@@ -1,8 +1,12 @@
 package runner
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,17 +15,19 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/mcp"
 )
 
 // When envTestMain is set, the test binary acts as the jackstay binary:
-// `shim <dir>` runs a real shim, `fake-agent ...` the fake agent. So the
-// fake agent runs as a real subprocess of a real detached shim.
+// `shim <dir>` runs a real shim, `fake-agent ...` the fake agent, `mcp ...`
+// the tool server. So the fake agent runs as a real subprocess of a real
+// detached shim, and starts a real tool server.
 const envTestMain = "JACKSTAY_RUNNER_TEST_MAIN"
 
 func TestMain(m *testing.M) {
 	// A process started as the jackstay binary never runs the tests: without
 	// the variable, it exits 2 rather than start more shims.
-	if len(os.Args) >= 2 && (os.Args[1] == "shim" || os.Args[1] == "fake-agent") {
+	if len(os.Args) >= 2 && (os.Args[1] == "shim" || os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
 		switch {
 		case os.Getenv(envTestMain) != "1":
 		case os.Args[1] == "shim" && len(os.Args) == 3:
@@ -30,6 +36,8 @@ func TestMain(m *testing.M) {
 			os.Exit(shim.Run(os.Args[2]))
 		case os.Args[1] == "fake-agent":
 			os.Exit(FakeMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case os.Args[1] == "mcp":
+			os.Exit(mcp.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 		os.Exit(2)
 	}
@@ -44,13 +52,17 @@ func TestMain(m *testing.M) {
 func startFake(t *testing.T, script string, turn Turn) (dir, work string) {
 	t.Helper()
 	dir = filepath.Join(t.TempDir(), "implement.1.a1")
-	work = t.TempDir()
-	home := t.TempDir()
-	for _, d := range []string{dir} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	return startFakeIn(t, dir, script, turn)
+}
+
+// startFakeIn is startFake in an attempt directory that exists.
+func startFakeIn(t *testing.T, dir, script string, turn Turn) (string, string) {
+	t.Helper()
+	work := t.TempDir()
+	home := t.TempDir()
 	// A stopped marker: the shim does not look for a daemon.
 	if err := os.WriteFile(filepath.Join(home, "stopped"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -252,4 +264,91 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// Started as the jackstay binary without the variable, the test binary
+// exits 2 and never runs the tests.
+func TestTestMainGuard(t *testing.T) {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, envTestMain+"=") {
+			env = append(env, kv)
+		}
+	}
+	for _, args := range [][]string{{"mcp", "--attempt-dir", t.TempDir()}, {"fake-agent", "--script", "x"}, {"shim", t.TempDir()}} {
+		cmd := exec.Command(os.Args[0], append(args, "-test.run", "TestTestMainGuard", "-test.v")...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || len(out) != 0 {
+			t.Fatalf("%s: %v, output %q", args[0], err, out)
+		}
+	}
+}
+
+// The fake agent's tool steps through the shim: the agent starts a real
+// `jackstay mcp`, its stream has a tool_call and a tool_result per step,
+// the calls are spooled in out/ with the agent's call IDs, and nothing of
+// the agent is left running once it has exited.
+func TestFakeAgentToolsThroughShim(t *testing.T) {
+	script := `[
+		{"tool": {"name": "jackstay_artifact_write", "args": {"name": "spec", "content": "# Spec\n"}}},
+		{"tool": {"name": "jackstay_artifact_write", "args": {"name": "nope", "content": "x"}}},
+		{"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "wrote the spec"}}},
+		{"emit": {"kind": "turn_ended", "reason": "ok"}}
+	]`
+	dir := filepath.Join(t.TempDir(), "implement.1.a1")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.WriteContext(dir, mcp.Context{RunID: "run_1", Stage: "spec", Produces: []string{"spec"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ = startFakeIn(t, dir, script, Turn{Session: "s-tools"})
+	exit := waitExit(t, dir)
+	if exit != (Exit{}) {
+		t.Fatalf("exit = %+v; stderr.log %q", exit, readFile(t, filepath.Join(dir, shim.StderrFile)))
+	}
+	// The shim lets go of child.lock as it exits, just after exit.json; a
+	// tool server left running would hold it for good.
+	waitFor(t, 20*time.Second, "child.lock to be free (a process of the agent still running?)", func() bool {
+		held, err := shim.LockHeld(filepath.Join(dir, shim.ChildLockFile))
+		return err == nil && !held
+	})
+	data := readStdout(t, dir)
+	d := NewFake(os.Args[0], nil).NewDecoder()
+	events := decodeAll(d, data)
+	var got []string
+	for _, e := range events {
+		e.Offset = 0
+		b, _ := json.Marshal(e)
+		got = append(got, string(b))
+	}
+	sha := sha256.Sum256([]byte("# Spec\n"))
+	want := []string{
+		`{"kind":"session_bound","offset":0,"session":"s-tools"}`,
+		`{"kind":"tool_call","offset":0,"tool_id":"fake-1","tool":"jackstay_artifact_write","input":{"name":"spec","content":"# Spec\n"}}`,
+		`{"kind":"tool_result","offset":0,"tool_id":"fake-1","output":"{\"sha256\":\"` + hex.EncodeToString(sha[:]) + `\",\"bytes\":7}"}`,
+		`{"kind":"tool_call","offset":0,"tool_id":"fake-2","tool":"jackstay_artifact_write","input":{"name":"nope","content":"x"}}`,
+		`{"kind":"tool_result","offset":0,"tool_id":"fake-2","output":"{\"error\":\"artifact \\\"nope\\\" is not one this stage produces: it produces spec\"}","is_error":true}`,
+		`{"kind":"tool_call","offset":0,"tool_id":"fake-3","tool":"jackstay_complete","input":{"status":"done","summary":"wrote the spec"}}`,
+		`{"kind":"tool_result","offset":0,"tool_id":"fake-3","output":"{\"accepted\":true}"}`,
+		`{"kind":"turn_ended","offset":0,"reason":"ok"}`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	var tools, ids []string
+	for _, name := range []string{"0000000001.json", "0000000002.json"} {
+		var r mcp.Request
+		if err := shim.ReadJSON(filepath.Join(dir, mcp.OutDir, name), &r); err != nil {
+			t.Fatal(err)
+		}
+		tools, ids = append(tools, r.Tool), append(ids, r.CallID)
+	}
+	if !reflect.DeepEqual(tools, []string{"jackstay_artifact_write", "jackstay_complete"}) || !reflect.DeepEqual(ids, []string{"fake-1", "fake-3"}) {
+		t.Fatalf("spooled %v %v", tools, ids)
+	}
+	if _, err := os.Stat(filepath.Join(dir, mcp.OutDir, "0000000003.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a third request was spooled: %v", err)
+	}
 }

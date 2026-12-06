@@ -14,6 +14,7 @@ import (
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/mcp"
 	"github.com/ravistakumar/jackstay/runner"
 )
 
@@ -81,6 +82,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// The scripted fake agent of tests (package runner). Hidden: not
 		// in the usage text.
 		return runner.FakeMain(args[1:], os.Stdin, stdout, stderr)
+	case "mcp":
+		// The tool server an agent CLI starts (package mcp). Hidden: the
+		// agent's own configuration names it, never a person.
+		mcp.Version = buildVersion()
+		return mcp.Main(args[1:], os.Stdin, stdout, stderr)
 	}
 	if cli.Has(args[0]) {
 		env, err := cli.FromOS(os.Stdin, stdout, stderr)

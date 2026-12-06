@@ -51,8 +51,10 @@ func (f *Fake) Probe(ctx context.Context) (Probe, error) {
 	return Probe{Path: f.exe, Version: "fake", Auth: "none", Installed: true}, nil
 }
 
-// Launch returns `<exe> fake-agent --script <AttemptDir>/fake-script.json`
-// with the script as a file to place, and SIGINT as the interrupt. A turn
+// Launch returns `<exe> fake-agent --script <AttemptDir>/fake-script.json
+// --attempt-dir <AttemptDir>` with the script as a file to place, and
+// SIGINT as the interrupt. The attempt directory is where the agent's tool
+// steps start `jackstay mcp`. A turn
 // with a session adds `--session <id>`, or with Resume `--resume <id>`;
 // the agent reports either ID as its session. Launch is pure, and each call
 // returns values the caller may change.
@@ -65,7 +67,7 @@ func (f *Fake) Launch(t Turn) (Launch, error) {
 	case t.Resume && t.Session == "":
 		return Launch{}, errors.New("runner: fake: resume needs a session")
 	}
-	argv := []string{f.exe, "fake-agent", "--script", filepath.Join(t.AttemptDir, FakeScriptFile)}
+	argv := []string{f.exe, "fake-agent", "--script", filepath.Join(t.AttemptDir, FakeScriptFile), "--attempt-dir", t.AttemptDir}
 	switch {
 	case t.Resume:
 		argv = append(argv, "--resume", t.Session)

@@ -10,6 +10,11 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The agent's tool server, the hidden `jackstay mcp --attempt-dir DIR`: the
+  six `jackstay_*` tools over stdio MCP, checked against the attempt's
+  `context.json` and spooled durably into its `out/`; the fake agent's
+  `tool` steps call it. The built-in prompts now complete with status
+  `done` (and review with `result` `{"verdict": ...}`).
 - Fixed: a daemon restarted while a failed `git worktree add` was cleaning
   up could hand out the run's worktree just before git removed it. A
   registration is now handed out only once its admin dir has stood still

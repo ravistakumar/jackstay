@@ -128,3 +128,26 @@ func TestFakeAgentHidden(t *testing.T) {
 		t.Fatal("fake-agent is listed")
 	}
 }
+
+// mcp reaches mcp.Main (here, its checks of the command line and the
+// attempt directory, which come before it reads stdin) and is in neither
+// the usage text nor the CLI's commands.
+func TestMCPHidden(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(file, nil, 0o600)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"mcp"}, "jackstay mcp: --attempt-dir is required"},
+		{[]string{"mcp", "--attempt-dir", file}, "is not a directory"},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(tc.args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
+			t.Fatalf("run(%q) = %d, stdout %q, stderr %q", tc.args, code, out.String(), errOut.String())
+		}
+	}
+	if strings.Contains(usage, "mcp") || cli.Has("mcp") || slices.Contains(cli.Names, "mcp") {
+		t.Fatal("mcp is listed")
+	}
+}

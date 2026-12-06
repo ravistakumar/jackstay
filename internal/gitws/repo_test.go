@@ -1,9 +1,11 @@
 package gitws
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -184,5 +186,24 @@ func TestParseVersion(t *testing.T) {
 		if (err == nil) != tc.ok || major != tc.major || minor != tc.minor {
 			t.Errorf("parseVersion(%q) = %d, %d, %v", tc.in, major, minor, err)
 		}
+	}
+}
+
+// TrackedPaths lists HEAD's tree, recursively: not what is only in the
+// working tree or the index.
+func TestTrackedPaths(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "dir/sub/a.txt", "a")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "more")
+	writeFile(t, repo, "staged.txt", "s")
+	gitT(t, repo, "add", "staged.txt")
+	writeFile(t, repo, "untracked.txt", "u")
+	got, err := TrackedPaths(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got, "dir/sub/a.txt") || slices.Contains(got, "staged.txt") || slices.Contains(got, "untracked.txt") {
+		t.Fatalf("TrackedPaths = %q", got)
 	}
 }

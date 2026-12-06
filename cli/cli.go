@@ -61,6 +61,9 @@ type Env struct {
 	// Term is the terminal, or nil when stdin or stdout is not one: then
 	// nothing prompts and `run` does not attach.
 	Term Terminal
+	// Version is the jackstay version, as `jackstay version` prints it
+	// (doctor reports it).
+	Version string
 	// Wait is how long a command waits for its reply (DefaultWait if
 	// zero); Poll is how often attach looks again (DefaultPoll if zero).
 	Wait, Poll time.Duration
@@ -220,11 +223,12 @@ func init() {
 		"retry":   {retryCmd, "jackstay retry <run> [--stage STAGE]", "retry a failed run"},
 		"up":      {upCmd, "jackstay up", "start the daemon"},
 		"down":    {downCmd, "jackstay down", "stop the daemon and keep it stopped"},
+		"doctor":  {doctorCmd, "jackstay doctor [--json]", "check git, the data dir, the agent CLIs and this repository's workflow"},
 	}
 }
 
 // Names lists the commands Main runs, in the order Usage shows them.
-var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "answer", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
+var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "answer", "show", "diff", "log", "verify", "cancel", "retry", "up", "down", "doctor"}
 
 // Has reports whether name is a command Main runs.
 func Has(name string) bool {

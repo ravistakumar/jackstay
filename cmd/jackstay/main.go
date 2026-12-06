@@ -99,6 +99,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "jackstay: %v\n", err)
 			return cli.ExitError
 		}
+		env.Version = buildVersion()
 		return cli.Main(args, env)
 	}
 	fmt.Fprintf(stderr, "jackstay: unknown command %q\n\n%s\n", args[0], usage)

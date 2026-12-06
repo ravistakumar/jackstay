@@ -1,6 +1,7 @@
 package gitws
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -120,4 +121,22 @@ func Version(ctx context.Context) (major, minor int, err error) {
 		return 0, 0, err
 	}
 	return parseVersion(string(out))
+}
+
+// TrackedPaths returns the paths, slash-separated and relative to the
+// root of repo, of everything in the tree of repo's HEAD commit: what a
+// run's worktree holds when it is created. `jackstay doctor` checks only
+// these in the checkout.
+func TrackedPaths(ctx context.Context, repo string) ([]string, error) {
+	out, err := call{dir: repo}.run(ctx, "ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD")
+	if err != nil {
+		return nil, notRepo(repo, err)
+	}
+	var paths []string
+	for _, p := range bytes.Split(out, []byte{0}) {
+		if len(p) > 0 {
+			paths = append(paths, string(p))
+		}
+	}
+	return paths, nil
 }

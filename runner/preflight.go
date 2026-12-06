@@ -71,34 +71,42 @@ func (c worktreeCheck) hasComponent(path string) bool {
 // refuses a tree of more than preflightMaxEntries entries. Every other
 // link resolves to a path the walk visits.
 func (c worktreeCheck) preflight(t Turn) error {
-	fi, err := os.Lstat(t.Workdir)
+	return c.check(t.Workdir, false, nil)
+}
+
+// check is preflight on the tree at root. For a checkout (doctor's dry
+// run) root's own .git may be a directory, which is skipped like the
+// gitfile; and keep, if not nil, chooses the entries walked by their path
+// relative to root: one it leaves out is skipped with all it holds.
+func (c worktreeCheck) check(root string, checkout bool, keep func(rel string) bool) error {
+	fi, err := os.Lstat(root)
 	if err != nil {
 		return fmt.Errorf("runner: %s: %w", c.runner, err)
 	}
 	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("runner: %s: the worktree %s is a link or not a directory", c.runner, t.Workdir)
+		return fmt.Errorf("runner: %s: the worktree %s is a link or not a directory", c.runner, root)
 	}
-	real, err := filepath.EvalSymlinks(t.Workdir)
+	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("runner: %s: %w", c.runner, err)
 	}
-	ownGit := filepath.Join(t.Workdir, ".git")
-	if gi, err := os.Lstat(ownGit); err != nil || !gi.Mode().IsRegular() {
+	ownGit := filepath.Join(root, ".git")
+	if gi, err := os.Lstat(ownGit); !checkout && (err != nil || !gi.Mode().IsRegular()) {
 		return fmt.Errorf("runner: %s: the worktree's .git is not a linked worktree's gitfile (a regular file), so jackstay does not start %s there: what is in its place is not checked for %s", c.runner, c.agent, c.label)
 	}
 	realGit := filepath.Join(real, ".git")
 	var refused error
 	n := 0
-	err = filepath.WalkDir(t.Workdir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path == t.Workdir {
+		if path == root {
 			return nil
 		}
-		rel, _ := filepath.Rel(t.Workdir, path)
+		rel, _ := filepath.Rel(root, path)
 		name := d.Name()
-		if path == ownGit {
+		if path == ownGit || keep != nil && !keep(filepath.ToSlash(rel)) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -188,3 +196,22 @@ var codexWorktree = worktreeCheck{runner: RunnerCodex, agent: "Codex", names: co
 // those flags. AGENTS.md and AGENTS.override.md are instructions the
 // repository gives the agent, like the prompt, and are allowed.
 func (c *Codex) Preflight(t Turn) error { return codexWorktree.preflight(t) }
+
+// worktreeChecks are the runners whose Preflight checks the worktree.
+var worktreeChecks = map[string]worktreeCheck{RunnerClaude: claudeWorktree, RunnerCodex: codexWorktree}
+
+// CheckTree runs runner's worktree check (the one its Preflight runs
+// before every launch) on a checkout at root, as a dry run: `jackstay
+// doctor` uses it on the repository a run would start from. root's own
+// .git, a directory or a file, is skipped, and keep, if not nil, chooses
+// the entries checked by their slash-separated path relative to root (an
+// entry it leaves out is skipped with everything under it): doctor keeps
+// what is committed, which is what a run's worktree holds. A runner that
+// checks no worktree (the fake one) passes.
+func CheckTree(runner, root string, keep func(rel string) bool) error {
+	c, ok := worktreeChecks[runner]
+	if !ok {
+		return nil
+	}
+	return c.check(root, true, keep)
+}

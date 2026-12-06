@@ -42,6 +42,15 @@ func runnerProblem(runner, path, home string) (problem, exe string) {
 	return "", exe
 }
 
+// RunnerProblem is the rule run.create applies to a runner, for `jackstay
+// doctor`: why runner cannot run with the PATH path and the data directory
+// home, or "" and the executable it would launch ("" for the fake runner).
+// Only absolute PATH directories count, and an executable inside home is
+// skipped.
+func RunnerProblem(runner, path, home string) (problem, exe string) {
+	return runnerProblem(runner, path, home)
+}
+
 // findExecutable returns the first regular executable file named name in
 // an absolute directory of path, skipping one that is, or leads through a
 // link to, a file inside home (where the agents' worktrees are); "" when

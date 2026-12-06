@@ -1,0 +1,768 @@
+# Using jackstay
+
+This guide covers installing jackstay, writing a workflow, every command
+and flag, the daemon, crash recovery and troubleshooting. Every example
+below was run with the version it describes, and the output is real. Long
+lines are cut with `…` and marked as abridged.
+
+> **What exists today.** jackstay runs workflows of **command** stages
+> (shell commands it runs and records) and **gate** stages (a person
+> approves or rejects). **It does not run coding agents yet**: the Claude
+> Code and Codex stages, the tool server and YAML workflows are milestone 2,
+> in progress. See [What does not exist yet](#what-does-not-exist-yet).
+
+- [Install](#install)
+- [Concepts in one minute](#concepts-in-one-minute)
+- [A first run](#a-first-run)
+- [Writing a workflow](#writing-a-workflow)
+- [Commands](#commands)
+- [The daemon](#the-daemon)
+- [Recovery: what happens when things die](#recovery-what-happens-when-things-die)
+- [Where things live, and cleaning up](#where-things-live-and-cleaning-up)
+- [Troubleshooting](#troubleshooting)
+- [What does not exist yet](#what-does-not-exist-yet)
+
+## Install
+
+You need Go 1.25 or later and git 2.40 or later, on macOS or Linux. There
+are no release binaries yet, so build from source:
+
+```sh
+git clone https://github.com/ravistakumar/jackstay
+cd jackstay
+go install ./cmd/jackstay     # puts jackstay in $(go env GOPATH)/bin
+jackstay version
+```
+
+```
+jackstay v0.0.0-20261206061603-1eeaf2c7a822 (go1.27.0 darwin/arm64)
+```
+
+If `jackstay` is not found, add Go's bin directory to your `PATH`:
+`export PATH="$(go env GOPATH)/bin:$PATH"`. A build from a clone reports
+the commit it was built from; `+dirty` means the tree had local changes.
+
+## Concepts in one minute
+
+- A **run** is one go through a **workflow** for one piece of work, named by
+  your **intent** (`jackstay run "Make greet excited"`). It gets an ID like
+  `run_01m94zzae7338mqszeq4h7s5pk`.
+- A workflow is a list of **stages**. A **command** stage runs shell
+  commands; a **gate** stage waits for a person. Stages can send the run
+  back to an earlier stage, so a stage can be visited more than once:
+  `test.2` is the second visit of `test`.
+- Each run works in its own **git worktree** on its own branch,
+  `jackstay/<slug>-<id>`. Your checkout, index and current branch are never
+  touched. After each stage jackstay **commits** what changed, with
+  trailers that tie the commit to the journal.
+- Everything is recorded in a hash-chained **journal**. `jackstay verify`
+  checks it.
+- A background **daemon** does the work. Commands start it when they need
+  it, and it exits after a minute with nothing to do. Each step runs under
+  a detached **shim**, so it keeps running if the daemon dies.
+
+## A first run
+
+The example repository has a script and a test the script fails:
+
+```sh
+$ cat greet.sh
+#!/bin/sh
+echo "hello, ${1:-world}"
+$ cat test.sh
+#!/bin/sh
+out=$(sh greet.sh jackstay)
+if [ "$out" = "hello, jackstay!" ]; then echo "ok: greet"; else echo "FAIL: got '$out'"; exit 1; fi
+```
+
+Until agents arrive in M2, a command stands in for the agent's change. This
+workflow, in `.jackstay/workflow.json`, makes the change, tests it, loops
+back if the test fails, asks you to review, and then ships:
+
+```json
+{"version": 1, "stages": [
+  {"id": "change", "type": "command", "run": ["sed -i.bak 's/world}\"/world}!\"/' greet.sh", "rm greet.sh.bak"]},
+  {"id": "test", "type": "command", "run": ["sh test.sh"], "on_fail": "change", "max_loops": 2, "timeout": "10m"},
+  {"id": "review", "type": "gate", "show": ["diff", "test"], "on_reject": "change"},
+  {"id": "ship", "type": "command", "idempotent": false, "run": ["git log --oneline -3"]}
+]}
+```
+
+In a terminal, `jackstay run` follows the run and prompts at each gate.
+This run's test fails once, so it loops back to `change` (a different
+workflow from the one above, where the test passes on the second try):
+
+```
+$ jackstay run "Retry until the test passes"
+run_01m9500ncp7dz9792ehybkxyma  branch jackstay/retry-until-the-test-passes-xyma  from 44103b5
+stage change.1 entered (command)
+attempt change.1.a1 exited 0
+stage change.1 succeeded, commit 752eb1a
+stage test.1 entered (command)
+attempt test.1.a1 exited 1
+stage test.1 failed (exit): exit status 1
+stage change.2 entered (command) from test.1: exit status 1
+attempt change.2.a1 exited 0
+stage change.2 succeeded, commit b0c9381
+stage test.2 entered (command)
+attempt test.2.a1 exited 0
+stage test.2 succeeded, commit b0c9381
+stage review.1 entered (gate)
+gate review.1 opened (approval)
+gate review.1: [a]pprove [r]eject [v]iew [d]etach > v
+gate review.1 shows 44103b5..b0c9381
+  attempts.txt +2 -0
+  result test: test.2.a1 exited 0
+diff --git a/attempts.txt b/attempts.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa7fe1a7cd816d8138b839ca1db4911d6be3ac98
+--- /dev/null
++++ b/attempts.txt
+@@ -0,0 +1,2 @@
++tried
++tried
+gate review.1: [a]pprove [r]eject [v]iew [d]etach > a
+approved review.1 (run run_01m9500ncp7dz9792ehybkxyma)
+gate review.1 decided: approve by uid:501 via cli
+stage review.1 succeeded, commit b0c9381
+run completed at b0c9381
+```
+
+`[d]etach` leaves the gate open and returns; the run waits. Without a
+terminal (in a script, or with `--detach`), `run` prints the run's ID and
+returns at once; use `status`, `gates` and `approve` from there.
+
+## Writing a workflow
+
+jackstay reads `.jackstay/workflow.json` from your **working copy** when
+you start a run, even if the file is not committed; `--workflow FILE` uses
+another file. The workflow is stored in the run's journal, so editing the
+file later does not change a run in progress.
+
+### Top level
+
+| Key | Required | Meaning |
+|---|---|---|
+| `version` | yes | Always `1`. |
+| `stages` | yes | The stages, in order. At least one. |
+| `defaults.timeout` | no | Time limit of a command stage that sets none. Default `"45m"`. |
+| `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. |
+| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal and every blob. They are stored only in a private file (mode 0600) that is deleted when the run ends. |
+| `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is refused until M2. |
+| `workspace.setup` | no | Refused until M2: put setup commands in a first command stage. |
+
+### Command stages
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id` | | Unique; lowercase letters, digits and `-`, starting with a letter, at most 32 characters. |
+| `type` | | `"command"` |
+| `run` | `[]` | Shell commands, run in order in the run's worktree, each with its own `sh -c` (so a `cd` does not carry over to the next). The first one that fails fails the stage. An empty list succeeds at once. |
+| `timeout` | `defaults.timeout` | How long the stage may run, as `"90s"`, `"10m"`, `"1h30m"`. On timeout the stage is interrupted and fails. |
+| `on_fail` | none | An earlier stage to send the run back to when this one fails. Without it, a failure fails the run, which then waits for `jackstay retry`. |
+| `max_loops` | `3` | How many times `on_fail` may loop back (1 to 20). After that the run fails. |
+| `idempotent` | `true` | Whether the commands are safe to run again if a crash leaves it unknown whether they finished. Set `false` for anything that must run once (a deploy, a release, a message). jackstay then asks you instead of re-running. See [Recovery](#recovery-what-happens-when-things-die). |
+
+Commands get the environment of the shell that ran `jackstay run`, limited
+to `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TZ` and the
+names in `env.pass` and `env.secret`, plus:
+
+| Variable | Value |
+|---|---|
+| `JACKSTAY_RUN` | The run's ID. |
+| `JACKSTAY_IDEMPOTENCY_KEY` | The attempt's ID, such as `deploy.1.a1`. A run-once command can use it to make itself safe to repeat. |
+| `JACKSTAY_ATTEMPT_DIR` | The attempt's directory in the data directory, where its output is kept. |
+| `JACKSTAY_AGENT` | `1`. The CLI refuses to approve, reject or decide when it sees this, so nothing a stage runs can answer a gate. |
+
+### Gate stages
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id`, `type` | | As above; `type` is `"gate"`. |
+| `show` | `[]` | What the gate presents: `"diff"` (the run's change from its base commit), and the IDs of earlier command stages (their latest result). |
+| `on_reject` | none | An earlier stage to send the run back to when you reject. Without it, a rejection fails the run. Rejections are not capped. |
+| `expires` | never | How long the gate waits before the run fails, as `"24h"`. |
+
+An approval is bound to what the gate showed you: the head commit and the
+digest of the patch. After you approve, jackstay checks that the run's
+branch is still at that commit; if something moved it, the run fails with
+`workspace_diverged` instead of going on with a change you did not see.
+
+When you reject, the run goes back to the `on_reject` stage **with the
+worktree as it is**: jackstay does not undo the change. The next visit
+starts from the last commit, and its job is to change it.
+
+### Mistakes are reported with the line and column
+
+```
+$ jackstay run "Make greet excited"
+jackstay run: the workflow: /private/tmp/demo/repo/.jackstay/workflow.json:2:28: stage "change": unknown type "comand"; did you mean "command"?
+```
+
+## Commands
+
+```
+$ jackstay help
+usage: jackstay <command> [arguments]
+
+Commands:
+
+  run [--workflow FILE] [--detach] "<intent>"                start a run in this repository
+  status [--all] [--json] [run]                              list runs, or one run's stages
+  attach <run>                                               follow a run; prompt at its gates
+  gates [--json] [run]                                       list open gates
+  approve <gate> [--run RUN] [--comment TEXT]                approve a gate
+  reject <gate> [--run RUN] --comment "<why>"                reject a gate
+  decide <gate> <choice> [--run RUN] [--comment TEXT]        answer a gate with one of its options (succeeded, failed, rerun)
+  show [--json] <run>                                        show a run and its attempts
+  diff [--raw] <run> [gate]                                  print a gate's patch, or the run's change so far
+  log [--raw] <run>                                          print a run's journal
+  verify [run]                                               check the journals, blobs and commits
+  cancel <run> [--reason TEXT]                               cancel a run
+  retry <run> [--stage STAGE]                                retry a failed run
+  up                                                         start the daemon
+  down                                                       stop the daemon and keep it stopped
+  version                                                    print the version
+
+Run by jackstay itself:
+
+  daemon               run the daemon for $JACKSTAY_HOME (default ~/.jackstay);
+                       commands start it when they need it
+  shim <attempt-dir>   supervise one child process (started by the daemon)
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 refused.
+```
+
+**Exit codes:** `0` ok; `1` error (not found, I/O, a run that failed while
+you followed it); `2` usage (a wrong flag or argument); `3` refused (the
+daemon or the CLI declined: the run is over, the gate is decided, or the
+caller is inside a stage).
+
+A run can be named by its full ID, or by any part of the start or the end
+of its ID that matches only one run. The end is the easy one: the last four
+characters are in the branch name, so `s5pk` names the run on
+`jackstay/make-greet-excited-s5pk`.
+
+Flags may come before or after the other arguments.
+
+### run
+
+```
+jackstay run [--workflow FILE] [--detach] "<intent>"
+```
+
+Starts a run in the git repository you are in, from its current `HEAD`.
+Starts the daemon if none is running. In a terminal it follows the run as
+`attach` does; with `--detach`, or without a terminal, it prints the run
+and returns.
+
+- `--workflow FILE`: use FILE instead of `.jackstay/workflow.json`.
+- `--detach`: do not follow the run.
+
+```
+$ jackstay run --detach --workflow /tmp/demo/slow.json "Long soak test"
+run_01m94zzfn1z47pw7nbp5w3vyy7  branch jackstay/long-soak-test-vyy7  from 44103b5
+```
+
+If your checkout has uncommitted changes, they are not part of the run:
+it starts from `HEAD`.
+
+### status
+
+```
+jackstay status [--all] [--json] [run]
+```
+
+With no run, one line per run: ID, status, current stage, open gates and
+intent. Runs that ended more than a day ago are left out unless you pass
+`--all`.
+
+```
+$ jackstay status
+run_01m94zzae7338mqszeq4h7s5pk  running  review.1  blocked:review.1  Make greet excited
+```
+
+`blocked:` means the run is waiting for a person; `gate:` means a gate is
+open while a step still runs.
+
+With a run, its stages:
+
+```
+$ jackstay status run_01m94zzae7338mqszeq4h7s5pk
+run run_01m94zzae7338mqszeq4h7s5pk
+status running, waiting on review.2
+intent Make greet excited
+repo /private/tmp/demo/repo
+branch jackstay/make-greet-excited-s5pk
+base 44103b5a8627559f423f5e5c4137f5a233193601
+head 2358d7093056e03b6fc507ccc1f79be725b27675
+ ✔ change.1       command  succeeded exit 0  16ms  commit 2358d70
+ ✔ test.1         command  succeeded exit 0  14ms  commit 2358d70
+ ✖ review.1       gate     failed    rejected keep the old wording for the default  reject
+ ✔ change.2       command  succeeded exit 0  8ms  commit 2358d70
+ ✔ test.2         command  succeeded exit 0  8ms  commit 2358d70
+ ⏸ review.2       gate     active    open: jackstay approve review.2
+ · ship           command  pending
+```
+
+Marks: `✔` succeeded, `✖` failed, `▶` running, `⏸` waiting for you, `■`
+cancelled, `·` not reached yet. Run statuses are `running`, `failed` (it
+waits for `retry`), `completed` and `cancelled`.
+
+`--json` prints the same as JSON, for scripts (abridged):
+
+```
+$ jackstay status --json run_01m94zzae7338mqszeq4h7s5pk
+{
+  "run": "run_01m94zzae7338mqszeq4h7s5pk",
+  "status": "completed",
+  "stage": "ship",
+  "visit": 1,
+  "blocked": false,
+  "open_gates": [],
+  "intent": "Make greet excited",
+  …
+  "sealed": true,
+  "stages": [
+    {
+      "stage": "change",
+      "visit": 1,
+      "kind": "command",
+      "result": "succeeded",
+      "attempt": "change.1.a1",
+      "code": 0,
+      "duration": "16ms",
+      "commit": "2358d7093056e03b6fc507ccc1f79be725b27675",
+      "entered": "2026-12-06T06:17:01.825829Z"
+    },
+    …
+```
+
+With nothing to list, `status` prints nothing on stdout and a hint on
+stderr (`no runs yet; start one with: jackstay run "<intent>"`).
+
+`status` reads the journals directly: it works with the daemon stopped.
+
+### attach
+
+```
+jackstay attach <run>
+```
+
+Prints the run's history, then follows it as it goes. In a terminal it
+prompts at each open gate (`[a]pprove [r]eject [v]iew [d]etach`); `r` asks
+for a reason. Without a terminal it prints the command that answers the
+gate and returns:
+
+```
+$ jackstay attach run_01m94zzae7338mqszeq4h7s5pk
+stage change.1 entered (command)
+attempt change.1.a1 exited 0
+stage change.1 succeeded, commit 2358d70
+stage test.1 entered (command)
+attempt test.1.a1 exited 0
+stage test.1 succeeded, commit 2358d70
+stage review.1 entered (gate)
+gate review.1 opened (approval)
+gate review.1 open: jackstay approve review.1
+```
+
+It exits 0 when the run completes or you detach, and 1 if the run fails.
+
+### gates
+
+```
+jackstay gates [--json] [run]
+```
+
+Lists open gates: gate, run, kind, the digest of what it shows, and the
+choices.
+
+```
+$ jackstay gates
+review.1  run_01m94zzae7338mqszeq4h7s5pk  approval  e67b85ef28168a232588e0f52a06d106c5b5e8b592ed93e18bb5cd3d641e6cc6  approve,reject
+```
+
+`approval` gates come from gate stages. `ambiguous` gates come from a
+run-once stage whose outcome a crash left unknown (see `decide`).
+
+### approve, reject
+
+```
+jackstay approve <gate> [--run RUN] [--comment TEXT]
+jackstay reject <gate> [--run RUN] --comment "<why>"
+```
+
+Answer an approval gate. `reject` needs a reason; it is recorded and, with
+`on_reject`, the run goes back to that stage. Gate IDs like `review.1`
+repeat across runs, so when the same gate is open in more than one run,
+say which with `--run`.
+
+```
+$ jackstay reject review.1 --comment "keep the old wording for the default"
+rejected review.1 (run run_01m94zzae7338mqszeq4h7s5pk)
+$ jackstay approve review.2 --comment "looks good"
+approved review.2 (run run_01m94zzae7338mqszeq4h7s5pk)
+```
+
+The decision is durable as soon as the command returns, even if the
+daemon was down: the CLI starts it, and if it cannot, the decision waits
+in the daemon's inbox and the CLI says so.
+
+From inside a stage (where `JACKSTAY_AGENT=1`), decisions are refused:
+
+```
+$ JACKSTAY_AGENT=1 jackstay approve review.1
+jackstay approve: refusing to record a decision from inside an agent session (JACKSTAY_AGENT=1): gates are for people
+[exit 3]
+```
+
+### decide
+
+```
+jackstay decide <gate> <choice> [--run RUN] [--comment TEXT]
+```
+
+Answers a gate with one of its own choices. You need it for **ambiguous**
+gates: when a stage marked `"idempotent": false` was cut off by a crash and
+jackstay cannot tell whether its commands finished, it asks instead of
+guessing. The choices are `succeeded` (it did finish: go on), `failed` (it
+did not: fail the stage) and `rerun` (run it again).
+
+```
+$ jackstay status run_01m94zzqm4rtn2a43b1jtvj7s0
+run run_01m94zzqm4rtn2a43b1jtvj7s0
+status running, waiting on deploy.1.a1
+…
+ ⏸ deploy.1       command  active    5.8s  open: jackstay decide deploy.1.a1 succeeded|failed|rerun
+$ jackstay approve deploy.1.a1
+jackstay approve: gate deploy.1.a1 takes succeeded, failed or rerun, not approve: jackstay decide deploy.1.a1 succeeded|failed|rerun
+[exit 2]
+$ jackstay decide deploy.1.a1 rerun --comment "the deploy script is safe to repeat"
+decided deploy.1.a1: rerun (run run_01m94zzqm4rtn2a43b1jtvj7s0)
+```
+
+### show
+
+```
+jackstay show [--json] <run>
+```
+
+The run's summary and each attempt with its commands and output:
+
+```
+$ jackstay show run_01m94zzae7338mqszeq4h7s5pk
+run run_01m94zzae7338mqszeq4h7s5pk
+status running, waiting on review.1
+…
+created 2026-12-06T06:17:01Z
+attempt change.1.a1 exited 0  16ms
+  $ sed -i.bak 's/world}"/world}!"/' greet.sh
+  $ rm greet.sh.bak
+  | ### jackstay: [1/2] sed -i.bak 's/world}"/world}!"/' greet.sh
+  | ### jackstay: [2/2] rm greet.sh.bak
+attempt test.1.a1 exited 0  14ms
+  $ sh test.sh
+  | ### jackstay: [1/1] sh test.sh
+  | ok: greet
+```
+
+The `### jackstay:` lines are markers jackstay writes before each command,
+so you can tell which command printed what.
+
+### diff
+
+```
+jackstay diff [--raw] <run> [gate]
+```
+
+With a gate, the exact patch that gate showed (stored when it opened).
+Without one, the run's change from its base commit to its branch now:
+
+```
+$ jackstay diff run_01m94zzae7338mqszeq4h7s5pk review.1
+diff --git a/greet.sh b/greet.sh
+index 5c379e74b2a3beb004d4746a90bb29a895647480..ea19bb22125978b778f4fa9c3df0139f1c442faf 100644
+--- a/greet.sh
++++ b/greet.sh
+@@ -1,2 +1,2 @@
+ #!/bin/sh
+-echo "hello, ${1:-world}"
++echo "hello, ${1:-world}!"
+```
+
+With no changes it prints nothing and says `no changes` on stderr. On a
+terminal, control characters in the output are made visible so a file
+cannot rewrite your screen; `--raw` prints the bytes as they are.
+
+### log
+
+```
+jackstay log [--raw] <run>
+```
+
+The run's journal, one record per line: sequence number, time, type, the
+stage or gate, who did it, and the record's data (abridged):
+
+```
+$ jackstay log run_01m94zzae7338mqszeq4h7s5pk
+1 2026-12-06T06:17:01.742502Z run.created - by=uid:501 via=cli {"workflow":{"version":1,"defaults":{"timeout":"45m0s"},…
+2 2026-12-06T06:17:01.753916Z effect.requested run.worktree {"kind":"worktree","params":{"path":"/tmp/demo/home/worktrees/run_01m94zzae7338mqszeq4h7s5pk",…
+…
+22 2026-12-06T06:17:03.180217Z gate.decided review.1 by=uid:501 via=cli {"gate":"review.1","choice":"reject","seen":"e67b85ef…","comment":"keep the old wording for the default"}
+23 2026-12-06T06:17:03.187448Z stage.failed review.1 {"class":"rejected","reason":"keep the old wording for the default"}
+24 2026-12-06T06:17:03.190347Z stage.entered change.2 {"kind":"command","from":{"stage":"review","visit":1,…
+…
+53 2026-12-06T06:17:04.942156Z run.completed - {"head":"2358d7093056e03b6fc507ccc1f79be725b27675"}
+```
+
+`by=uid:501` is the OS user who owned the command file, which is how
+jackstay records who decided. `--raw` prints the stored lines exactly:
+each is `<sha256> <json>`, the hash of the JSON that follows, and each
+record names the previous record's hash. The format is specified in
+[journal-format.md](journal-format.md).
+
+### verify
+
+```
+jackstay verify [run]
+```
+
+Checks the ledger and the runs' journals (every hash and link, anchors,
+seals, a replay of the run's history), that every stored blob matches its
+digest, and that every commit the journal records exists with jackstay's
+trailers. With no run it checks all of them.
+
+```
+$ jackstay verify
+ledger.log ok  16 records
+run_01m94zzae7338mqszeq4h7s5pk ok  53 records, 2 anchors, sealed, 8 blobs, 1 commit
+run_01m94zzdyc8fttry7xm91t8nqm ok  18 records, 0 anchors, sealed, 4 blobs, 0 commits
+run_01m94zzfn1z47pw7nbp5w3vyy7 ok  10 records, 0 anchors, sealed, 3 blobs, 0 commits
+run_01m94zzqm4rtn2a43b1jtvj7s0 ok  16 records, 1 anchor, sealed, 3 blobs, 0 commits
+```
+
+It exits 1 and names the first bad record if anything does not check out.
+From the crash demo, after one byte of a journal was changed:
+
+```
+run_01m94zwf9myfpdefa77p0wnkp8 FAIL runs/run_01m94zwf9myfpdefa77p0wnkp8/events.log: record seq 3 is bad: hash mismatch: frame says 54e0dfaf…, record hashes to b382262f…
+```
+
+"Sealed" means the run is over and its journal is closed. The commits
+jackstay made carry the journal's hash at that point:
+
+```
+$ git log --format='%h %an <%ae> %s%n%(trailers:only)' -2 jackstay/make-greet-excited-s5pk
+2358d70 Dev <dev@example.com> jackstay: change (visit 1)
+Jackstay-Run: run_01m94zzae7338mqszeq4h7s5pk
+Jackstay-Stage: change
+Jackstay-Effect: change.1.commit
+Jackstay-Journal: 65cbb737ede5b886370a35831ce6cc7d778d774e5867b756ec69712813eb0696
+
+44103b5 Dev <dev@example.com> jackstay workflow
+```
+
+You are the commit's author (from your git config). A stage that changes
+nothing makes no commit, which is why only `change.1` has one here.
+
+### cancel
+
+```
+jackstay cancel <run> [--reason TEXT]
+```
+
+Stops a run. A running step is interrupted, then terminated if it does not
+stop (this takes a few seconds), and the run ends as `cancelled`.
+
+```
+$ jackstay cancel run_01m94zzfn1z47pw7nbp5w3vyy7 --reason "not today"
+cancel requested for run_01m94zzfn1z47pw7nbp5w3vyy7
+$ jackstay status run_01m94zzfn1z47pw7nbp5w3vyy7
+run run_01m94zzfn1z47pw7nbp5w3vyy7
+status cancelled
+reason not today
+…
+ ■ soak.1         command  cancelled exit 143  7.3s
+```
+
+### retry
+
+```
+jackstay retry <run> [--stage STAGE]
+```
+
+Starts a failed run again: from the stage that failed, or from `STAGE`.
+The worktree is kept as it is.
+
+```
+$ jackstay status run_01m94zzdyc8fttry7xm91t8nqm
+run run_01m94zzdyc8fttry7xm91t8nqm
+status failed
+reason check.1 failed (exit)
+…
+ ✖ check.1        command  failed    exit 1  17ms
+$ jackstay retry run_01m94zzdyc8fttry7xm91t8nqm --stage check
+retried run_01m94zzdyc8fttry7xm91t8nqm
+$ jackstay status run_01m94zzdyc8fttry7xm91t8nqm
+…
+ ✖ check.1        command  failed    exit 1  17ms
+ ✔ check.2        command  succeeded exit 0  16ms  commit 44103b5
+```
+
+A run that is over cannot be retried:
+
+```
+$ jackstay retry run_01m94zzdyc8fttry7xm91t8nqm
+jackstay retry: refused: run run_01m94zzdyc8fttry7xm91t8nqm is over (run_sealed)
+[exit 3]
+```
+
+### up, down
+
+```
+jackstay up
+jackstay down
+```
+
+`up` starts the daemon if it is not running. `down` stops it and keeps it
+stopped: shims stop restarting it. Any command that needs the daemon
+(`run`, `approve`, `cancel`, …) starts it again. Steps that are running
+when you stop the daemon keep running.
+
+```
+$ jackstay down
+daemon stopped; it stays stopped until the next command
+$ jackstay up
+daemon running (pid 76694), started
+$ jackstay up
+daemon running (pid 76694), already running
+```
+
+### version
+
+```
+$ jackstay version
+jackstay v0.0.0-20261206061603-1eeaf2c7a822 (go1.27.0 darwin/arm64)
+```
+
+`jackstay --version` is the same.
+
+## The daemon
+
+There is one daemon per data directory. It is the only process that writes
+the journals. You never need to start it: the CLI does when a command needs
+it, and it exits after one minute with nothing to supervise. Its log is
+`daemon.log` in the data directory.
+
+Commands reach it through files, not sockets: the CLI writes a command into
+`inbox/`, and the daemon picks it up within about a quarter of a second.
+`status`, `gates`, `show`, `diff`, `log` and `verify` read the journals
+themselves and work with the daemon stopped.
+
+## Recovery: what happens when things die
+
+| What dies | What happens |
+|---|---|
+| The daemon, while a step runs (`kill -9`, a panic) | The step keeps running under its shim. The shim starts a new daemon within a few seconds; the new daemon picks the step up where the journal left it. The step runs once. |
+| The daemon, while a step finishes | The shim records the exit. The next daemon reads it; nothing runs twice. |
+| A step's shim (killed, or the machine rebooted) | The step's attempt is lost. A command stage (idempotent by default) runs again. A stage marked `"idempotent": false` opens an ambiguous gate and waits for `jackstay decide`. If the step itself is still running, jackstay waits for it to end first. |
+| A write to the journal fails (disk full, permissions) | The daemon stops rather than continue without a record. Running steps keep going; the next daemon picks them up. |
+| A torn last line in a journal (power loss mid-write) | Cut off on the next start, kept aside, and the repair is recorded in the ledger. Any other damage is reported by name and nothing is changed. |
+
+The [crash demo](../examples/crash-demo/README.md) shows the first row end
+to end; run it with `make demo`.
+
+## Where things live, and cleaning up
+
+Everything is in the data directory, `~/.jackstay`, or `$JACKSTAY_HOME` if
+set. It is outside your repository, so `git clean` cannot remove the
+record.
+
+```
+daemon.lock  daemon.log  ledger.log
+inbox/  replies/
+runs/<run>/events.log            the run's journal
+runs/<run>/attempts/<attempt>/   each step's output (stdout.log, stderr.log) and exit
+blobs/                           stored content: workflows, outputs, gate patches
+worktrees/<run>/                 the run's working copy
+```
+
+There is no `jackstay clean` yet (M2). To remove everything, stop the
+daemon, delete the data directory, then let git forget the worktrees and
+delete the branches you no longer want:
+
+```sh
+jackstay down
+rm -rf ~/.jackstay
+git worktree prune                                   # in each repository you used
+git branch --list 'jackstay/*'                       # review, then delete what you do not need:
+git branch -D jackstay/make-greet-excited-s5pk
+```
+
+Deleting the data directory deletes the audit record. Keep it if you may
+need to show what happened.
+
+## Troubleshooting
+
+**`no workflow: …/.jackstay/workflow.json does not exist`.** Write one (see
+[Writing a workflow](#writing-a-workflow)) or pass `--workflow FILE`.
+
+**`… is not inside a git repository`.** Run jackstay inside a git
+repository that has at least one commit.
+
+**`gate review.1 is open in 2 runs (…): say which with --run`.** Gate IDs
+repeat across runs. Add `--run <run>`; the last few characters of the ID
+are enough.
+
+**`refused: … (run_sealed)`, exit 3.** The run is over (completed or
+cancelled). Start a new run.
+
+**`refusing to record a decision from inside an agent session`.** You are
+in a shell started by a jackstay stage (`JACKSTAY_AGENT=1`). Run the
+command from your own shell.
+
+**A run sits in `running` and nothing happens.** Look at `jackstay status
+<run>`: `⏸` means it waits for you (`jackstay gates`). If a stage shows a
+line about a process still holding the attempt open, a program started by
+the step is still running; the line names the `lsof` command that finds
+it. Otherwise read `daemon.log` in the data directory.
+
+**The daemon does not start.** A daemon whose start fails writes why to
+`daemon.err` in the data directory, and shims stop restarting it. Read that
+file and `daemon.log`, fix the cause, and run any command: it clears
+`daemon.err` and tries again. Only one daemon runs per data directory; a
+second one refuses to start.
+
+**A run failed with `workspace_diverged`.** Something other than jackstay
+changed the run's branch (a commit or reset in its worktree) after a gate
+showed it, so the approval no longer matched. Look at the branch, then
+`jackstay retry <run>` from the stage you want.
+
+**A background process started by a step outlives it.** A process that
+puts itself in a new session (`setsid`, a daemonising server) and closes
+its inherited files is invisible to jackstay once the step exits. Stop
+such processes in the step itself.
+
+**macOS: paths under `/var`.** jackstay refuses worktree paths that contain
+a symbolic link. `$TMPDIR` on macOS is under `/var`, a link to
+`/private/var`; if you point `JACKSTAY_HOME` there, use the `/private/var`
+form.
+
+## What does not exist yet
+
+Stated plainly, so you do not go looking:
+
+- **Agent stages.** jackstay does not run Claude Code, Codex or any other
+  agent yet. The adapters, the `jackstay mcp` tool server, sessions that
+  resume, and the default spec → implement → verify → review pipeline are
+  milestone 2, in progress. The design is in [design.md](design.md).
+- **YAML workflows**, `jackstay init`, `doctor`, `clean`, `answer` and
+  `retry --fresh` (M2).
+- **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
+- **Signed checkpoints and approvals, budgets, evidence export** (M3).
+  Locally the journal is tamper-evident, not tamper-proof: someone who can
+  rewrite both the journal and its anchors can rewrite history. See the
+  trust model in [design.md](design.md).
+- **A web UI, an API, notifications, release binaries** (M4).
+- **Windows.** macOS and Linux only.

@@ -454,17 +454,39 @@ a `HOME` or `JACKSTAY_HOME` reached through a link is still denied, and a
 home secret that is itself a link (as dotfile managers such as stow or
 chezmoi make them) is denied both where it is and where it leads. So is
 a link inside a secret directory (`~/.ssh/id_ed25519` kept elsewhere):
-jackstay looks at every entry at the top of each, and then, breadth
-first, at most 1,000 entries more and 4 levels deep; links beyond that
-are covered only by the directory's own deny, which a sandbox that checks
-resolved paths may not apply to them. A secret path jackstay may not look
-into is left with its own deny (the sandboxed agent cannot change its
-permissions), unless a link is on its way from your home directory
-(`~/.config` a link, say), which stops sandboxed Claude attempts with a
-message naming the link: make it a plain directory, or point it
-somewhere you can read. One it cannot resolve for another reason
-(a link loop, say) stops sandboxed Claude attempts with a message naming
-it: fix or remove that link, or its ownership and permissions.
+jackstay looks at every entry at the top of each secret, and then,
+breadth first and at most 4 levels deep, lists up to 4,096 directories
+below the top (files and links in a listed directory cost nothing more).
+Links deeper than 4 levels are covered only by the directory's own deny,
+which a sandbox that checks resolved paths may not apply to them.
+
+A secret with more directories than that (a well-used `~/.claude` can
+have them) does not stop the attempt, but its search is cut short, and
+the attempt is warned: the warning is recorded with the attempt's start
+(`attempt.started`, member `warnings`) and `jackstay show` prints it
+under the attempt:
+
+```
+attempt implement.1.a1 exited 0  4m12s
+  warning: /home/you/.claude has more than 4096 directories below its top level, so the search for links inside it stopped early: …
+```
+
+It means that a link in a directory jackstay did not list is not denied
+where it leads: if it leads to a file kept outside the secret, the
+sandboxed shell may read that file. Reading the secret itself stays
+denied. If you keep links to private files deep inside such a directory,
+move the targets under a path on the list above, or thin the directory
+out.
+
+A secret path, or a directory inside a secret, that jackstay may not
+look into is left with its own deny (the sandboxed agent cannot change
+its permissions), unless a link is on its way from your home directory
+(`~/.config` a link, say, or `~/.ssh` itself a link to a directory you
+cannot read), which stops sandboxed Claude attempts with a message
+naming the link: make it a plain directory, or point it somewhere you
+can read. One it cannot resolve or list for another reason (a link loop,
+a disk error) stops sandboxed Claude attempts with a message naming it:
+fix or remove it, or its ownership and permissions.
 
 Other paths are readable: a credential stored elsewhere is not protected,
 and the macOS keychain is guarded by the system, not by this list. Network
@@ -1125,6 +1147,10 @@ attempt test.1.a1 exited 0  14ms
 
 The `### jackstay:` lines are markers jackstay writes before each command,
 so you can tell which command printed what.
+
+An attempt jackstay warned about when it launched it has the warning
+under it, marked `warning:` (in `--json`, as `warnings`); see
+[Claude Code](#claude-code) for the one there is today.
 
 For an attempt that failed, `show` also prints the end of its stderr,
 marked `!` (in `--json`, as `stderr_tail`):

@@ -30,7 +30,11 @@ once it does, and the journal format is versioned on its own
   resume unavailable). Each attempt is given the visit's budget less what
   its earlier attempts spent (`spent_usd` in the attempt's policy), and
   the budget gate opens once that spend reaches the budget. `jackstay
-  init` says what its workflow needs. Codex is still refused.
+  init` says what its workflow needs. Codex is still refused. Home
+  secrets that are links, and links inside secret directories, are denied
+  where they lead; a secret directory too big to search whole (more than
+  4,096 directories below its top) does not stop the attempt but is
+  warned of in `attempt.started` (`warnings`) and by `jackstay show`.
 - Agent stages run, with the scripted fake agent (`runner: fake` and
   `scripts`, a directory under `.jackstay/` of per-stage scripts; see
   "The fake runner" in [docs/usage.md](docs/usage.md)). Codex is refused

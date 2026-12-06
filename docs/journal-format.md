@@ -209,7 +209,7 @@ and a gate stage's gate `approve.1`.
 | `stage.succeeded` | `{output_commit}` |
 | `stage.failed` | `{class, reason}`; class is `exit`, `timeout` or `rejected`, or for an agent stage `agent_failed`, `lost` (an accepted completion, then lost) or `budget` (its turn ended on its budget and a person chose `stop`) |
 | `attempt.requested` | `{spec{kind, commands, workdir, timeout, idempotent, agent, runner, session, resume, resume_prompt, policy{access, network, shell, budget_usd, spent_usd}, prompt, preamble, script, produces, artifacts, result, feedback}, runner, model, harness, prompt, preamble, resume_prompt, feedback, policy, resume_of, idempotent}`. `spec.kind` is `command` or `agent`; a command spec has `commands`, an agent spec the rest. `spec.prompt`, `spec.preamble` and `spec.script` (the fake agent's script) are digests of blobs, as are the top-level `prompt` and `preamble`; the preamble is the text jackstay puts before the stage's prompt. `spec.session` is the session ID jackstay chose for a runner that takes one. `spec.artifacts` maps the artifacts the agent may read to their blobs. A resumed agent attempt has `spec.resume` true, `spec.session` the session it continues, and `spec.resume_prompt` (and the top-level `resume_prompt`), the digest of the blob that is its whole prompt; `spec.prompt` stays the stage's prompt. `resume_of` names the attempt it follows (a resume, a nudge or a fresh start), or, for the first attempt of a visit that continues the stage's session, the latest attempt of the previous visit. `spec.feedback` (and the top-level `feedback`) is the digest of the visit's feedback text, for a visit after the first. `policy.spent_usd`, omitted when zero, is what the visit's earlier attempts reported spending (the sum of their `usage.cost_usd`), so a runner that caps itself is given `budget_usd` less it. |
-| `attempt.started` | `{shim_pid}` |
+| `attempt.started` | `{shim_pid, warnings}`. `warnings`, omitted when empty, is an array of strings: what jackstay warned of when it launched the attempt and that did not stop it (a home secret directory too big to search whole for links). |
 | `attempt.session_bound` | `{native_session, model, version, warning}`: the agent's session, once per attempt. `warning` says when it is not the session the attempt asked for. |
 | `attempt.progress` | `{offset, usage{input_tokens, output_tokens, cost_usd}}` |
 | `attempt.tool_requested` | `{out_seq, tool, args, args_blob`*ref*`, call_id, error}`, with cause `out:<attempt>/<out_seq>`: the agent's tool call spooled as `out/<out_seq>` in the attempt directory. `out_seq` counts from 1 per attempt with no gaps. `args` is the call's arguments, a JSON object; arguments over 262,144 bytes are stored as a blob named by `args_blob` instead. A spool file that is not a valid request is recorded with `tool` `""` and the reason in `error`. For `jackstay_artifact_write` the content is stored as a blob named by `content_blob`, and `args` keeps only `{name}`. |
@@ -495,8 +495,8 @@ ledger's anchors and seal.
   `budget` with `gate`, question and budget gates with `out_seq`,
   `budget.extended`, `feedback` on `attempt.requested`, the `feedback`
   effect and `result.prompt`, manifest `missing`, `from.class`; class
-  `agent_blocked` is gone; and from task 5 `run.created` `runner_paths`
-  and the agent policy's `spent_usd`)
+  `agent_blocked` is gone; and from task 5 `run.created` `runner_paths`,
+  the agent policy's `spent_usd` and `attempt.started` `warnings`)
   and the blob fields `verify` reads among them. A journal M1 wrote has
   none of them and verifies as before; the version stays 1 until the
   first release fixes it.

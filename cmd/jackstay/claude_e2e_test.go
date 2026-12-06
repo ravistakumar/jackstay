@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ravistakumar/jackstay/internal/claudestandin"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // wfClaude is an agent stage run by Claude Code (the stand-in), whose
@@ -57,7 +59,7 @@ func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	gitT(t, repo, "commit", "-q", "-m", "prompt")
 
 	bin := claudeBin(t)
-	env := []string{"PATH=.::" + bin + ":/usr/bin:/bin", "ANTHROPIC_API_KEY=planted", "CLAUDE_CODE_ENTRYPOINT=planted"}
+	env := []string{"PATH=.::" + bin + ":/usr/bin:/bin", "HOME=" + t.TempDir(), "ANTHROPIC_API_KEY=planted", "CLAUDE_CODE_ENTRYPOINT=planted"}
 	code, out, errOut := jackstay(t, home, repo, env, "run", "Add the file")
 	if code != 0 || !strings.HasPrefix(out, "run_") {
 		t.Fatalf("run: %d %q %q", code, out, errOut)
@@ -107,6 +109,57 @@ func TestEndToEndClaudeResumesAfterCrash(t *testing.T) {
 	}
 	if n := gitT(t, repo, "rev-list", "--count", "main.."+branch); n != "1" {
 		t.Fatalf("%s harness commits on %s, want 1", n, branch)
+	}
+	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("down: %d %q", code, out)
+	}
+}
+
+// A home secret directory with more directories than jackstay lists when
+// it looks for links inside does not stop the run: the attempt starts, its
+// attempt.started carries a warning that names the directory, and
+// `jackstay show` prints it.
+func TestEndToEndClaudeWarnsOfBigHomeSecret(t *testing.T) {
+	home, repo := agentRepo(t, wfClaude, nil)
+	os.MkdirAll(filepath.Join(repo, ".jackstay", "prompts"), 0o755)
+	os.WriteFile(filepath.Join(repo, ".jackstay", "prompts", "implement.md"), []byte("Add the file.\n"), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "prompt")
+	userHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range runner.ClaudeHomeWalkDirs + 1 {
+		if err := os.MkdirAll(filepath.Join(userHome, ".claude", "projects", fmt.Sprintf("p%d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"PATH=" + claudeBin(t) + ":/usr/bin:/bin", "HOME=" + userHome}
+	code, out, errOut := jackstay(t, home, repo, env, "run", "Add the file")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
+	waitRun(t, home, repo, run, "status completed")
+	want := filepath.Join(userHome, ".claude") + " has more than " + fmt.Sprint(runner.ClaudeHomeWalkDirs) + " directories"
+	_, log, _ := jackstay(t, home, repo, nil, "log", run)
+	if !strings.Contains(log, `attempt.started implement.1.a1 {"shim_pid":`) || !strings.Contains(log, `"warnings":["`+want) {
+		t.Errorf("attempt.started has no warning %q:\n%s", want, log)
+	}
+	_, show, _ := jackstay(t, home, repo, nil, "show", run)
+	if !strings.Contains(show, "attempt implement.1.a1 ") || !strings.Contains(show, "\n  warning: "+want) {
+		t.Errorf("show prints no warning %q:\n%s", want, show)
+	}
+	var v struct {
+		Attempts []struct {
+			ID       string   `json:"id"`
+			Warnings []string `json:"warnings"`
+		} `json:"attempts"`
+	}
+	_, js, _ := jackstay(t, home, repo, nil, "show", "--json", run)
+	if err := json.Unmarshal([]byte(js), &v); err != nil || len(v.Attempts) != 2 || len(v.Attempts[0].Warnings) != 1 ||
+		!strings.HasPrefix(v.Attempts[0].Warnings[0], want) || len(v.Attempts[1].Warnings) != 0 {
+		t.Errorf("show --json attempts %+v (%v)", v.Attempts, err)
 	}
 	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
 		t.Fatalf("down: %d %q", code, out)

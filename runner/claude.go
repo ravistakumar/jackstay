@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -308,17 +309,23 @@ func within(path, dir string) bool {
 // inside them that exists under home and whose real path (links resolved)
 // is not where it is named under home's own real path, that real path, by
 // its name relative to home; and, inside each secret directory (bounded by
-// claudeHomeWalkMax and claudeHomeWalkDepth), where each link that leads
+// ClaudeHomeWalkDirs and claudeHomeWalkDepth), where each link that leads
 // out of it leads, by its home path (".ssh/id_ed25519"), since a sandbox
 // checks the resolved path. One that does not exist is left out, as is
 // one this user may not look into (or under a file) when no link is on
-// its way; any other error resolving a secret is returned.
-func ResolveHomeLinks(home string) (map[string]string, error) {
-	home, err := filepath.EvalSymlinks(home)
+// its way; any other error resolving a secret, or listing a directory
+// inside one, is returned.
+//
+// warnings has one line for each secret directory whose walk was cut short
+// by ClaudeHomeWalkDirs, naming it: the links in the directories left
+// unlisted are not denied where they lead. The caller records them with
+// the attempt.
+func ResolveHomeLinks(home string) (links map[string]string, warnings []string, err error) {
+	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
-		return nil, fmt.Errorf("runner: %w", err)
+		return nil, nil, fmt.Errorf("runner: %w", err)
 	}
-	links := map[string]string{}
+	links = map[string]string{}
 	for _, p := range slices.Concat(claudeHomeSecrets, claudeHomeReadable) {
 		named := filepath.Join(home, p)
 		real, err := filepath.EvalSymlinks(named)
@@ -334,28 +341,43 @@ func ResolveHomeLinks(home string) (map[string]string, error) {
 			// a link the stopping point may be somewhere the agent can
 			// write, so a link met on the way is refused.
 			if link := homeLinkOnTheWay(home, p); link != "" {
-				return nil, fmt.Errorf("runner: %s cannot be resolved (%w), and the link %s is on its way, so what it hides may be where the agent can change it; make %s a plain directory, or point it somewhere this user can read", named, err, link, link)
+				return nil, nil, fmt.Errorf("runner: %s cannot be resolved (%w), and the link %s is on its way, so what it hides may be where the agent can change it; make %s a plain directory, or point it somewhere this user can read", named, err, link, link)
 			}
 		case err != nil:
-			return nil, fmt.Errorf("runner: %s cannot be resolved (%w), so jackstay cannot tell where it leads to deny reading it there; fix or remove it (a link loop, or check its ownership and permissions)", named, err)
+			return nil, nil, fmt.Errorf("runner: %s cannot be resolved (%w), so jackstay cannot tell where it leads to deny reading it there; fix or remove it (a link loop, or check its ownership and permissions)", named, err)
 		default:
 			if real != named {
 				links[p] = real
 			}
 			if slices.Contains(claudeHomeSecrets, p) {
-				innerHomeLinks(links, p, real)
+				cut, err := innerHomeLinks(links, home, p, real)
+				if err != nil {
+					return nil, nil, err
+				}
+				if cut {
+					warnings = append(warnings, fmt.Sprintf("%s has more than %d directories below its top level, so the search for links inside it stopped early: a link in a directory that was not listed is not denied where it leads, and the sandboxed shell may read a file kept outside %s through it; reading %s itself stays denied", named, claudeHomeWalkDirs, named, named))
+				}
 			}
 		}
 	}
-	return links, nil
+	return links, warnings, nil
 }
 
-// claudeHomeWalkMax bounds the entries ResolveHomeLinks visits inside each
-// secret directory, and claudeHomeWalkDepth how deep it goes. Past them it
-// stops: the directory's own deny stands, and links further in are not
-// followed to their targets. Vars so tests can lower them.
+// ClaudeHomeWalkDirs bounds the directories ResolveHomeLinks lists below
+// the top level of each secret directory. Only a listing is charged: its
+// plain files and links cost nothing more, since the listing gives each
+// entry's type. 4,096 is far more than a key or credential directory has,
+// and covers the first levels of a well-used ~/.claude (projects, sessions,
+// file history), the one secret expected to reach it. A secret at the
+// bound adds about a tenth of a second to a launch (measured warm on the
+// development Mac: 4,096 listings in 70 to 100 ms), before a turn that
+// takes minutes. Past it the walk stops and the attempt is warned.
+const ClaudeHomeWalkDirs = 4096
+
+// claudeHomeWalkDirs is ClaudeHomeWalkDirs, and claudeHomeWalkDepth how
+// many levels the walk goes down. Vars so tests can lower them.
 var (
-	claudeHomeWalkMax   = 1000
+	claudeHomeWalkDirs  = ClaudeHomeWalkDirs
 	claudeHomeWalkDepth = 4
 )
 
@@ -387,40 +409,35 @@ func underReadable(k string) bool {
 }
 
 // innerHomeLinks adds to links, by home path, where each link inside the
-// directory real (the home path p's real path) leads, when that is outside
-// real. It goes breadth first, level by level, at most claudeHomeWalkDepth
-// levels: every entry at the top of real is always examined, and
-// claudeHomeWalkMax bounds only the entries below it, so a big early
-// subdirectory cannot hide a later top-level link. Listings are read in
-// chunks, and a deeper one no further than the bound. A dangling link, an
-// unreadable entry, and what is read back (claudeHomeReadable) are
-// skipped: this only adds denies, and never fails the turn.
-func innerHomeLinks(links map[string]string, p, real string) {
+// directory real (the real path of the home path p, under home) leads, when
+// that is outside real, and reports whether the walk was cut short. It goes
+// breadth first, level by level, at most claudeHomeWalkDepth levels: every
+// entry at the top of real is always examined, and below it at most
+// claudeHomeWalkDirs directories are listed, the shallower first, so a big
+// early subdirectory cannot hide a later top-level link. A directory that
+// would be listed but for that bound makes the walk cut short; one below
+// the last level does not (the depth is the documented reach). Listings
+// are read in chunks. A dangling or unresolvable link and what is read
+// back (claudeHomeReadable) are skipped; a directory that cannot be opened
+// or listed is skipped or refused by homeWalkErr.
+func innerHomeLinks(links map[string]string, home, p, real string) (cut bool, err error) {
 	type dir struct {
 		path, key string
 		depth     int
 	}
-	left := claudeHomeWalkMax
+	// The queue never holds more than the top and the directories the
+	// bound allows: what is queued is what will be listed.
+	queued := 0
 	queue := []dir{{real, p, 1}}
-	for len(queue) > 0 {
-		d := queue[0]
-		queue = queue[1:]
+	list := func(d dir) error {
 		f, err := os.Open(d.path)
 		if err != nil {
-			continue
+			return err
 		}
+		defer f.Close()
 		for {
-			if d.depth > 1 && left <= 0 {
-				break
-			}
 			entries, err := f.ReadDir(256)
 			for _, e := range entries {
-				if d.depth > 1 {
-					if left <= 0 {
-						break
-					}
-					left--
-				}
 				path, key := filepath.Join(d.path, e.Name()), d.key+"/"+e.Name()
 				if underReadable(key) {
 					continue
@@ -431,14 +448,54 @@ func innerHomeLinks(links map[string]string, p, real string) {
 						links[key] = target
 					}
 				case e.IsDir() && d.depth < claudeHomeWalkDepth:
+					if queued >= claudeHomeWalkDirs {
+						cut = true
+						continue
+					}
+					queued++
 					queue = append(queue, dir{path, key, d.depth + 1})
 				}
 			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
 			if err != nil {
-				break
+				return err
 			}
 		}
-		f.Close()
+	}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		if err := list(d); err != nil {
+			if err = homeWalkErr(home, d.key, err); err != nil {
+				return false, err
+			}
+		}
+	}
+	return cut, nil
+}
+
+// homeWalkErr is what an error opening or listing the directory with the
+// home path key, inside a secret, means for the walk; nil skips the
+// directory. The rule is that of the secrets themselves: one that is gone
+// is skipped, and so is one this user may not list (or that is no longer a
+// directory) on a plain path, where the agent, the same user, cannot get
+// in either; with a link among the components from home down to it, what
+// it holds may be where the agent can change it, so it is refused, as is
+// any other error.
+func homeWalkErr(home, key string, err error) error {
+	named := filepath.Join(home, key)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOTDIR):
+		if link := homeLinkOnTheWay(home, key); link != "" {
+			return fmt.Errorf("runner: %s cannot be listed (%w), and the link %s is on its way, so what it hides may be where the agent can change it; make %s a plain directory, or point it somewhere this user can read", named, err, link, link)
+		}
+		return nil
+	default:
+		return fmt.Errorf("runner: %s cannot be listed (%w), so jackstay cannot tell where the links inside it lead to deny reading them there; fix or remove it (check its ownership and permissions, and the disk), or try again", named, err)
 	}
 }
 

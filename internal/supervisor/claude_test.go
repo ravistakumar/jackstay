@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,6 +103,9 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	dir := AttemptDir(home, agentRef)
 	if exists(planted) {
 		t.Fatal("the worktree's claude ran")
+	}
+	if o := k.all()[0]; o.Kind != engine.ObsStarted || len(o.Warnings) != 0 || exists(filepath.Join(dir, WarningsFile)) {
+		t.Fatalf("started %+v: want no warning for small home secrets", o)
 	}
 	var l shim.Launch
 	if err := shim.ReadJSON(filepath.Join(dir, shim.LaunchFile), &l); err != nil {
@@ -305,4 +309,42 @@ func TestClaudeHomeSecretBehindLink(t *testing.T) {
 	if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, ".config") || !strings.Contains(o.Reason, "link") {
 		t.Fatalf("observations %+v", k.all())
 	}
+}
+
+// A home secret directory too big to search whole for links does not stop
+// the attempt: it starts, and its start is reported with a warning that
+// names the directory, again after a reattach (the engine may not have
+// journaled the first).
+func TestClaudeHomeSecretWalkCutShortWarns(t *testing.T) {
+	s, home := newSupervisor(t)
+	spec, _, agentHome, _ := claudeSetup(t, s, home)
+	for i := range runner.ClaudeHomeWalkDirs + 1 {
+		if err := os.MkdirAll(filepath.Join(agentHome, ".claude", "projects", fmt.Sprintf("p%d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var k sink
+	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	realHome, err := filepath.EvalSymlinks(agentHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, k *sink) {
+		t.Helper()
+		o := k.all()[0]
+		if o.Kind != engine.ObsStarted || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], filepath.Join(realHome, ".claude")+" has more than") {
+			t.Fatalf("%s: started %+v, want one warning naming ~/.claude", what, o)
+		}
+	}
+	check("start", &k)
+	if end := k.last(t); end.Kind != engine.ObsExited || end.TurnEnded != runner.ReasonOK {
+		t.Fatalf("the attempt did not run: %+v", k.all())
+	}
+	var k2 sink
+	if err := await(t, result(func() error { return s.Reattach(context.Background(), agentRef, spec, engine.Cursor{}, &k2) }), 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	check("reattach", &k2)
 }

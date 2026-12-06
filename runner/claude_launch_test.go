@@ -3,7 +3,9 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -311,7 +313,7 @@ func TestResolveHomeLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := ResolveHomeLinks(home)
+	got, _, err := ResolveHomeLinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,22 +326,118 @@ func TestResolveHomeLinks(t *testing.T) {
 	}
 }
 
-// The walk inside a secret directory is bounded below its top level: past
-// the bound it stops, with no error, and the directory's own deny stands.
-func TestResolveHomeLinksBound(t *testing.T) {
-	defer func(n int) { claudeHomeWalkMax = n }(claudeHomeWalkMax)
-	claudeHomeWalkMax = 3
+// The walk inside a secret directory lists a bounded number of directories
+// below its top level; files and links cost nothing. A secret under the
+// bound is walked whole, with no warning: a link four levels down, among
+// many files, still gets its target. One over the bound is cut short, with
+// no error and a warning that names it.
+func TestResolveHomeLinksBudget(t *testing.T) {
+	defer func(n int) { claudeHomeWalkDirs = n }(claudeHomeWalkDirs)
+	claudeHomeWalkDirs = 3
 	home, dots := t.TempDir(), t.TempDir()
-	mustMkdir(t, filepath.Join(home, ".ssh", "sub"))
-	for i := range 10 {
-		mustWrite(t, filepath.Join(dots, fmt.Sprint(i)), "x")
-		if err := os.Symlink(filepath.Join(dots, fmt.Sprint(i)), filepath.Join(home, ".ssh", "sub", fmt.Sprintf("k%d", i))); err != nil {
-			t.Fatal(err)
+	mustWrite(t, filepath.Join(dots, "key"), "x")
+	deep := filepath.Join(home, ".aws", "a", "b", "c") // three directories below the top
+	mustMkdir(t, deep)
+	for _, d := range []string{filepath.Join(home, ".aws"), filepath.Join(home, ".aws", "a"), deep} {
+		for i := range 40 {
+			mustWrite(t, filepath.Join(d, fmt.Sprintf("f%02d", i)), "x")
 		}
 	}
-	got, err := ResolveHomeLinks(home)
-	if err != nil || len(got) == 0 || len(got) > 3 {
-		t.Fatalf("ResolveHomeLinks = %q, %v; want 1 to 3 links", got, err)
+	if err := os.Symlink(filepath.Join(dots, "key"), filepath.Join(deep, "key")); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 { // six directories below the top: over the bound
+		mustMkdir(t, filepath.Join(home, ".ssh", fmt.Sprintf("d%d", i), "sub"))
+	}
+	got, warnings, err := ResolveHomeLinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDots, _ := filepath.EvalSymlinks(dots)
+	if want := filepath.Join(realDots, "key"); got[".aws/a/b/c/key"] != want {
+		t.Errorf("ResolveHomeLinks[.aws/a/b/c/key] = %q, want %s (links %q)", got[".aws/a/b/c/key"], want, got)
+	}
+	realHome, _ := filepath.EvalSymlinks(home)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], filepath.Join(realHome, ".ssh")) || !strings.Contains(warnings[0], "3 directories") {
+		t.Fatalf("warnings = %q, want one naming ~/.ssh and the bound", warnings)
+	}
+	if strings.Contains(warnings[0], ".aws") {
+		t.Errorf("warning %q names ~/.aws, which is under the bound", warnings[0])
+	}
+}
+
+// A directory the walk cannot list (no permission) follows the rule of the
+// secrets themselves: skipped on a plain path, refused when a link is on
+// the way from home to it, the secret itself included (~/.ssh, a link to a
+// mode-000 directory).
+func TestResolveHomeLinksWalkUnlistable(t *testing.T) {
+	lock := func(dir string) {
+		t.Helper()
+		mustMkdir(t, dir)
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	}
+	plain := t.TempDir()
+	lock(filepath.Join(plain, ".gnupg"))
+	lock(filepath.Join(plain, ".aws", "sub"))
+	if _, warnings, err := ResolveHomeLinks(plain); err != nil || len(warnings) != 0 {
+		t.Fatalf("plain mode-000 directories: %q, %v; want them skipped", warnings, err)
+	}
+
+	for _, c := range []struct{ name, locked, link string }{
+		{"the secret is a link", "ssh", ".ssh"},
+		{"a directory inside a linked secret", "kube/cache", ".kube"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, dots := t.TempDir(), t.TempDir()
+			lock(filepath.Join(dots, c.locked))
+			top := strings.Split(c.locked, "/")[0]
+			if err := os.Symlink(filepath.Join(dots, top), filepath.Join(home, c.link)); err != nil {
+				t.Fatal(err)
+			}
+			realHome, _ := filepath.EvalSymlinks(home)
+			_, _, err := ResolveHomeLinks(home)
+			if err == nil || !strings.Contains(err.Error(), "the link "+filepath.Join(realHome, c.link)) || !strings.Contains(err.Error(), "cannot be listed") {
+				t.Fatalf("ResolveHomeLinks: %v, want a refusal naming the link ~/%s", err, c.link)
+			}
+		})
+	}
+}
+
+// homeWalkErr is the rule for an error opening or listing a directory in
+// the walk: one that is gone is skipped; no permission or not a directory
+// is skipped on a plain path and refused behind a link; any other error
+// is refused, naming the directory and what to do.
+func TestHomeWalkErr(t *testing.T) {
+	home, dots := t.TempDir(), t.TempDir()
+	mustMkdir(t, filepath.Join(home, ".aws", "sub"))
+	mustMkdir(t, filepath.Join(dots, "ssh", "sub"))
+	if err := os.Symlink(filepath.Join(dots, "ssh"), filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	pathErr := func(errno syscall.Errno) error { return &fs.PathError{Op: "open", Path: "x", Err: errno} }
+	for _, c := range []struct {
+		name, key string
+		err       error
+		want      string // "" for skipped
+	}{
+		{"gone", ".aws/sub", pathErr(syscall.ENOENT), ""},
+		{"no permission, plain", ".aws/sub", pathErr(syscall.EACCES), ""},
+		{"not a directory, plain", ".aws/sub", pathErr(syscall.ENOTDIR), ""},
+		{"no permission, behind a link", ".ssh/sub", pathErr(syscall.EACCES), "the link " + filepath.Join(home, ".ssh")},
+		{"not a directory, behind a link", ".ssh/sub", pathErr(syscall.ENOTDIR), "the link " + filepath.Join(home, ".ssh")},
+		{"an I/O error, plain", ".aws/sub", pathErr(syscall.EIO), "fix or remove it"},
+		{"too many open files", ".aws/sub", pathErr(syscall.EMFILE), "fix or remove it"},
+	} {
+		err := homeWalkErr(home, c.key, c.err)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v, want it skipped", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), filepath.Join(home, c.key)) || !errors.Is(err, c.err)):
+			t.Errorf("%s: %v, want a refusal with %q naming the directory", c.name, err, c.want)
+		}
 	}
 }
 
@@ -368,7 +466,7 @@ func TestResolveHomeLinksBreadthFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := ResolveHomeLinks(home)
+	got, _, err := ResolveHomeLinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +491,7 @@ func TestResolveHomeLinksErrors(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(filepath.Join(home, ".config"), 0o755) })
 	mustWrite(t, filepath.Join(home, ".docker"), "a file where a directory is expected")
-	if _, err := ResolveHomeLinks(home); err != nil {
+	if _, _, err := ResolveHomeLinks(home); err != nil {
 		t.Fatalf("ResolveHomeLinks: %v", err)
 	}
 	if err := os.Symlink(".ssh-b", filepath.Join(home, ".ssh")); err != nil {
@@ -402,7 +500,7 @@ func TestResolveHomeLinksErrors(t *testing.T) {
 	if err := os.Symlink(".ssh", filepath.Join(home, ".ssh-b")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ResolveHomeLinks(home)
+	_, _, err := ResolveHomeLinks(home)
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".ssh")) || !strings.Contains(err.Error(), "fix") {
 		t.Fatalf("ResolveHomeLinks: %v, want a refusal naming ~/.ssh and what to fix", err)
 	}
@@ -423,7 +521,7 @@ func TestResolveHomeLinksStoppedBehindLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(wt, "conf"), filepath.Join(home, ".config")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ResolveHomeLinks(home)
+	_, _, err := ResolveHomeLinks(home)
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".config")) || !strings.Contains(err.Error(), "link") {
 		t.Fatalf("ResolveHomeLinks: %v, want a refusal naming the link ~/.config", err)
 	}
@@ -434,7 +532,7 @@ func TestResolveHomeLinksStoppedBehindLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(filepath.Join(plain, ".config", "git"), 0o755) })
-	if _, err := ResolveHomeLinks(plain); err != nil {
+	if _, _, err := ResolveHomeLinks(plain); err != nil {
 		t.Fatalf("a plain mode-000 secret directory: %v", err)
 	}
 }

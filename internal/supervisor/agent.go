@@ -32,6 +32,12 @@ import (
 // stdin.
 const PromptFile = "prompt.md"
 
+// WarningsFile is the name, in an agent attempt's directory, of what the
+// supervisor warns of about the launch (a JSON array of lines), written
+// before the shim starts and absent when there is nothing: it is reported
+// with the attempt's start, by a later daemon too.
+const WarningsFile = "warnings.json"
+
 // RunnerFor makes the runner of an agent attempt. script is the fake
 // agent's script (nil for other runners, and when only a decoder is
 // wanted, on a reattach).
@@ -78,35 +84,36 @@ func (s *Supervisor) runnerOf(spec engine.AttemptSpec, script []byte) (runner.Ru
 // captured environment, else this process's), under which its secrets are
 // not to be read. Every sandbox path, the worktree's included, is made
 // real (links resolved): the sandbox matches real paths, so a deny written
-// through a link would miss.
-func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
+// through a link would miss. It returns what the launch should warn of: a
+// home secret directory too big to search whole for links.
+func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) (warnings []string, err error) {
 	if repo == "" {
-		return noStart("the attempt does not name its repository")
+		return nil, noStart("the attempt does not name its repository")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	common, err := gitws.CommonDir(ctx, repo)
 	if err != nil {
-		return noStart("%v", err)
+		return nil, noStart("%v", err)
 	}
 	env := map[string]string{}
 	if err := shim.ReadJSON(envFile(s.opt.Home, run), &env); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("supervisor: %w", err)
+		return nil, fmt.Errorf("supervisor: %w", err)
 	}
 	home := env["HOME"]
 	if !filepath.IsAbs(home) {
 		if home, err = os.UserHomeDir(); err != nil {
-			return noStart("no home directory: %v", err)
+			return nil, noStart("no home directory: %v", err)
 		}
 	}
 	data, err := filepath.Abs(s.opt.Home)
 	if err != nil {
-		return fmt.Errorf("supervisor: %w", err)
+		return nil, fmt.Errorf("supervisor: %w", err)
 	}
 	for _, p := range []*string{&data, &home, &turn.Workdir} {
 		real, err := filepath.EvalSymlinks(*p)
 		if err != nil {
-			return noStart("resolving %s for the sandbox: %v", *p, err)
+			return nil, noStart("resolving %s for the sandbox: %v", *p, err)
 		}
 		*p = real
 	}
@@ -114,12 +121,39 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 	// they lead too; access: full has no sandbox, so nothing to resolve.
 	var links map[string]string
 	if turn.Policy.Access != workflow.AccessFull {
-		if links, err = runner.ResolveHomeLinks(home); err != nil {
-			return noStart("%v", err)
+		if links, warnings, err = runner.ResolveHomeLinks(home); err != nil {
+			return nil, noStart("%v", err)
 		}
 	}
 	turn.GitCommonDir, turn.DataDir, turn.HomeDir, turn.HomeLinks = common, data, home, links
+	return warnings, nil
+}
+
+// writeWarnings puts the launch's warnings in the attempt directory dir,
+// or removes what an earlier preparation left when there are none.
+func writeWarnings(dir string, warnings []string) error {
+	if len(warnings) == 0 {
+		if err := os.Remove(filepath.Join(dir, WarningsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("supervisor: %w", err)
+		}
+		return nil
+	}
+	if err := shim.WriteJSONAtomic(dir, WarningsFile, warnings); err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
 	return nil
+}
+
+// started is the observation that the shim with pid claimed the attempt in
+// dir, with the warnings its preparation left there. Warnings that cannot
+// be read are logged and left out: they do not hold up the attempt.
+func (s *Supervisor) started(ref engine.AttemptRef, dir string, pid int) engine.Observation {
+	var warnings []string
+	if err := shim.ReadJSON(filepath.Join(dir, WarningsFile), &warnings); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.opt.Logf("supervisor: %s: its launch warnings cannot be read: %v", filepath.Base(dir), err)
+		warnings = nil
+	}
+	return s.obs(ref, engine.Observation{Kind: engine.ObsStarted, ShimPID: pid, Warnings: warnings})
 }
 
 // readDigest returns the content of the blob with digest d.
@@ -177,17 +211,24 @@ func (s *Supervisor) prepareAgent(ref engine.AttemptRef, spec engine.AttemptSpec
 			return shim.Launch{}, noStart("%v", err)
 		}
 	}
+	var warnings []string
 	if r.Capabilities().NativeSandbox {
-		if err := s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
+		if warnings, err = s.sandboxDirs(&turn, ref.Run, spec.Context.Repo); err != nil {
 			return shim.Launch{}, err
 		}
+	}
+	for _, w := range warnings {
+		s.opt.Logf("supervisor: %s: warning: %s", filepath.Base(dir), w)
+	}
+	if err := writeWarnings(dir, warnings); err != nil {
+		return shim.Launch{}, err
 	}
 	l, err := r.Launch(turn)
 	if err != nil {
 		return shim.Launch{}, noStart("%v", err)
 	}
 	for _, name := range sortedKeys(l.Files) {
-		if !plainName(name) || name == PromptFile || name == mcp.ContextFile {
+		if !plainName(name) || name == PromptFile || name == mcp.ContextFile || name == WarningsFile {
 			return shim.Launch{}, noStart("runner %s asks for a file named %q in the attempt directory", spec.Runner, name)
 		}
 		if err := writeFileAtomic(dir, name, l.Files[name]); err != nil {

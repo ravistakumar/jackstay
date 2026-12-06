@@ -9,12 +9,12 @@ import (
 	"time"
 )
 
-// Anything at .claude anywhere in the worktree (outside .git), whatever
-// its case, is refused before every launch: Claude reads project settings, commands, skills,
+// Anything at .claude anywhere in the worktree (outside the worktree's own
+// .git; a nested .git is checked), whatever its case, is refused before every launch: Claude reads project settings, commands, skills,
 // agents and hooks from there, and any of them could change what the next
 // invocation may do. Nothing in it is allowed. A link anywhere in the
-// worktree whose target names a .claude is refused too, as is a worktree that
-// is itself a link; CLAUDE.md and other files are fine.
+// worktree whose target names a .claude is refused too, as is a link that
+// leads outside the worktree and a worktree that is itself a link; CLAUDE.md and other files are fine.
 func TestClaudePreflight(t *testing.T) {
 	link := func(target, name string) func(*testing.T, string) {
 		return func(t *testing.T, wt string) {
@@ -89,6 +89,41 @@ func TestClaudePreflight(t *testing.T) {
 		{".claude inside .git is not Claude's", func(t *testing.T, wt string) {
 			mustMkdir(t, filepath.Join(wt, ".git", "x", ".claude"))
 		}, ""},
+		{"a .claude inside a nested .git", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "sub", ".git", ".claude"))
+		}, filepath.Join("sub", ".git", ".claude")},
+		{"a nested .git without .claude", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, "sub", ".git", "config"), "x")
+		}, ""},
+		{"a link to a directory outside that holds a .claude", func(t *testing.T, wt string) {
+			outside := t.TempDir()
+			mustMkdir(t, filepath.Join(outside, ".claude"))
+			mustMkdir(t, filepath.Join(wt, "vendor"))
+			link(outside, filepath.Join("vendor", "x"))(t, wt)
+		}, "outside the worktree"},
+		{"a link to a file outside", func(t *testing.T, wt string) {
+			outside := t.TempDir()
+			mustWrite(t, filepath.Join(outside, "f"), "x")
+			link(filepath.Join(outside, "f"), "f")(t, wt)
+		}, "outside the worktree"},
+		{"a relative link that climbs out", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "src"))
+			link("../../elsewhere", filepath.Join("src", "x"))(t, wt)
+		}, "outside the worktree"},
+		{"a dangling link outside", link("/nowhere/x", "y"), "outside the worktree"},
+		{"a link inside by its absolute path", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, "README.md"), "x")
+			link(filepath.Join(wt, "README.md"), "r")(t, wt)
+		}, ""},
+		{"a link inside by the worktree's real path", func(t *testing.T, wt string) {
+			real, err := filepath.EvalSymlinks(wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustMkdir(t, filepath.Join(wt, "d"))
+			link(filepath.Join(real, "d"), "r")(t, wt)
+		}, ""},
+		{"a dangling link inside", link("missing/file", "m"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wt := t.TempDir()

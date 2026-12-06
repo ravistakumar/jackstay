@@ -28,12 +28,16 @@ var preflightMaxEntries = 1_000_000
 var errStopWalk = errors.New("stop")
 
 // Preflight refuses a worktree that has anything named .claude anywhere in
-// it, outside .git, in any letter case (the file system may not tell them
-// apart), whether a directory, a file or a link; a link anywhere in it
-// whose target, as written or joined to the link's directory, has a .claude
-// component; and a worktree that is itself a link. It walks the tree
-// without following links (Lstat semantics), skips .git, and refuses a
-// tree of more than preflightMaxEntries entries. Nothing under .claude is
+// it, in any letter case (the file system may not tell them apart),
+// whether a directory, a file or a link; a link anywhere in it whose
+// target, as written or joined to the link's directory, has a .claude
+// component; a link that leads outside the worktree (its target joined to
+// its directory, or, when it exists, resolved), since what it leads to is
+// not walked; and a worktree that is itself a link. It walks the tree
+// without following links (Lstat semantics), skips only the worktree's own
+// .git (a nested .git is walked like any directory), and refuses a tree of
+// more than preflightMaxEntries entries. A link inside the worktree needs
+// no more: the walk reaches its target. Nothing under .claude is
 // allowed: Claude reads project settings, hooks, commands, skills and
 // agents (whose front matter grants tools) from there, any of which could
 // change what an invocation may do, and jackstay cannot vet them. Launch
@@ -47,6 +51,12 @@ func (c *Claude) Preflight(t Turn) error {
 	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
 		return fmt.Errorf("runner: claude: the worktree %s is a link or not a directory", t.Workdir)
 	}
+	real, err := filepath.EvalSymlinks(t.Workdir)
+	if err != nil {
+		return fmt.Errorf("runner: claude: %w", err)
+	}
+	inside := func(p string) bool { return within(p, t.Workdir) || within(p, real) }
+	ownGit := filepath.Join(t.Workdir, ".git")
 	var refused error
 	n := 0
 	err = filepath.WalkDir(t.Workdir, func(path string, d fs.DirEntry, err error) error {
@@ -58,7 +68,7 @@ func (c *Claude) Preflight(t Turn) error {
 		}
 		rel, _ := filepath.Rel(t.Workdir, path)
 		name := d.Name()
-		if name == ".git" {
+		if path == ownGit {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -85,6 +95,11 @@ func (c *Claude) Preflight(t Turn) error {
 		}
 		if hasDotClaude(target) || hasDotClaude(joined) {
 			refused = fmt.Errorf("runner: claude: the worktree's link %s leads to %s; remove it from the branch", rel, target)
+			return errStopWalk
+		}
+		resolved, rerr := filepath.EvalSymlinks(path)
+		if !inside(filepath.Clean(joined)) || rerr == nil && !inside(resolved) {
+			refused = fmt.Errorf("runner: claude: the worktree's link %s leads outside the worktree, to %s, where jackstay cannot check for .claude; remove it from the branch", rel, target)
 			return errStopWalk
 		}
 		return nil

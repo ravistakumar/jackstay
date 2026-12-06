@@ -472,8 +472,11 @@ resume, a nudge, an answer, a later visit), jackstay refuses the attempt
 when anything in the worktree, at any depth, is named `.claude` in any
 letter case (`.Claude` is the same directory on macOS), whether a
 directory, a file or a link; when a link anywhere in the worktree leads
-to or into such a name (read from the link's text, never followed); or
-when the worktree is itself a link. `.git` is not searched. A worktree of
+to or into such a name (read from the link's text, never followed); when
+a link leads outside the worktree, whose target jackstay does not check
+(dangling or not); or when the worktree is itself a link. Only the
+worktree's own `.git` is not searched; a `.git` directory deeper in the
+worktree is. A worktree of
 more than 1,000,000 entries is refused too, as too large to check. Nothing under `.claude` is
 allowed: jackstay cannot vet what a command, skill or agent file grants,
 and since Claude loads no project settings here (above), none of it would

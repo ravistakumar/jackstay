@@ -24,7 +24,7 @@ func TestCapabilitiesOf(t *testing.T) {
 			t.Errorf("CapabilitiesOf(%q) = %+v, %v; want %+v, %v", tc.name, got, ok, tc.want, tc.ok)
 		}
 	}
-	for _, r := range []Runner{NewFake("/bin/jackstay", nil), NewClaude("/bin/jackstay")} {
+	for _, r := range []Runner{NewFake("/bin/jackstay", nil), NewClaude("/bin/jackstay"), NewCodex("/bin/jackstay")} {
 		if want, _ := CapabilitiesOf(r.Name()); r.Capabilities() != want {
 			t.Errorf("%s: Capabilities() = %+v, the table says %+v", r.Name(), r.Capabilities(), want)
 		}

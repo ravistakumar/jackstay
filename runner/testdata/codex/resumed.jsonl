@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000003"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I was waiting for the Jackstay `spike_wait` call with `seconds: 60` to finish when it was interrupted.\n\nDONE"}}
+{"type":"turn.completed","usage":{"input_tokens":45286,"cached_input_tokens":29952,"cache_write_input_tokens":0,"output_tokens":111,"reasoning_output_tokens":0}}

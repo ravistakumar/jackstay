@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000003"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll call `spike_wait` for 60 seconds and wait for it to finish."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"jackstay","tool":"spike_wait","arguments":{"seconds":60},"result":null,"error":null,"status":"in_progress"}}

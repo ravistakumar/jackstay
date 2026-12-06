@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000005"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Planning the change**"}}
+{"type":"item.started","item":{"id":"item_1","type":"todo_list","items":[{"text":"Add the file","completed":false}]}}
+{"type":"item.started","item":{"id":"item_2","type":"file_change","changes":[{"path":"/work/wt/hello.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"/work/wt/hello.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"file_change","changes":[{"path":"/work/outside.txt","kind":"add"}],"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"error","message":"command output truncated"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Added hello.txt."}}
+{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":1000,"cache_write_input_tokens":50,"output_tokens":40,"reasoning_output_tokens":8}}

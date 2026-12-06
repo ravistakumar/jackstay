@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000002"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"REPO-AGENTS-CANARY. I’ll check the available tools and run `git status --short`.\n"}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"jackstay","tool":"spike_echo","arguments":{"text":"hi"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"jackstay","tool":"spike_echo","arguments":{"text":"hi"},"result":null,"error":{"message":"MCP tool call requires approval, but approval policy is never"},"status":"failed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'git status --short'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'git status --short'","aggregated_output":"2026-12-05 23:46:51.571 xcodebuild[14859:101703257]  DVTFilePathFSEvents: Failed to start fs event stream.\n2026-12-05 23:46:51.909 xcodebuild[14859:101703212] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\nA  inside.txt\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"`spike_echo` was blocked because it requires approval and this session cannot grant it. `git status --short` completed and showed `inside.txt` staged for addition."}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"DONE"}}
+{"type":"turn.completed","usage":{"input_tokens":85507,"cached_input_tokens":70272,"cache_write_input_tokens":0,"output_tokens":145,"reasoning_output_tokens":0}}

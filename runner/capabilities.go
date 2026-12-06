@@ -10,9 +10,9 @@ var capabilities = map[string]Capabilities{
 	workflow.RunnerFake: {PresetSessionID: true, Resume: true},
 	workflow.RunnerClaude: {PresetSessionID: true, Resume: true, NativeSandbox: true,
 		CostUSD: true, BudgetCap: true},
-	// The Codex adapter is not built yet (M2 task 6); its row is what the
-	// spike found: a thread is resumable but its ID is only known once the
-	// agent reports it, and it sandboxes its own shell.
+	// Codex: a thread is resumable but its ID is only known once the agent
+	// reports it; it sandboxes its own shell; it reports tokens but no
+	// cost, and cannot cap its own spending.
 	workflow.RunnerCodex: {Resume: true, NativeSandbox: true},
 }
 

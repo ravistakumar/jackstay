@@ -171,3 +171,20 @@ func (c *Claude) Preflight(t Turn) error { return claudeWorktree.preflight(t) }
 func withinFold(path, dir string) bool {
 	return within(strings.ToLower(path), strings.ToLower(dir))
 }
+
+// codexWorktree is what Codex's Preflight refuses: .codex, from which
+// Codex reads project configuration (for a trusted project), hooks, rules,
+// agents and skills, and .agents, from which it reads skills and plugin
+// marketplaces.
+var codexWorktree = worktreeCheck{runner: RunnerCodex, agent: "Codex", names: codexWorktreeConfig, label: ".codex or .agents",
+	reads: "configuration, hooks, rules, skills or plugins"}
+
+// Preflight refuses a worktree with anything named .codex or .agents
+// anywhere in it, in any letter case, or a link that could lead to one, by
+// the shared worktree check (worktreeCheck.preflight). Launch already
+// turns off what Codex loads from them (--ignore-user-config,
+// --ignore-rules, hooks, plugins and skills disabled) and keeps both
+// read-only in the sandbox; this is the boundary that does not depend on
+// those flags. AGENTS.md and AGENTS.override.md are instructions the
+// repository gives the agent, like the prompt, and are allowed.
+func (c *Codex) Preflight(t Turn) error { return codexWorktree.preflight(t) }

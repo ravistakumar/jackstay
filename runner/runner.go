@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"syscall"
+	"time"
 
 	"github.com/ravistakumar/jackstay/workflow"
 )
@@ -188,7 +189,18 @@ type Exit struct {
 	Signal string
 	// Error says why the process could not be started.
 	Error string
+	// EndedAt is when the process ended, by the shim's clock; zero if
+	// unknown.
+	EndedAt time.Time
+	// Stderr is the end of what the process wrote to its standard error,
+	// at most MaxExitStderr bytes: for an agent that reports a failure
+	// there and nowhere else. It is read once the process has exited, so a
+	// decoder rebuilt on a reattach sees the same text.
+	Stderr string
 }
+
+// MaxExitStderr caps the bytes of standard error an Exit carries.
+const MaxExitStderr = 16 << 10
 
 // Replay feeds d the whole lines of data that end at or before offset upTo
 // and discards the events, to rebuild a new decoder's state when the daemon

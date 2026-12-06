@@ -240,13 +240,29 @@ func writeFileAtomic(dir, name string, b []byte) error {
 // agentStream decodes an agent attempt's stdout as it grows, whole lines
 // only, and keeps what the engine is told: the session (reported once,
 // at once), the latest usage and why the turn ended.
+//
+// The agent writes its stdout, so nothing in it bounds a line: a poll reads
+// only the bytes appended since the last one (scanned), and holds at most
+// maxLine bytes of the line in progress. A longer line is dropped up to
+// its newline, logged once, and folded as a raw event, so the cursor still
+// moves past it.
 type agentStream struct {
 	path    string
 	dec     runner.Decoder
-	off     int64 // just past the last whole line decoded
+	off     int64 // just past the last whole line handled
 	session bool  // the session was reported, or was before the cursor
 	usage   engine.Usage
 	turn    string
+
+	maxLine  int                  // the longest line decoded, newline excluded
+	logf     func(string, ...any) // where a skipped line is reported
+	scanned  int64                // bytes of the file looked at so far
+	pending  []byte               // the line in progress, while within maxLine
+	skipping bool                 // the line in progress is over maxLine
+	skipLen  int                  // its length so far, when skipping
+	skipHead []byte               // its first runner.MaxRawBytes, when skipping
+	lastRead int64                // bytes the last poll or replay read
+	maxHeld  int                  // the most bytes pending ever held
 }
 
 // newAgentStream returns the stream of an agent attempt whose output the
@@ -258,37 +274,35 @@ func (s *Supervisor) newAgentStream(spec engine.AttemptSpec, dir string, from in
 	if err != nil {
 		return nil, err
 	}
-	a := &agentStream{path: filepath.Join(dir, shim.StdoutFile), dec: r.NewDecoder(), off: from}
+	a := &agentStream{path: filepath.Join(dir, shim.StdoutFile), dec: r.NewDecoder(), maxLine: mcp.MaxLine, logf: s.opt.Logf}
 	if from > 0 {
-		data, err := readPrefix(a.path, from)
-		if err != nil {
+		if err := a.replay(from); err != nil {
 			return nil, err
-		}
-		var sink []runner.Event
-		replay := recorder{events: &sink}
-		runner.Replay(replay.wrap(a.dec), data, from)
-		for _, e := range sink {
-			a.take(e) // a session seen is not reported again
 		}
 	}
 	return a, nil
 }
 
-// recorder wraps a decoder to keep the events Replay throws away: the
-// usage and turn end they carry still count.
-type recorder struct{ events *[]runner.Event }
-
-func (r recorder) wrap(d runner.Decoder) runner.Decoder { return recDecoder{d, r.events} }
-
-type recDecoder struct {
-	runner.Decoder
-	events *[]runner.Event
-}
-
-func (d recDecoder) Decode(line []byte, off int64) []runner.Event {
-	ev := d.Decoder.Decode(line, off)
-	*d.events = append(*d.events, ev...)
-	return ev
+// replay feeds the decoder the stream's first from bytes, line by line under
+// the same cap as poll, folding what they carry without reporting any of
+// it: a session seen is not reported again, a skipped line not logged
+// again. from is the end of a whole line; the stream goes on from there.
+func (a *agentStream) replay(from int64) error {
+	f, err := os.Open(a.path)
+	if errors.Is(err, os.ErrNotExist) {
+		a.off, a.scanned = from, from
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	defer f.Close()
+	if _, err := a.scan(f, from, false); err != nil {
+		return err
+	}
+	a.off, a.scanned = from, from
+	a.pending, a.skipping, a.skipLen, a.skipHead = nil, false, 0, nil
+	return nil
 }
 
 // take folds one event into what is kept, and returns the observation it
@@ -320,40 +334,97 @@ func (a *agentStream) take(e runner.Event) (engine.Observation, bool) {
 func (a *agentStream) poll() ([]engine.Observation, int64, error) {
 	f, err := os.Open(a.path)
 	if errors.Is(err, os.ErrNotExist) {
+		a.lastRead = 0
 		return nil, a.off, nil
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("supervisor: %w", err)
 	}
 	defer f.Close()
+	obs, err := a.scan(f, -1, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	return obs, a.off, nil
+}
+
+// scan reads f from a.scanned up to limit (to its end if limit < 0) and
+// handles each line that ends in it. report says whether the observations
+// are wanted and a skipped line is logged.
+func (a *agentStream) scan(f *os.File, limit int64, report bool) ([]engine.Observation, error) {
 	var obs []engine.Observation
 	buf := make([]byte, 64<<10)
-	var pending []byte
-	pos := a.off
-	for {
-		n, err := f.ReadAt(buf, pos)
-		pending = append(pending, buf[:n]...)
-		pos += int64(n)
-		for {
-			i := bytes.IndexByte(pending, '\n')
+	a.lastRead = 0
+	for limit < 0 || a.scanned < limit {
+		want := buf
+		if limit >= 0 && limit-a.scanned < int64(len(want)) {
+			want = want[:limit-a.scanned]
+		}
+		n, err := f.ReadAt(want, a.scanned)
+		chunk, pos := want[:n], a.scanned
+		a.scanned += int64(n)
+		a.lastRead += int64(n)
+		for len(chunk) > 0 {
+			i := bytes.IndexByte(chunk, '\n')
+			seg := chunk
+			if i >= 0 {
+				seg = chunk[:i]
+			}
+			a.hold(seg)
 			if i < 0 {
 				break
 			}
-			a.off += int64(i) + 1
-			for _, e := range a.dec.Decode(pending[:i], a.off) {
-				if o, ok := a.take(e); ok {
+			end := pos + int64(i) + 1
+			for _, e := range a.line(end, report) {
+				if o, ok := a.take(e); ok && report {
 					obs = append(obs, o)
 				}
 			}
-			pending = pending[i+1:]
+			a.off = end
+			chunk, pos = chunk[i+1:], end
 		}
 		if n == 0 || errors.Is(err, io.EOF) {
-			return obs, a.off, nil
+			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("supervisor: %w", err)
+			return nil, fmt.Errorf("supervisor: %w", err)
 		}
 	}
+	return obs, nil
+}
+
+// hold adds seg, newline-free, to the line in progress, or counts it once
+// the line is over the cap.
+func (a *agentStream) hold(seg []byte) {
+	if a.skipping {
+		a.skipLen += len(seg)
+		return
+	}
+	if len(a.pending)+len(seg) <= a.maxLine {
+		a.pending = append(a.pending, seg...)
+		a.maxHeld = max(a.maxHeld, len(a.pending))
+		return
+	}
+	a.skipping, a.skipLen = true, len(a.pending)+len(seg)
+	head := append(a.pending, seg...)
+	a.skipHead = bytes.Clone(head[:min(len(head), runner.MaxRawBytes)])
+	a.pending = nil
+}
+
+// line ends the line in progress at end and returns its events.
+func (a *agentStream) line(end int64, report bool) []runner.Event {
+	if !a.skipping {
+		ev := a.dec.Decode(a.pending, end)
+		a.pending = nil
+		return ev
+	}
+	e := runner.RawEvent(a.skipHead, end)
+	e.RawLen = a.skipLen
+	if report && a.logf != nil {
+		a.logf("supervisor: %s: skipped a line of %d bytes ending at %d: longer than %d", a.path, a.skipLen, end, a.maxLine)
+	}
+	a.skipping, a.skipLen, a.skipHead = false, 0, nil
+	return []runner.Event{e}
 }
 
 // finish tells the decoder how the agent ended and folds what that
@@ -362,24 +433,6 @@ func (a *agentStream) finish(e *shim.Exit) {
 	for _, ev := range a.dec.Finish(runner.Exit{Code: e.ExitCode, Signal: e.Signal, Error: e.Error}) {
 		a.take(ev)
 	}
-}
-
-// readPrefix returns the first n bytes of the file at path (fewer if it is
-// shorter).
-func readPrefix(path string, n int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("supervisor: %w", err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, n))
-	if err != nil {
-		return nil, fmt.Errorf("supervisor: %w", err)
-	}
-	return b, nil
 }
 
 // artifactContent takes a jackstay_artifact_write's content out of its

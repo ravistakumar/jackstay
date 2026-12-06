@@ -44,10 +44,23 @@ func claudeHead(sessionFlag string) []string {
 const tDenyRead = `["/home/user/.ssh","/home/user/.gnupg","/home/user/.aws","/home/user/.azure",
  "/home/user/.config/gcloud","/home/user/.config/gh","/home/user/.config/git/credentials",
  "/home/user/.docker/config.json","/home/user/.kube","/home/user/.netrc","/home/user/.git-credentials",
- "/home/user/.npmrc","/home/user/.pypirc","/home/user/.codex/auth.json",
+ "/home/user/.npmrc","/home/user/.pypirc","/home/user/.pgpass","/home/user/.vault-token",
+ "/home/user/.terraform.d","/home/user/.cargo/credentials","/home/user/.cargo/credentials.toml",
+ "/home/user/.gem/credentials","/home/user/.local/share/keyrings","/home/user/Library/Keychains",
+ "/home/user/.bash_history","/home/user/.zsh_history",
+ "/home/user/.claude","/home/user/.claude.json","/home/user/.codex",
  "/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
  "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
  "/home/user/.jackstay/daemon.log"]`
+
+// What every sandboxed turn allows reading back inside a denied path: the
+// shell snapshot Claude's Bash tool runs before each command.
+const tAllowRead = `["/home/user/.claude/shell-snapshots"]`
+
+// What every turn's settings start with: no auto-memory, no hooks from any
+// settings source, and no file tool writes to the worktree's .claude.
+const tSettingsHead = `{"autoMemoryEnabled":false,"disableAllHooks":true,` +
+	`"permissions":{"deny":["Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)"]},`
 
 func compactJSON(t *testing.T, s string) string {
 	t.Helper()
@@ -64,14 +77,15 @@ func compactJSON(t *testing.T, s string) string {
 func TestClaudeLaunchGolden(t *testing.T) {
 	writeTail := []string{"--permission-mode", "acceptEdits", "--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}
 	sandboxed := func(denyWrite, network string) string {
-		s := `{"autoMemoryEnabled":false,"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,` +
-			`"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":` + denyWrite + `,"denyRead":` + tDenyRead + `}`
+		s := tSettingsHead + `"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,` +
+			`"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":` + denyWrite + `,"denyRead":` + tDenyRead +
+			`,"allowRead":` + tAllowRead + `}`
 		if network != "" {
 			s += `,"network":` + network
 		}
 		return s + `}}`
 	}
-	unsandboxed := `{"autoMemoryEnabled":false,"sandbox":{"enabled":false}}`
+	unsandboxed := tSettingsHead + `"sandbox":{"enabled":false}}`
 	for _, tc := range []struct {
 		name     string
 		change   func(*Turn)
@@ -80,34 +94,34 @@ func TestClaudeLaunchGolden(t *testing.T) {
 	}{
 		{"new session, write, network off", func(*Turn) {},
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"resume", func(t *Turn) { t.Resume = true },
 			slices.Concat(claudeHead("--resume"), writeTail),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"network on", func(t *Turn) { t.Policy.Network = workflow.NetworkOn },
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			sandboxed(`["/work/repo/.git"]`, `{"allowedDomains":["*"]}`)},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, `{"allowedDomains":["*"]}`)},
 		{"read", func(t *Turn) { t.Policy.Access = workflow.AccessRead },
 			slices.Concat(claudeHead("--session-id"), []string{"--permission-mode", "dontAsk",
 				"--allowedTools", "mcp__jackstay__*", "--disallowedTools", "Edit", "Write", "NotebookEdit",
 				"--permission-prompts", "none"}),
-			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude","/home/user/.jackstay/worktrees/run_1"]`, "")},
 		{"full", func(t *Turn) { t.Policy.Access = workflow.AccessFull },
 			slices.Concat(claudeHead("--session-id"), []string{"--dangerously-skip-permissions",
 				"--allowedTools", "mcp__jackstay__*", "--permission-prompts", "none"}),
 			unsandboxed},
 		{"budget", func(t *Turn) { t.Policy.BudgetUSD = 250 },
 			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--max-budget-usd", "2.5"}),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"budget partly spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 250, 0.4801 },
 			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "2.01"}),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"budget spent", func(t *Turn) { t.Resume, t.Policy.BudgetUSD, t.Policy.SpentUSD = true, 100, 1.2 },
 			slices.Concat(claudeHead("--resume"), writeTail, []string{"--max-budget-usd", "0.01"}),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"model and effort", func(t *Turn) { t.Model, t.Effort = "sonnet", "high" },
 			slices.Concat(claudeHead("--session-id"), writeTail, []string{"--model", "sonnet", "--effort", "high"}),
-			sandboxed(`["/work/repo/.git"]`, "")},
+			sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, "")},
 		{"shell allow-list", func(t *Turn) {
 			t.Policy.ShellAllowList, t.Policy.Shell = true, []string{"go test *", "make check"}
 		},
@@ -116,9 +130,9 @@ func TestClaudeLaunchGolden(t *testing.T) {
 			unsandboxed},
 		{"worktree outside the data directory", func(t *Turn) { t.Workdir = "/work/wt" },
 			slices.Concat(claudeHead("--session-id"), writeTail),
-			strings.Replace(sandboxed(`["/work/repo/.git"]`, ""), `"/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
+			strings.ReplaceAll(strings.Replace(sandboxed(`["/work/repo/.git","/home/user/.jackstay/worktrees/run_1/.claude"]`, ""), `"/home/user/.jackstay/blobs","/home/user/.jackstay/inbox","/home/user/.jackstay/replies",
  "/home/user/.jackstay/runs","/home/user/.jackstay/tmp","/home/user/.jackstay/ledger.log",
- "/home/user/.jackstay/daemon.log"`, `"/home/user/.jackstay"`, 1)},
+ "/home/user/.jackstay/daemon.log"`, `"/home/user/.jackstay"`, 1), "/home/user/.jackstay/worktrees/run_1", "/work/wt")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := claudeTurn()
@@ -169,13 +183,20 @@ func TestClaudeSettingsBytes(t *testing.T) {
 	}
 	want := `{
   "autoMemoryEnabled": false,
+  "disableAllHooks": true,
+  "permissions": {
+    "deny": [
+      "Edit(//home/user/.jackstay/worktrees/run_1/.claude/**)"
+    ]
+  },
   "sandbox": {
     "enabled": true,
     "autoAllowBashIfSandboxed": true,
     "allowUnsandboxedCommands": false,
     "filesystem": {
       "denyWrite": [
-        "/work/repo/.git"
+        "/work/repo/.git",
+        "/home/user/.jackstay/worktrees/run_1/.claude"
       ],
       "denyRead": [
         "/home/user/.ssh",`
@@ -203,6 +224,8 @@ func TestClaudeLaunchRefuses(t *testing.T) {
 		{"unknown network", func(t *Turn) { t.Policy.Network = "lan" }, "network"},
 		{"option as model", func(t *Turn) { t.Model = "--bare" }, "model"},
 		{"option as effort", func(t *Turn) { t.Effort = "-x" }, "effort"},
+		{"workdir a rule cannot name", func(t *Turn) { t.Workdir = "/work/wt (copy)" }, "permission rule"},
+		{"workdir with a glob", func(t *Turn) { t.Workdir = "/work/wt*" }, "permission rule"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := claudeTurn()

@@ -57,12 +57,21 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 var claudeDisallowedRead = []string{"Edit", "Write", "NotebookEdit"}
 
 // claudeHomeSecrets are the paths under the home directory a sandboxed
-// shell may not read: keys, cloud and registry credentials, and the other
-// agent's login.
+// shell may not read: keys and keychains, cloud, cluster, registry and
+// package-index credentials, shell histories, and the agents' own logins,
+// settings and transcripts (Claude's and Codex's). Claude itself runs
+// outside the sandbox, so its own login still works.
 var claudeHomeSecrets = []string{
 	".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".config/git/credentials",
-	".docker/config.json", ".kube", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".codex/auth.json",
+	".docker/config.json", ".kube", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".vault-token",
+	".terraform.d", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".local/share/keyrings",
+	"Library/Keychains", ".bash_history", ".zsh_history", ".claude", ".claude.json", ".codex",
 }
+
+// claudeHomeReadable are what a sandboxed shell may read back inside
+// claudeHomeSecrets: the shell snapshot Claude's Bash tool runs before each
+// command.
+var claudeHomeReadable = []string{".claude/shell-snapshots"}
 
 // claudeDataSecrets are the entries of the data directory a sandboxed shell
 // may not read when its worktree is inside it (so the directory as a whole
@@ -74,8 +83,14 @@ var claudeDataSecrets = []string{"blobs", "inbox", "replies", "runs", "tmp", "le
 
 // claudeSettings is claude-settings.json; the field order is the file's.
 type claudeSettings struct {
-	AutoMemoryEnabled bool          `json:"autoMemoryEnabled"`
-	Sandbox           claudeSandbox `json:"sandbox"`
+	AutoMemoryEnabled bool              `json:"autoMemoryEnabled"`
+	DisableAllHooks   bool              `json:"disableAllHooks"`
+	Permissions       claudePermissions `json:"permissions"`
+	Sandbox           claudeSandbox     `json:"sandbox"`
+}
+
+type claudePermissions struct {
+	Deny []string `json:"deny"`
 }
 
 type claudeSandbox struct {
@@ -89,6 +104,7 @@ type claudeSandbox struct {
 type claudeFilesystem struct {
 	DenyWrite []string `json:"denyWrite"`
 	DenyRead  []string `json:"denyRead"`
+	AllowRead []string `json:"allowRead"`
 }
 
 type claudeNetwork struct {
@@ -121,7 +137,12 @@ type claudeMCPServer struct {
 // --dangerously-skip-permissions with no sandbox. The sandbox denies
 // writing the repository's common git directory and reading the secrets
 // under HomeDir and the data directory, and allows network only with
-// network on. In the shell allow-list mode there is no sandbox and Bash is
+// network on. It also denies writing the worktree's .claude, where Claude
+// reads project settings, and the settings of every turn (sandboxed or
+// not) turn off all hooks (disableAllHooks) and deny the file tools that
+// directory (an Edit(//<worktree>/.claude/**) rule), so no turn can leave
+// settings that loosen the next; Preflight refuses a worktree that has
+// them. In the shell allow-list mode there is no sandbox and Bash is
 // allowed only for the workflow's shell.allow globs. The budget passed is
 // the visit's budget less what its earlier invocations spent, rounded down
 // to the cent and at least one cent. Auto-memory is turned off both in the
@@ -175,15 +196,22 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		argv = append(argv, "--effort", t.Effort)
 	}
 
-	settings := claudeSettings{}
+	// Every turn: no hooks from any settings source, and no file tool
+	// writes to the worktree's .claude, where project settings live.
+	dotClaude := filepath.Join(t.Workdir, ".claude")
+	settings := claudeSettings{DisableAllHooks: true,
+		Permissions: claudePermissions{Deny: []string{"Edit(/" + dotClaude + "/**)"}}}
 	if access != workflow.AccessFull && !allowList {
 		yes, no := true, false
-		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir}}
+		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir, dotClaude}}
 		if access == workflow.AccessRead {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
 		for _, p := range claudeHomeSecrets {
 			fs.DenyRead = append(fs.DenyRead, filepath.Join(t.HomeDir, p))
+		}
+		for _, p := range claudeHomeReadable {
+			fs.AllowRead = append(fs.AllowRead, filepath.Join(t.HomeDir, p))
 		}
 		if within(t.Workdir, t.DataDir) {
 			for _, p := range claudeDataSecrets {
@@ -245,6 +273,9 @@ func checkClaudeTurn(t Turn) error {
 		return fmt.Errorf("runner: claude: model %q looks like an option", t.Model)
 	case strings.HasPrefix(t.Effort, "-"):
 		return fmt.Errorf("runner: claude: effort %q looks like an option", t.Effort)
+	}
+	if strings.ContainsAny(t.Workdir, "()*?[]{}\\\x00") {
+		return fmt.Errorf("runner: claude: the working directory %q cannot be named in a permission rule", t.Workdir)
 	}
 	for _, g := range t.Policy.Shell {
 		if strings.ContainsAny(g, "()\x00") {

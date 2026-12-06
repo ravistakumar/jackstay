@@ -444,8 +444,12 @@ repository's `.git` directory, and may not read:
   `~/.claude/shell-snapshots`, which Claude's shell runs before each
   command), `~/.claude.json` and `~/.codex`. Claude Code itself runs
   outside its sandbox, so its own login still works;
-- jackstay's data directory: its journals, captured environments
-  (`env.json`, which may hold secrets you passed), blobs, inbox and logs.
+- jackstay's whole data directory: its journals, captured environments
+  (`env.json`, which may hold secrets you passed), blobs, inbox, logs and
+  other runs' worktrees; only the stage's own worktree is readable again.
+
+These paths are given to the sandbox as real paths (links resolved), so
+a `HOME` or `JACKSTAY_HOME` reached through a link is still denied.
 
 Other paths are readable: a credential stored elsewhere is not protected,
 and the macOS keychain is guarded by the system, not by this list. Network
@@ -465,10 +469,12 @@ settings, hooks, slash commands, skills and subagents (whose front matter
 grants tools) from `.claude`, and any of them could change what the next
 invocation may do. So, before **every** launch (a first attempt, a
 resume, a nudge, an answer, a later visit), jackstay refuses the attempt
-when the top of the worktree has anything named `.claude` in any letter
-case (`.Claude` is the same directory on macOS), whether a directory, a
-file or a link; when a link at the top of the worktree leads to such a
-name; or when the worktree is itself a link. Nothing under `.claude` is
+when anything in the worktree, at any depth, is named `.claude` in any
+letter case (`.Claude` is the same directory on macOS), whether a
+directory, a file or a link; when a link anywhere in the worktree leads
+to or into such a name (read from the link's text, never followed); or
+when the worktree is itself a link. `.git` is not searched. A worktree of
+more than 1,000,000 entries is refused too, as too large to check. Nothing under `.claude` is
 allowed: jackstay cannot vet what a command, skill or agent file grants,
 and since Claude loads no project settings here (above), none of it would
 be used anyway. The run fails with `… could not start, so it is not
@@ -490,8 +496,6 @@ macOS and Linux.
 
 **What still reaches a sandboxed agent (residue):**
 
-- Other runs' worktrees, under the same data directory, are readable by a
-  sandboxed shell.
 - The agent can read any file of the repository's history that git can
   (it may not write `.git`).
 - Files outside the denied paths listed above, including credentials kept
@@ -513,6 +517,9 @@ no longer has (`No conversation found`) starts again fresh.
 budget less what its earlier invocations reported (at least one cent), and
 once the visit's invocations together have spent the budget, an attempt
 that ends without completing opens the budget gate instead of resuming.
+An invocation that ends without its final `result` (killed, crashed or
+lost) reports no cost, so after such an end the visit's spend can be less
+than what Claude actually spent, and the budget can be overrun.
 
 **How a turn ends** is read from Claude's final `result` line, not from
 its exit status: success; a usage limit (the run waits until the reset

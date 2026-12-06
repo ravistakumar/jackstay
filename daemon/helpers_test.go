@@ -96,6 +96,10 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 	}
+	if unknownArgv(os.Args) {
+		fmt.Fprintf(os.Stderr, "daemon test: not running the tests for the argument %q\n", os.Args[1])
+		os.Exit(2)
+	}
 	gitHome, err := os.MkdirTemp("", "daemon-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -126,6 +130,15 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(gitHome)
 	os.Exit(code)
+}
+
+// unknownArgv reports whether args, the test binary's argv, starts with an
+// argument that is not a flag, after TestMain dispatched the commands it
+// knows: such a binary is a process that was meant to be something else
+// (an agent's stand-in, a command), and running the tests there could
+// start the binary again, without end.
+func unknownArgv(args []string) bool {
+	return len(args) >= 2 && !strings.HasPrefix(args[1], "-")
 }
 
 // recordPID writes p's pid into home/.test-pids.

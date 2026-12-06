@@ -1,0 +1,19 @@
+package codexstandin
+
+import (
+	"bytes"
+	"testing"
+)
+
+// --version answers as the Codex CLI does, with no attempt directory and
+// no tool server: jackstay doctor runs it to read the version.
+func TestVersion(t *testing.T) {
+	t.Setenv("JACKSTAY_ATTEMPT_DIR", "")
+	var out, errb bytes.Buffer
+	if code := Main([]string{"--version"}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if got, want := out.String(), "codex-cli "+Version+"\n"; got != want {
+		t.Fatalf("printed %q, want %q", got, want)
+	}
+}

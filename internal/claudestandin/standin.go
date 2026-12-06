@@ -49,9 +49,18 @@ const CrashMarker = "STANDIN-CRASH-FIRST-TURN"
 // an agent without a sandbox could.
 const WriteDotClaudeMarker = "STANDIN-WRITE-DOT-CLAUDE"
 
+// Version is the version `--version` prints: the one jackstay was tested
+// against.
+const Version = "2.1.326"
+
 // Main runs the stand-in with the arguments after argv[0] and returns its
-// exit code.
+// exit code. `--version` alone prints the version as Claude Code does, and
+// nothing else happens.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintf(stdout, "%s (Claude Code)\n", Version)
+		return 0
+	}
 	err := run(args, stdin, stdout)
 	if errors.Is(err, errCrash) {
 		return 3

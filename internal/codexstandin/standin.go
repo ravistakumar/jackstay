@@ -52,9 +52,18 @@ const CrashMarker = "STANDIN-CRASH-FIRST-TURN"
 // UnknownThread is a thread the stand-in does not have.
 const UnknownThread = "019a0000-0000-7000-8000-00000000dead"
 
+// Version is the version `--version` prints: the one jackstay was tested
+// against.
+const Version = "0.167.0"
+
 // Main runs the stand-in with the arguments after argv[0] and returns its
-// exit code.
+// exit code. `--version` alone prints the version as the Codex CLI does,
+// and nothing else happens.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintf(stdout, "codex-cli %s\n", Version)
+		return 0
+	}
 	fmt.Fprintln(stderr, "2026-12-05 23:46:51.571 xcodebuild[1:1]  DVTFilePathFSEvents: Failed to start fs event stream.")
 	err := run(args, stdin, stdout)
 	var plain plainError

@@ -28,12 +28,15 @@ func TestMain(m *testing.M) {
 	// The fake agent and the tool server are dispatched by argv alone too:
 	// a run whose environment lacks the guard must not get a test binary
 	// that runs the tests in an agent's worktree.
-	if os.Getenv(envE2E) == "1" && filepath.Base(os.Args[0]) == "claude" {
+	// The stand-ins are dispatched by the name they were started by alone:
+	// `jackstay doctor` runs `claude --version` with an environment of its
+	// own, which does not carry envE2E.
+	if filepath.Base(os.Args[0]) == "claude" {
 		// The stand-in claude: this binary, linked as "claude" on a run's
 		// PATH.
 		os.Exit(claudestandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	if os.Getenv(envE2E) == "1" && filepath.Base(os.Args[0]) == "codex" {
+	if filepath.Base(os.Args[0]) == "codex" {
 		// The stand-in codex: this binary, linked as "codex" on a run's
 		// PATH.
 		os.Exit(codexstandin.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -52,6 +55,10 @@ func TestMain(m *testing.M) {
 			daemonTest.Runners = scriptedRunners(dir)
 		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	if unknownArgv(os.Args) {
+		fmt.Fprintf(os.Stderr, "e2e test: not running the tests for the argument %q\n", os.Args[1])
+		os.Exit(2)
 	}
 	gitHome, err := os.MkdirTemp("", "jackstay-e2e-")
 	if err != nil {
@@ -102,6 +109,15 @@ func jackstay(t *testing.T, home, dir string, extraEnv []string, args ...string)
 		t.Fatalf("jackstay %v: %v", args, err)
 	}
 	return 0, out.String(), errb.String()
+}
+
+// unknownArgv reports whether args, the test binary's argv, starts with an
+// argument that is not a flag, after TestMain dispatched the commands it
+// knows: such a binary is a process that was meant to be something else
+// (an agent's stand-in, a command), and running the tests there could
+// start the binary again, without end.
+func unknownArgv(args []string) bool {
+	return len(args) >= 2 && !strings.HasPrefix(args[1], "-")
 }
 
 func gitT(t *testing.T, dir string, args ...string) string {

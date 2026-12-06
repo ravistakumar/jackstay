@@ -412,9 +412,9 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 			return journal.Draft{}, false
 		}
 		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout,
-			TurnEnded: o.TurnEnded, Usage: o.Usage}
+			TurnEnded: o.TurnEnded, ResetAt: o.ResetAt, Usage: o.Usage}
 	case ObsLost:
-		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason}
+		typ, data = EventAttemptLost, AttemptLost{Reason: o.Reason, CannotStart: o.CannotStart}
 	case ObsSessionBound:
 		if !started || at.NativeSession != "" || o.Session == "" {
 			return journal.Draft{}, false

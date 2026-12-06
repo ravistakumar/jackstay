@@ -121,3 +121,32 @@ func TestAgentResumeWaitIsBusy(t *testing.T) {
 		}
 	})
 }
+
+// The reset time a limit gave, and an attempt that cannot start, reach the
+// journal from the supervisor's observations.
+func TestAgentObservationsCarryResetAndCannotStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		reset := time.Now().Add(time.Hour).UTC()
+		h.sup.Script("spec", enginetest.Script{PerStart: []enginetest.Script{
+			{BindSession: true, Delay: time.Second, Codes: []int{1}, TurnEnded: "limit", ResetAt: &reset},
+			{CannotStart: "the agent cannot be started: runner \"x\" is not supported"},
+		}})
+		h.open()
+		defer h.done()
+		run := h.create(wfOneAgent)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		a1 := h.state(run).Attempts["spec.1.a1"]
+		if a1.ResetAt == nil || !a1.ResetAt.Equal(reset) || a1.Retry == nil || !a1.Retry.At.Equal(reset) {
+			t.Fatalf("a1 %+v retry %+v", a1, a1.Retry)
+		}
+		time.Sleep(time.Until(reset) + time.Second)
+		synctest.Wait()
+		s := h.state(run)
+		if a2 := s.Attempts["spec.1.a2"]; !a2.CannotStart || s.Status != engine.StatusFailed {
+			t.Fatalf("a2 %+v status %s; journal %v", a2, s.Status, h.types(run))
+		}
+	})
+}

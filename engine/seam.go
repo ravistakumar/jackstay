@@ -53,8 +53,14 @@ type Observation struct {
 	Stdout  *blob.Ref // exited
 	Reason  string    // lost; tool: why the spool file is not a valid request
 	// TurnEnded is why an agent's last turn ended (runner.Reason*), on
-	// exited.
+	// exited; ResetAt, for a turn that ended on its usage limit, when the
+	// agent said the limit resets.
 	TurnEnded string
+	ResetAt   *time.Time
+	// CannotStart, on lost, says the attempt can never start (its runner
+	// is not supported, a blob it needs is missing or wrong): the engine
+	// does not retry it.
+	CannotStart bool
 
 	Session string // session_bound: the agent's native session ID
 	Model   string // session_bound
@@ -131,8 +137,12 @@ type Sink interface {
 //     why its turn ended with the exit; and stores the content of each
 //     jackstay_artifact_write as a blob (ObsTool's ContentBlob).
 //
-// ResumeAttempt (resume a lost agent's own session) joins this interface
-// in M2 task 4b.
+//   - A resumed agent attempt (spec.Resume) is started like any other,
+//     with spec.Session as the session to resume and the blob
+//     spec.ResumePrompt as its whole prompt. Before it starts any agent
+//     attempt after the first of a visit, StartAttempt waits while the
+//     previous attempt's child.lock is held, so that a resume never runs
+//     beside a straggler of the attempt it follows.
 type Supervisor interface {
 	StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error
 	Reattach(ctx context.Context, ref AttemptRef, spec AttemptSpec, from Cursor, sink Sink) error

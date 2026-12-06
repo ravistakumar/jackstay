@@ -46,9 +46,13 @@ type Script struct {
 	// right after started, or Session if set.
 	BindSession bool
 	Session     string
-	// TurnEnded and Usage are reported with the exit.
+	// TurnEnded, ResetAt and Usage are reported with the exit.
 	TurnEnded string
+	ResetAt   *time.Time
 	Usage     engine.Usage
+	// CannotStart, if set, makes the start be reported lost at once with
+	// this reason and CannotStart: an agent that can never start.
+	CannotStart string
 
 	// PerStart, if set, are the scripts of the command's successive real
 	// starts instead of this one (the last repeats): an agent stage that
@@ -307,7 +311,9 @@ type behaviour struct {
 	tools    []engine.Observation
 	session  string
 	turn     string
+	resetAt  *time.Time
 	usage    engine.Usage
+	noStart  string
 }
 
 // plan works out a start's behaviour from its commands' scripts, as a shell
@@ -332,7 +338,11 @@ func (f *FakeSupervisor) plan(ref engine.AttemptRef, spec engine.AttemptSpec) be
 		case s.BindSession:
 			b.session = spec.Session
 		}
-		b.turn, b.usage = s.TurnEnded, s.Usage
+		b.turn, b.usage, b.resetAt = s.TurnEnded, s.Usage, s.ResetAt
+		if s.CannotStart != "" {
+			b.noStart = s.CannotStart
+			return b
+		}
 		if s.Before != nil {
 			b.before = append(b.before, s.Before)
 		}
@@ -402,6 +412,10 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		return
 	default:
 	}
+	if b.noStart != "" {
+		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: b.noStart, CannotStart: true})
+		return
+	}
 	for _, fn := range b.before {
 		fn(b.spec)
 	}
@@ -435,7 +449,8 @@ func (f *FakeSupervisor) act(a *fakeAttempt, b behaviour, pid int) {
 		a.emit(engine.Observation{Kind: engine.ObsLost, Reason: "the process vanished"})
 		return
 	}
-	a.emit(engine.Observation{Kind: engine.ObsExited, Code: b.code, Signal: b.signal, Offset: off, TurnEnded: b.turn, Usage: b.usage})
+	a.emit(engine.Observation{Kind: engine.ObsExited, Code: b.code, Signal: b.signal, Offset: off, TurnEnded: b.turn,
+		ResetAt: b.resetAt, Usage: b.usage})
 }
 
 // Reattach implements engine.Supervisor.

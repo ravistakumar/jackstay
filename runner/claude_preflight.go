@@ -31,9 +31,9 @@ var errStopWalk = errors.New("stop")
 // it, in any letter case (the file system may not tell them apart),
 // whether a directory, a file or a link; a link anywhere in it whose
 // target, as written or joined to the link's directory, has a .claude
-// component; a link that leads outside the worktree (its target joined to
-// its directory, or, when it exists, resolved), since what it leads to is
-// not walked; and a worktree that is itself a link. It walks the tree
+// component; a link the kernel cannot resolve (dangling, a loop, no
+// permission) or that resolves outside the worktree's real path, since
+// what it leads to is not walked; and a worktree that is itself a link. It walks the tree
 // without following links (Lstat semantics), skips only the worktree's own
 // .git (a nested .git is walked like any directory), and refuses a tree of
 // more than preflightMaxEntries entries. A link inside the worktree needs
@@ -55,7 +55,6 @@ func (c *Claude) Preflight(t Turn) error {
 	if err != nil {
 		return fmt.Errorf("runner: claude: %w", err)
 	}
-	inside := func(p string) bool { return within(p, t.Workdir) || within(p, real) }
 	ownGit := filepath.Join(t.Workdir, ".git")
 	var refused error
 	n := 0
@@ -98,7 +97,11 @@ func (c *Claude) Preflight(t Turn) error {
 			return errStopWalk
 		}
 		resolved, rerr := filepath.EvalSymlinks(path)
-		if !inside(filepath.Clean(joined)) || rerr == nil && !inside(resolved) {
+		if rerr != nil {
+			refused = fmt.Errorf("runner: claude: the worktree's link %s (to %s) cannot be resolved, so jackstay cannot check where it leads for .claude: %v; remove it from the branch", rel, target, rerr)
+			return errStopWalk
+		}
+		if !within(resolved, real) {
 			refused = fmt.Errorf("runner: claude: the worktree's link %s leads outside the worktree, to %s, where jackstay cannot check for .claude; remove it from the branch", rel, target)
 			return errStopWalk
 		}

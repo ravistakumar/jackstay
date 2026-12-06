@@ -61,7 +61,10 @@ func TestClaudePreflight(t *testing.T) {
 		{".claude a dangling link", link("/nowhere", ".claude"), ".claude"},
 		{"a link to .claude", link(".claude", "x"), "x"},
 		{"a link to .Claude/settings.json", link(".Claude/settings.json", "s.json"), "s.json"},
-		{"a link elsewhere", link("README.md", "x"), ""},
+		{"a link elsewhere", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, "README.md"), "x")
+			link("README.md", "x")(t, wt)
+		}, ""},
 		{"a nested .claude", func(t *testing.T, wt string) {
 			mustWrite(t, filepath.Join(wt, "src", ".claude", "skills", "x", "SKILL.md"), "x")
 		}, filepath.Join("src", ".claude")},
@@ -83,6 +86,7 @@ func TestClaudePreflight(t *testing.T) {
 			link("c/../.claude", filepath.Join("d", "l"))(t, wt)
 		}, filepath.Join("d", "l")},
 		{"a nested link elsewhere", func(t *testing.T, wt string) {
+			mustWrite(t, filepath.Join(wt, "README.md"), "x")
 			mustMkdir(t, filepath.Join(wt, "src"))
 			link("../README.md", filepath.Join("src", "r"))(t, wt)
 		}, ""},
@@ -109,8 +113,13 @@ func TestClaudePreflight(t *testing.T) {
 		{"a relative link that climbs out", func(t *testing.T, wt string) {
 			mustMkdir(t, filepath.Join(wt, "src"))
 			link("../../elsewhere", filepath.Join("src", "x"))(t, wt)
+		}, "cannot be resolved"},
+		{"a dangling link outside", link("/nowhere/x", "y"), "cannot be resolved"},
+		{"a relative link that climbs out to something", func(t *testing.T, wt string) {
+			mustMkdir(t, filepath.Join(wt, "src"))
+			mustWrite(t, filepath.Join(filepath.Dir(wt), "sibling-file"), "x")
+			link("../../sibling-file", filepath.Join("src", "x"))(t, wt)
 		}, "outside the worktree"},
-		{"a dangling link outside", link("/nowhere/x", "y"), "outside the worktree"},
 		{"a link inside by its absolute path", func(t *testing.T, wt string) {
 			mustWrite(t, filepath.Join(wt, "README.md"), "x")
 			link(filepath.Join(wt, "README.md"), "r")(t, wt)
@@ -123,7 +132,20 @@ func TestClaudePreflight(t *testing.T) {
 			mustMkdir(t, filepath.Join(wt, "d"))
 			link(filepath.Join(real, "d"), "r")(t, wt)
 		}, ""},
-		{"a dangling link inside", link("missing/file", "m"), ""},
+		{"a dangling link inside", link("missing/file", "m"), "cannot be resolved"},
+		{"a link loop", func(t *testing.T, wt string) {
+			link("l2", "l1")(t, wt)
+			link("l1", "l2")(t, wt)
+		}, "cannot be resolved"},
+		{"a link through a linked parent with ..", func(t *testing.T, wt string) {
+			// b's text cleans to wt/f, inside; the kernel goes through z
+			// to outside/deep/.. and finds no f there.
+			outside := t.TempDir()
+			mustMkdir(t, filepath.Join(outside, "deep"))
+			link(filepath.Join(outside, "deep"), "z")(t, wt)
+			mustWrite(t, filepath.Join(wt, "f"), "x")
+			link("z/../f", "b")(t, wt)
+		}, "link b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wt := t.TempDir()

@@ -471,13 +471,15 @@ invocation may do. So, before **every** launch (a first attempt, a
 resume, a nudge, an answer, a later visit), jackstay refuses the attempt
 when anything in the worktree, at any depth, is named `.claude` in any
 letter case (`.Claude` is the same directory on macOS), whether a
-directory, a file or a link; when a link anywhere in the worktree leads
-to or into such a name (read from the link's text, never followed); when
-a link leads outside the worktree, whose target jackstay does not check
-(dangling or not); or when the worktree is itself a link. Only the
-worktree's own `.git` is not searched; a `.git` directory deeper in the
-worktree is. A worktree of
-more than 1,000,000 entries is refused too, as too large to check. Nothing under `.claude` is
+directory, a file or a link; when a link anywhere in the worktree names
+such a component in its target; when a link resolves outside the
+worktree, where jackstay does not check; when a link cannot be resolved
+at all (dangling, a loop, or unreadable), so **a dangling link anywhere
+in the worktree blocks Claude stages** until it is removed; or when the
+worktree is itself a link. Only the worktree's own `.git` is not
+searched; a `.git` directory deeper in the worktree is. A worktree of
+more than 1,000,000 entries is refused too, as too large to check.
+Nothing under `.claude` is
 allowed: jackstay cannot vet what a command, skill or agent file grants,
 and since Claude loads no project settings here (above), none of it would
 be used anyway. The run fails with `… could not start, so it is not

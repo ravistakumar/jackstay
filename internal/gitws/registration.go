@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // registration is one linked worktree registered in <common>/worktrees, read
@@ -90,18 +91,17 @@ func readRegistrations(common string) ([]registration, error) {
 	return res, nil
 }
 
-// blockingFiles are the files git reads in every admin dir when a command
-// looks at all worktrees.
-var blockingFiles = []string{"HEAD", "gitdir", "locked", "commondir"}
-
-// requireQuietRegistrations returns an error, naming the file, if any admin
-// dir under common has something other than a regular file where git keeps
-// one of blockingFiles. `git worktree add`, `git worktree remove`, `git
-// worktree prune` and `git branch -D` read those files in every admin dir and
-// would wait forever on a FIFO, so they are not started. Git never leaves
-// anything but regular files there; whatever did has to be removed by hand.
-// (An agent still running could plant one after this check; the caller's
-// context bounds that wait.)
+// requireQuietRegistrations returns an error, naming the file, if anything in
+// <common>/worktrees is neither a regular file nor a directory. `git worktree
+// add`, `git worktree remove`, `git worktree prune` and `git branch -D` read
+// files in every admin dir (HEAD, gitdir, locked, commondir, but also
+// rebase-merge/head-name, bisect state and the per-worktree refs under
+// refs/worktree/) and would wait forever on a FIFO or follow a symbolic link,
+// so they are not started. Each admin dir is walked recursively without
+// following links (filepath.WalkDir uses Lstat and does not descend into a
+// link). Git never leaves anything but regular files and directories there;
+// whatever did has to be removed by hand. (A process still running could
+// plant one after this check; listAllTimeout bounds that wait.)
 func requireQuietRegistrations(common string) error {
 	root := filepath.Join(common, "worktrees")
 	entries, err := os.ReadDir(root)
@@ -112,23 +112,56 @@ func requireQuietRegistrations(common string) error {
 		return fmt.Errorf("gitws: %w", err)
 	}
 	for _, e := range entries {
+		top := filepath.Join(root, e.Name())
 		if !e.IsDir() {
+			if !e.Type().IsRegular() {
+				return notQuiet(top, e.Type())
+			}
 			continue
 		}
-		for _, name := range blockingFiles {
-			p := filepath.Join(root, e.Name(), name)
-			info, err := os.Lstat(p)
+		err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
-				continue
+				return fmt.Errorf("gitws: reading %s: %w", p, err)
 			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("gitws: %s is not a regular file (%v); git commands that read every worktree "+
-					"would block on it or follow it, so none is run. The worktree it belongs to was tampered with: "+
-					"remove the file by hand and try again", p, info.Mode().Type())
+			if t := d.Type(); !t.IsDir() && !t.IsRegular() {
+				return notQuiet(p, t)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
+	if afterQuietCheck != nil {
+		afterQuietCheck()
+	}
 	return nil
+}
+
+// afterQuietCheck is a test seam: it runs when requireQuietRegistrations
+// found nothing, before the caller runs git.
+var afterQuietCheck func()
+
+// notQuiet is requireQuietRegistrations' error for the file at p.
+func notQuiet(p string, t fs.FileMode) error {
+	return fmt.Errorf("gitws: %s is not a regular file or a directory (%v); git commands that read every worktree "+
+		"would block on it or follow it, so none is run. The worktree it belongs to was tampered with: "+
+		"remove the file by hand and try again", p, t)
+}
+
+// listAllTimeout bounds each git command that reads every worktree's admin
+// dir (worktree add, remove and prune, branch -D): 30 s, far more than any of
+// them needs, so that a FIFO planted after requireQuietRegistrations looked
+// stalls one effect, which then fails and is retried, rather than the run
+// for good. A variable so tests can shorten it.
+var listAllTimeout = 30 * time.Second
+
+// runListingAll runs git command args with g, bounded by listAllTimeout as
+// well as ctx.
+func runListingAll(ctx context.Context, g call, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, listAllTimeout)
+	defer cancel()
+	return g.run(ctx, args...)
 }
 
 // repoConfig is what the harness needs from the repository's config.

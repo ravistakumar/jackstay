@@ -90,7 +90,7 @@ func TestSplitIndexLeavesTheAgentIndexUsable(t *testing.T) {
 // that do not read them, and fails fast, naming the file, before the ones
 // that do.
 func TestSiblingFifoDoesNotStallOtherRuns(t *testing.T) {
-	for _, name := range []string{"HEAD", "gitdir", "locked"} {
+	for _, name := range []string{"HEAD", "gitdir", "locked", "refs/worktree/x", "rebase-merge/head-name"} {
 		t.Run(name, func(t *testing.T) {
 			testEnv(t)
 			r := newRun(t)
@@ -101,6 +101,9 @@ func TestSiblingFifoDoesNotStallOtherRuns(t *testing.T) {
 			sibAdmin := gitT(t, sib.Path, "rev-parse", "--path-format=absolute", "--git-dir")
 			fifo := filepath.Join(sibAdmin, name)
 			if err := os.Remove(fifo); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := syscall.Mkfifo(fifo, 0o644); err != nil {
@@ -160,5 +163,46 @@ func TestSiblingFifoDoesNotStallOtherRuns(t *testing.T) {
 				t.Errorf("RemoveWorktree: err = %v, want one naming %s", err, fifo)
 			}
 		})
+	}
+}
+
+// A FIFO planted after requireQuietRegistrations looked (by a process still
+// running) stalls a git command that reads every worktree only until
+// listAllTimeout, not for as long as the caller's context allows.
+func TestListAllTimeoutBoundsAFifoPlantedLate(t *testing.T) {
+	// Serial: listAllTimeout and afterQuietCheck are package state.
+	r := newRun(t)
+	sib := Worktree{Path: filepath.Join(t.TempDir(), "run_02"), Branch: "jackstay/sibling-cd34", Base: r.base}
+	if _, _, err := EnsureWorktree(t.Context(), r.repo, sib); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(gitT(t, sib.Path, "rev-parse", "--path-format=absolute", "--git-dir"), "rebase-merge", "head-name")
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := listAllTimeout
+	listAllTimeout = time.Second
+	checks := 0
+	afterQuietCheck = func() {
+		// The second check is the one before branch -D (the first is
+		// before worktree remove).
+		if checks++; checks != 2 {
+			return
+		}
+		if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { listAllTimeout, afterQuietCheck = old, nil })
+	begin := time.Now()
+	err := RemoveWorktree(t.Context(), r.repo, r.wt.Path, "run_01", true, r.wt.Branch, true)
+	if err == nil {
+		t.Skip("this git does not read rebase-merge/head-name on branch -D")
+	}
+	if d := time.Since(begin); d > 15*time.Second {
+		t.Fatalf("RemoveWorktree took %v with a 1s bound", d)
+	}
+	if !strings.Contains(err.Error(), "branch") {
+		t.Fatalf("err = %v, want the branch -D that blocked", err)
 	}
 }

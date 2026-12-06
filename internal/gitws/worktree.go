@@ -148,9 +148,10 @@ func isAncestor(ctx context.Context, g call, a, b string) (bool, error) {
 //
 // `git worktree add` and `prune` read every registration of the repository,
 // and would block on a FIFO an agent planted in its admin dir; they are not
-// started while one is there (requireQuietRegistrations), and the error names
-// the file. The same holds for `worktree remove` and `branch -D` in
-// RemoveWorktree.
+// started while anything in any admin dir is neither a regular file nor a
+// directory (requireQuietRegistrations walks them all), and the error names
+// the file. Each such command is also bounded by listAllTimeout (30 s). The
+// same holds for `worktree remove` and `branch -D` in RemoveWorktree.
 //
 // A registered worktree that is locked is reported as ErrWorktreeLocked, with
 // the `git worktree unlock` command in the message: git locks a worktree while
@@ -209,7 +210,7 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		if err := requireQuietRegistrations(common); err != nil {
 			return "", false, err
 		}
-		_, err = g.run(ctx, args...)
+		_, err = runListingAll(ctx, g, args...)
 		if err == nil {
 			break
 		}
@@ -226,7 +227,7 @@ func EnsureWorktree(ctx context.Context, repo string, wt Worktree) (headSHA stri
 		if qerr := requireQuietRegistrations(common); qerr != nil {
 			return "", false, qerr
 		}
-		if _, perr := g.run(ctx, "worktree", "prune"); perr != nil {
+		if _, perr := runListingAll(ctx, g, "worktree", "prune"); perr != nil {
 			return "", false, perr
 		}
 	}
@@ -336,7 +337,7 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 		if err := requireQuietRegistrations(common); err != nil {
 			return err
 		}
-		if _, err := g.run(ctx, "worktree", "remove", "--force", "--force", want); err != nil {
+		if _, err := runListingAll(ctx, g, "worktree", "remove", "--force", "--force", want); err != nil {
 			return err
 		}
 	}
@@ -350,7 +351,7 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 		if err := requireQuietRegistrations(common); err != nil {
 			return err
 		}
-		if _, err := g.run(ctx, "worktree", "prune"); err != nil {
+		if _, err := runListingAll(ctx, g, "worktree", "prune"); err != nil {
 			return err
 		}
 	}
@@ -382,6 +383,6 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 	if err := requireQuietRegistrations(common); err != nil {
 		return err
 	}
-	_, err = g.run(ctx, "branch", "-D", branch)
+	_, err = runListingAll(ctx, g, "branch", "-D", branch)
 	return err
 }

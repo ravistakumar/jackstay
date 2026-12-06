@@ -42,6 +42,14 @@ var lostBackoff = [MaxLostRetries]time.Duration{10 * time.Second, time.Minute, 5
 //  7. An active visit is decided by its stage type's rules: see
 //     decideCommand, decideGate and decideAgent.
 func Decide(s RunState, now time.Time) []journal.Draft {
+	return DecideWith(s, now, RetryPolicy{})
+}
+
+// DecideWith is Decide with the waits of the agent retry policy p (its
+// zero fields take the defaults). The waits it decides are journaled as
+// times (attempt.retry_scheduled), so NextWake needs no policy, and a
+// restart under another policy keeps the waits already decided.
+func DecideWith(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 	var ds []journal.Draft
 	switch s.Status {
 	case StatusCancelling:
@@ -49,7 +57,7 @@ func Decide(s RunState, now time.Time) []journal.Draft {
 	case StatusPreparing:
 		ds = decidePreparing(s, now)
 	case StatusRunning:
-		ds = decideRunning(s, now)
+		ds = decideRunning(s, now, p.withDefaults())
 	default: // none, failed, completed, cancelled
 		return nil
 	}
@@ -61,7 +69,7 @@ func Decide(s RunState, now time.Time) []journal.Draft {
 }
 
 // stageDecider decides an active visit of one stage type.
-type stageDecider func(s RunState, st workflow.Stage, now time.Time) []journal.Draft
+type stageDecider func(s RunState, st workflow.Stage, now time.Time, p RetryPolicy) []journal.Draft
 
 // stageDeciders maps stage types to their rules.
 var stageDeciders = map[string]stageDecider{
@@ -104,7 +112,7 @@ func decidePreparing(s RunState, now time.Time) []journal.Draft {
 	return enter(s, s.Workflow.Stages[0], nil)
 }
 
-func decideRunning(s RunState, now time.Time) []journal.Draft {
+func decideRunning(s RunState, now time.Time, p RetryPolicy) []journal.Draft {
 	cur, ok := s.CurrentStage()
 	if !ok {
 		return nil // cannot happen: running implies a stage was entered
@@ -123,7 +131,7 @@ func decideRunning(s RunState, now time.Time) []journal.Draft {
 		return afterFailure(s, cur)
 	case PhaseActive:
 		if decide, ok := stageDeciders[cur.Type]; ok {
-			return decide(s, cur, now)
+			return decide(s, cur, now, p)
 		}
 	}
 	return nil
@@ -132,6 +140,11 @@ func decideRunning(s RunState, now time.Time) []journal.Draft {
 // afterFailure follows a failed visit's loop, or fails the run.
 func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
 	from := &StageFrom{Stage: cur.ID, Visit: s.Visit, Reason: s.FailReason}
+	if s.FailClass == ClassBudget {
+		// Until budget gates exist, a loop would only spend more.
+		return runFailed(fmt.Sprintf("%s failed (budget): %s; raise the stage's budget_usd or jackstay retry",
+			VisitID(cur.ID, s.Visit), s.FailReason))
+	}
 	if s.FailClass == ClassRejected {
 		if cur.OnReject != "" {
 			st, _, _ := s.Workflow.Stage(cur.OnReject)
@@ -169,7 +182,7 @@ func afterFailure(s RunState, cur workflow.Stage) []journal.Draft {
 //   - lost and run-once (even after a timeout cancel, since its commands
 //     may have done their work): open an ambiguity gate and do what the
 //     person says: treat it as succeeded, as failed, or run it again.
-func decideCommand(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
+func decideCommand(s RunState, st workflow.Stage, now time.Time, _ RetryPolicy) []journal.Draft {
 	a, ok := s.LatestAttempt(st.ID, s.Visit)
 	if !ok {
 		if len(st.Run) == 0 {
@@ -257,7 +270,7 @@ func decideLostRunOnce(s RunState, st workflow.Stage, a Attempt, now time.Time) 
 // the head the gate showed (a gate_check effect, which fails the run as
 // workspace_diverged if not) and succeed, or fail ("rejected", with the
 // comment as the reason) on reject.
-func decideGate(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
+func decideGate(s RunState, st workflow.Stage, now time.Time, _ RetryPolicy) []journal.Draft {
 	id := VisitID(st.ID, s.Visit)
 	g, ok := s.Gates[id]
 	if !ok {

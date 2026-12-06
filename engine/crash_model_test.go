@@ -17,8 +17,10 @@ import (
 	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
-// wfCrash: implement (an agent: it binds its session, leaves a note, spools
-// a bad file, writes an artifact and completes), then verify, which fails
+// wfCrash: implement (an agent: its first attempt binds its session and is
+// lost, so it is resumed after 10 s in that session; the resumed attempt
+// binds it, leaves a note, spools a bad file, writes an artifact and
+// completes), then verify, which fails
 // once and loops back to implement, then passes; then a gate a person
 // approves; then ship, which keeps the run open for a while after the
 // decision (so a redelivered decision reaches the run's actor).
@@ -68,11 +70,13 @@ func runCrashScenario(t *testing.T, crashAt int, mode crashMode) crashOutcome {
 		store := enginetest.NewMemStore()
 		sup := enginetest.NewFakeSupervisor()
 		sup.DeliverTwice(true)
-		sup.Script("implement", enginetest.Script{Progress: 1, Delay: time.Second, BindSession: true, TurnEnded: "ok", Tools: []engine.Observation{
+		works := enginetest.Script{Progress: 1, Delay: time.Second, BindSession: true, TurnEnded: "ok", Tools: []engine.Observation{
 			{Tool: "jackstay_note", Args: json.RawMessage(`{"text":"one"}`)}, {Reason: "not a valid request"},
 			{Tool: "jackstay_artifact_write", Args: json.RawMessage(`{"name":"plan"}`), ContentBlob: &blob.Ref{SHA256: "d-plan", Size: 4}},
 			{Tool: "jackstay_complete", Args: json.RawMessage(`{"status":"done","summary":"implemented"}`)},
-		}})
+		}}
+		sup.Script("implement", enginetest.Script{PerStart: []enginetest.Script{
+			{Progress: 1, Delay: time.Second, BindSession: true, Lose: true}, works}})
 		sup.Script("verify", enginetest.Script{Progress: 2, Delay: 2 * time.Second, Codes: []int{1, 0}})
 		sup.Script("ship", enginetest.Script{Delay: 3 * time.Second})
 		fx := enginetest.NewFakeEffects()
@@ -249,8 +253,24 @@ func checkCrashOutcome(t *testing.T, o crashOutcome) {
 	if len(tools) != 2 {
 		fail("tool requests %v, want two implement attempts", tools)
 	}
-	if len(once) != 8 {
-		fail("agent records %v, want each of 4 kinds in 2 attempts", once)
+	if len(once) != 9 {
+		fail("agent records %v, want each of 4 kinds in 2 attempts, and the lost attempt's session", once)
+	}
+	// The lost attempt is resumed once, in its own session, after one
+	// journaled wait.
+	var retries []journal.Record
+	for _, r := range o.recs {
+		if r.Type == engine.EventAttemptRetryScheduled {
+			retries = append(retries, r)
+		}
+	}
+	a1, a2 := s.Attempts["implement.1.a1"], s.Attempts["implement.1.a2"]
+	if len(retries) != 1 || a1.Status != engine.AttemptStatusLost || a1.Retry == nil || a1.NativeSession == "" ||
+		!a2.Spec.Resume || a2.Spec.Session != a1.NativeSession || a2.ResumeOf != a1.ID || a2.RequestedAt.Before(a1.Retry.At) {
+		fail("resume: %d retry_scheduled; a1 %+v; a2 %+v", len(retries), a1, a2)
+	}
+	if _, ok := s.Attempts["implement.1.a3"]; ok {
+		fail("implement.1 has a third attempt")
 	}
 	for k, n := range once {
 		if n != 1 {

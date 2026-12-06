@@ -8,8 +8,9 @@ import (
 
 // NextWake returns the earliest time at which Decide would act on its own,
 // with nothing else happening: the timeout of the running attempt, the
-// expiry of the open gate, the end of a lost attempt's backoff, or the end
-// of a failed effect's retry backoff. It returns false if there is none.
+// expiry of the open gate, the end of a lost attempt's backoff, the time
+// an agent attempt's retry is scheduled for (attempt.retry_scheduled), or
+// the end of a failed effect's retry backoff. It returns false if there is none.
 // Each is a journaled timestamp plus a duration, so after a restart the same
 // wake comes back, and one already past fires at once.
 func NextWake(s RunState) (time.Time, bool) {
@@ -68,10 +69,17 @@ func stageWakes(s RunState, cur workflow.Stage) []time.Time {
 			}
 		}
 	case workflow.TypeAgent:
-		if a, ok := s.LatestAttempt(cur.ID, s.Visit); ok && (a.Status == AttemptStatusRunning || a.Status == AttemptStatusCompleted) {
+		a, ok := s.LatestAttempt(cur.ID, s.Visit)
+		if !ok {
+			break
+		}
+		if a.Status == AttemptStatusRunning || a.Status == AttemptStatusCompleted {
 			if dl, ok := attemptDeadline(a); ok {
 				wakes = append(wakes, dl)
 			}
+		}
+		if at, ok := agentRetryAt(a); ok {
+			wakes = append(wakes, at)
 		}
 	case workflow.TypeGate:
 		if g, ok := s.Gates[VisitID(cur.ID, s.Visit)]; ok && g.Status == GateStatusOpen {

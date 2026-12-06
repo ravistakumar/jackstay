@@ -205,7 +205,7 @@ func (a *actor) after() {
 // settle appends what Decide returns until it returns nothing.
 func (a *actor) settle() {
 	for range MaxSettleRounds {
-		ds := Decide(a.s, a.e.now())
+		ds := DecideWith(a.s, a.e.now(), a.e.opt.Retry)
 		if len(ds) == 0 {
 			return
 		}
@@ -225,7 +225,8 @@ func (a *actor) settle() {
 }
 
 // storePreambles stores the preamble of each agent attempt that ds
-// request, so that its blob exists before the record that names it.
+// request, and the prompt of each resumed one, so that their blobs exist
+// before the record that names them.
 func (a *actor) storePreambles(ds []journal.Draft) error {
 	if a.e.opt.Blobs == nil {
 		return nil
@@ -235,14 +236,32 @@ func (a *actor) storePreambles(ds []journal.Draft) error {
 		if d.Type != EventAttemptRequested || !ok || req.Spec.Kind != AttemptKindAgent {
 			continue
 		}
-		text := Preamble(a.run, d.Stage, d.Visit, a.s.Created.Intent)
-		ref, err := a.e.opt.Blobs.PutBytes([]byte(text), "text/plain")
-		if err != nil {
-			return fmt.Errorf("engine: run %s: storing the preamble of %s: %w", a.run, AttemptID(d.Stage, d.Visit, d.Attempt), err)
+		id := AttemptID(d.Stage, d.Visit, d.Attempt)
+		texts := map[string]string{"the preamble": Preamble(a.run, d.Stage, d.Visit, a.s.Created.Intent)}
+		want := map[string]string{"the preamble": req.Spec.Preamble}
+		if req.Spec.ResumePrompt != "" {
+			// The digest names one of the fixed texts; store that one.
+			texts["the resume prompt"] = ""
+			want["the resume prompt"] = req.Spec.ResumePrompt
+			for _, kind := range []string{ResumeInterrupted, ResumeNudge} {
+				if ResumeDigest(kind, a.run, d.Stage, d.Visit) == req.Spec.ResumePrompt {
+					texts["the resume prompt"] = ResumeText(kind, a.run, d.Stage, d.Visit)
+				}
+			}
 		}
-		if ref.SHA256 != req.Spec.Preamble {
-			return fmt.Errorf("engine: run %s: the preamble of %s stored as %s, but Decide named %s",
-				a.run, AttemptID(d.Stage, d.Visit, d.Attempt), ref.SHA256, req.Spec.Preamble)
+		for _, what := range []string{"the preamble", "the resume prompt"} {
+			text, ok := texts[what]
+			if !ok {
+				continue
+			}
+			ref, err := a.e.opt.Blobs.PutBytes([]byte(text), "text/plain")
+			if err != nil {
+				return fmt.Errorf("engine: run %s: storing %s of %s: %w", a.run, what, id, err)
+			}
+			if ref.SHA256 != want[what] {
+				return fmt.Errorf("engine: run %s: %s of %s stored as %s, but Decide named %s",
+					a.run, what, id, ref.SHA256, want[what])
+			}
 		}
 	}
 	return nil

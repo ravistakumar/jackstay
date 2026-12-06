@@ -49,6 +49,11 @@ type Script struct {
 	// TurnEnded and Usage are reported with the exit.
 	TurnEnded string
 	Usage     engine.Usage
+
+	// PerStart, if set, are the scripts of the command's successive real
+	// starts instead of this one (the last repeats): an agent stage that
+	// crashes once and then completes in its resumed session, say.
+	PerStart []Script
 }
 
 // FakeSupervisor is an engine.Supervisor whose attempts are goroutines
@@ -316,6 +321,11 @@ func (f *FakeSupervisor) plan(ref engine.AttemptRef, spec engine.AttemptSpec) be
 	}
 	for _, cmd := range cmds {
 		s := f.scripts[cmd]
+		n := f.uses[cmd]
+		f.uses[cmd]++
+		if len(s.PerStart) > 0 {
+			s = s.PerStart[min(n, len(s.PerStart)-1)]
+		}
 		switch {
 		case s.Session != "":
 			b.session = s.Session
@@ -323,8 +333,6 @@ func (f *FakeSupervisor) plan(ref engine.AttemptRef, spec engine.AttemptSpec) be
 			b.session = spec.Session
 		}
 		b.turn, b.usage = s.TurnEnded, s.Usage
-		n := f.uses[cmd]
-		f.uses[cmd]++
 		if s.Before != nil {
 			b.before = append(b.before, s.Before)
 		}

@@ -193,6 +193,7 @@ func init() {
 		EventAttemptCancelRequested: on(applyAttemptCancelRequested),
 		EventAttemptExited:          on(applyAttemptExited),
 		EventAttemptLost:            on(applyAttemptLost),
+		EventAttemptRetryScheduled:  on(applyAttemptRetryScheduled),
 
 		EventGateOpened:     on(applyGateOpened),
 		EventGateDecided:    on(applyGateDecided),
@@ -523,6 +524,9 @@ func applyAttemptRequested(s *RunState, r journal.Record, d AttemptRequested) er
 		if d.Spec.Runner == "" || d.Spec.Prompt == "" || d.Spec.Preamble == "" {
 			return illegal(r, "an agent attempt needs a runner, a prompt and a preamble")
 		}
+		if d.Spec.Resume && (d.Spec.Session == "" || d.Spec.ResumePrompt == "") {
+			return illegal(r, "a resumed agent attempt needs the session it resumes and its prompt")
+		}
 	case cur.Type == workflow.TypeGate:
 		return illegal(r, "stage %s is a %s stage, which runs no attempts", cur.ID, cur.Type)
 	default:
@@ -730,7 +734,7 @@ func applyAttemptExited(s *RunState, r journal.Record, d AttemptExited) error {
 	}
 	a.Status = AttemptStatusExited
 	a.Code, a.Signal, a.Stdout = d.Code, d.Signal, d.Stdout
-	a.TurnEnded = d.TurnEnded
+	a.TurnEnded, a.ResetAt = d.TurnEnded, d.ResetAt
 	if d.Usage != (Usage{}) {
 		a.Usage = d.Usage
 	}
@@ -746,8 +750,39 @@ func applyAttemptLost(s *RunState, r journal.Record, d AttemptLost) error {
 		return err
 	}
 	a.Status = AttemptStatusLost
-	a.LostReason = d.Reason
+	a.LostReason, a.CannotStart = d.Reason, d.CannotStart
 	a.EndedAt = r.TS
+	s.Attempts[a.ID] = a
+	return nil
+}
+
+// applyAttemptRetryScheduled records the decision taken after the latest
+// attempt of the current visit of an agent stage ended: once per attempt.
+func applyAttemptRetryScheduled(s *RunState, r journal.Record, d AttemptRetryScheduled) error {
+	a, err := attemptOf(s, r, AttemptStatusExited, AttemptStatusLost)
+	if err != nil {
+		return err
+	}
+	if err := checkActiveVisit(s, r); err != nil {
+		return err
+	}
+	if cur, _ := s.CurrentStage(); cur.Type != workflow.TypeAgent {
+		return illegal(r, "stage %s is a %s stage; only agent attempts are retried this way", cur.ID, cur.Type)
+	}
+	if last, _ := s.LatestAttempt(r.Stage, r.Visit); last.ID != a.ID {
+		return illegal(r, "attempt %s is not the latest of %s (%s is)", a.ID, VisitID(r.Stage, r.Visit), last.ID)
+	}
+	switch {
+	case a.Retry != nil:
+		return illegal(r, "attempt %s already has a %s scheduled", a.ID, a.Retry.Mode)
+	case d.Mode != RetryResume && d.Mode != RetryNudge && d.Mode != RetryLimit:
+		return illegal(r, "mode %q is not resume, nudge or limit", d.Mode)
+	case d.At.IsZero():
+		return illegal(r, "no time")
+	case d.Count < 1:
+		return illegal(r, "count %d", d.Count)
+	}
+	a.Retry = &d
 	s.Attempts[a.ID] = a
 	return nil
 }

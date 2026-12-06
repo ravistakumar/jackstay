@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/workflow"
@@ -39,6 +40,7 @@ const (
 	EventAttemptCancelRequested = "attempt.cancel_requested"
 	EventAttemptExited          = "attempt.exited"
 	EventAttemptLost            = "attempt.lost"
+	EventAttemptRetryScheduled  = "attempt.retry_scheduled"
 
 	// Gate group.
 	EventGateOpened     = "gate.opened"
@@ -113,6 +115,27 @@ const (
 	ClassAgentBlocked = "agent_blocked" // the agent completed with status blocked (until questions, M2 task 4c)
 	ClassNoComplete   = "no_complete"   // the agent exited 0 without calling jackstay_complete
 	ClassLost         = "lost"          // the agent's process was lost
+	// ClassBudget: the agent's turn ended on its budget (until budget
+	// gates, M2 task 4c, the run then rests).
+	ClassBudget = "budget"
+)
+
+// Retry modes: the Mode of an [AttemptRetryScheduled], what the engine
+// does after an agent attempt that ended without a clean done.
+const (
+	// RetryResume: an agent failure (lost, timed out, exited non-zero or by
+	// a signal, a transient or error turn end, a second turn end without
+	// jackstay_complete, or resume_unavailable). The next attempt resumes
+	// the session, or starts a fresh one (Fresh). At most MaxAgentResumes
+	// per stage visit.
+	RetryResume = "resume"
+	// RetryNudge: the agent's turn ended cleanly without jackstay_complete;
+	// the next attempt resumes the session at once with a reminder. Once
+	// per stage visit; not counted.
+	RetryNudge = "nudge"
+	// RetryLimit: the agent hit its usage limit; the next attempt resumes
+	// once the window opens again. Not counted.
+	RetryLimit = "limit"
 )
 
 // Cancel reasons the engine writes in [AttemptCancelRequested].
@@ -308,6 +331,11 @@ type AttemptSpec struct {
 	Prompt   string `json:"prompt,omitempty"`
 	Preamble string `json:"preamble,omitempty"`
 	Script   string `json:"script,omitempty"`
+	// ResumePrompt is, for a resumed turn (Resume), the digest of the blob
+	// that is its whole prompt.md: a short text (see ResumeText) rather
+	// than the preamble and the prompt, which the session already holds.
+	// Prompt is still the stage's prompt, which jackstay_context returns.
+	ResumePrompt string `json:"resume_prompt,omitempty"`
 	// Produces lists the artifacts the stage may write.
 	Produces []string `json:"produces,omitempty"`
 	// Artifacts are the artifacts the agent may read when the attempt was
@@ -352,7 +380,12 @@ type AttemptRequested struct {
 	Prompt   string `json:"prompt,omitempty"`
 	Preamble string `json:"preamble,omitempty"`
 	Policy   string `json:"policy,omitempty"`
-	// ResumeOf is the ID of the lost attempt this one replaces, if any.
+	// ResumePrompt repeats the spec's: the digest of a resumed turn's
+	// prompt, stored before this record.
+	ResumePrompt string `json:"resume_prompt,omitempty"`
+	// ResumeOf is the ID of the attempt this one follows after it ended
+	// without succeeding (a lost command, or an agent resumed, nudged or
+	// started afresh), if any.
 	ResumeOf string `json:"resume_of,omitempty"`
 	// Idempotent repeats Spec.Idempotent.
 	Idempotent bool `json:"idempotent"`
@@ -454,12 +487,36 @@ type AttemptExited struct {
 	// only.
 	TurnEnded string `json:"turn_ended,omitempty"`
 	Usage     Usage  `json:"usage,omitzero"`
+	// ResetAt is, for a turn that ended on its usage limit, when the agent
+	// said the limit resets, if it did.
+	ResetAt *time.Time `json:"reset_at,omitempty"`
 }
 
 // AttemptLost records that the attempt's process is gone with no exit
 // status (a crash or a reboot), or never started and never will.
 type AttemptLost struct {
 	Reason string `json:"reason"`
+	// CannotStart says the attempt can never start (its runner is not
+	// supported, a blob it needs is missing or does not match its
+	// digest): it is not retried.
+	CannotStart bool `json:"cannot_start,omitempty"`
+}
+
+// AttemptRetryScheduled records what the engine does after an agent
+// attempt (the one the record names) ended without a clean done, and
+// when: the next attempt is requested at At, which a restart reads back,
+// so a wait survives one. Count is, for RetryResume, which of the
+// MaxAgentResumes of the visit this is; for RetryLimit, how many limits
+// in a row the visit has hit; 1 for RetryNudge. Class says why the attempt
+// ended (a ClassX, or the turn-end reason), Reason in words. Fresh says
+// the next attempt starts a new session instead of resuming.
+type AttemptRetryScheduled struct {
+	Mode   string    `json:"mode"`
+	At     time.Time `json:"at"`
+	Count  int       `json:"count"`
+	Class  string    `json:"class"`
+	Reason string    `json:"reason,omitempty"`
+	Fresh  bool      `json:"fresh,omitempty"`
 }
 
 // GateSubject is what a gate shows. A decision must echo Digest as seen.

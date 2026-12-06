@@ -143,13 +143,19 @@ func answerRefused(format string, args ...any) json.RawMessage {
 //     chooses; the run fails if any of them is missing;
 //   - live: record and answer its pending tool calls (see answerCalls),
 //     and ask it to stop once it runs past its timeout;
-//   - exited: commit and succeed after jackstay_complete{done} and exit 0;
-//     else fail the stage with a class naming why (see agentOutcome);
-//   - lost: fail the stage, class "lost".
-func decideAgent(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
+//   - ended after an accepted jackstay_complete: commit and succeed after
+//     done and exit 0, else fail the stage with a class naming why (see
+//     completedOutcome);
+//   - ended without one: the resume policy (see agentEnded): resume the
+//     session, nudge it, wait for a usage limit, start afresh, or fail.
+func decideAgent(s RunState, st workflow.Stage, now time.Time, p RetryPolicy) []journal.Draft {
 	a, ok := s.LatestAttempt(st.ID, s.Visit)
 	if !ok {
-		return requestAgent(s, st, 1)
+		spec, fail := agentSpec(s, st, 1)
+		if fail != nil {
+			return fail
+		}
+		return requestAgent(st, s.Visit, 1, spec, "")
 	}
 	switch a.Status {
 	case AttemptStatusRunning, AttemptStatusCompleted, AttemptStatusCancelling:
@@ -163,45 +169,52 @@ func decideAgent(s RunState, st workflow.Stage, now time.Time) []journal.Draft {
 			return []journal.Draft{attemptDraft(EventAttemptCancelRequested, a.Stage, a.Visit, a.N,
 				AttemptCancelRequested{Reason: ReasonTimeout})}
 		}
-	case AttemptStatusExited:
-		return agentOutcome(s, st, a, now)
-	case AttemptStatusLost:
-		return stageFailed(s, st, ClassLost, "the agent was lost: "+a.LostReason)
+	case AttemptStatusExited, AttemptStatusLost:
+		if a.Completion != nil {
+			return completedOutcome(s, st, a, now)
+		}
+		return agentEnded(s, st, a, now, p)
 	}
 	return nil
 }
 
-// agentOutcome decides an exited agent attempt.
-func agentOutcome(s RunState, st workflow.Stage, a Attempt, now time.Time) []journal.Draft {
+// completedOutcome decides an ended agent attempt whose jackstay_complete
+// was accepted: done and a clean exit commit; anything else fails the
+// stage (a resume would only be told it already completed).
+func completedOutcome(s RunState, st workflow.Stage, a Attempt, now time.Time) []journal.Draft {
 	c := a.Completion
 	switch {
 	case a.CancelReason == ReasonTimeout:
 		return stageFailed(s, st, ClassTimeout, "timed out after "+a.Spec.Timeout.String())
-	case c != nil && c.Status == mcp.StatusFailed:
+	case c.Status == mcp.StatusFailed:
 		return stageFailed(s, st, ClassAgentFailed, "the agent failed: "+c.Summary)
-	case c != nil && c.Status == mcp.StatusBlocked:
+	case c.Status == mcp.StatusBlocked:
 		return stageFailed(s, st, ClassAgentBlocked, "the agent is blocked: "+c.Summary)
+	case a.Status == AttemptStatusLost:
+		return stageFailed(s, st, ClassLost, "the agent was lost: "+a.LostReason)
 	case a.Signal != "":
 		return stageFailed(s, st, ClassExit, "killed by signal "+a.Signal)
 	case a.Code != 0:
 		return stageFailed(s, st, ClassExit, fmt.Sprintf("exit status %d", a.Code))
-	case c == nil:
-		return stageFailed(s, st, ClassNoComplete, "the agent exited without calling jackstay_complete")
 	}
 	return commitStep(s, st, now)
 }
 
-// requestAgent requests attempt n of the current visit of agent stage st.
-func requestAgent(s RunState, st workflow.Stage, n int) []journal.Draft {
+// agentSpec is the spec of attempt n of the current visit of agent stage
+// st, as a first turn: the stage's prompt after the preamble, in the
+// session the engine chooses (a new one for n > 1, see FreshSessionID).
+// fail, if not nil, fails the run: something the agent needs was not
+// stored when the run was created.
+func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []journal.Draft) {
 	runner := s.Created.Runners[st.Agent]
 	if runner == "" {
-		return runFailed(fmt.Sprintf("stage %s: no runner was chosen for agent %q when the run was created", st.ID, st.Agent))
+		return spec, runFailed(fmt.Sprintf("stage %s: no runner was chosen for agent %q when the run was created", st.ID, st.Agent))
 	}
 	prompt := s.Created.Files[st.Prompt]
 	if prompt == "" {
-		return runFailed(fmt.Sprintf("stage %s: prompt %s was not stored when the run was created", st.ID, st.Prompt))
+		return spec, runFailed(fmt.Sprintf("stage %s: prompt %s was not stored when the run was created", st.ID, st.Prompt))
 	}
-	spec := AttemptSpec{
+	spec = AttemptSpec{
 		Kind:     AttemptKindAgent,
 		Workdir:  s.Worktree,
 		Timeout:  st.Timeout,
@@ -227,12 +240,12 @@ func requestAgent(s RunState, st workflow.Stage, n int) []journal.Draft {
 			}
 		}
 		if spec.Script == "" {
-			return runFailed(fmt.Sprintf("stage %s: the fake agent has no script for attempt %s: none of %s",
+			return spec, runFailed(fmt.Sprintf("stage %s: the fake agent has no script for attempt %s: none of %s",
 				st.ID, AttemptID(st.ID, s.Visit, n), strings.Join(ScriptCandidates(dir, st.ID, s.Visit, n), ", ")))
 		}
 	}
 	if presetSession[runner] {
-		spec.Session = SessionID(s.Run, st.ID, s.Visit)
+		spec.Session = FreshSessionID(s.Run, st.ID, s.Visit, n)
 	}
 	for _, name := range slices.Concat(st.Needs, st.Produces) {
 		if ref, ok := s.Artifacts[name]; ok {
@@ -242,8 +255,15 @@ func requestAgent(s RunState, st workflow.Stage, n int) []journal.Draft {
 			spec.Artifacts[name] = ref
 		}
 	}
-	return []journal.Draft{attemptDraft(EventAttemptRequested, st.ID, s.Visit, n, AttemptRequested{
-		Spec: spec, Runner: runner, Prompt: spec.Prompt, Preamble: spec.Preamble,
+	return spec, nil
+}
+
+// requestAgent requests attempt n of visit visit of agent stage st with
+// spec, after attempt resumeOf, if any.
+func requestAgent(st workflow.Stage, visit, n int, spec AttemptSpec, resumeOf string) []journal.Draft {
+	return []journal.Draft{attemptDraft(EventAttemptRequested, st.ID, visit, n, AttemptRequested{
+		Spec: spec, Runner: spec.Runner, Prompt: spec.Prompt, Preamble: spec.Preamble,
+		ResumePrompt: spec.ResumePrompt, ResumeOf: resumeOf,
 	})}
 }
 

@@ -36,10 +36,13 @@ type Options struct {
 	// InboxSize is the capacity of each run's inbox; 0 means
 	// DefaultInboxSize.
 	InboxSize int
-	// Blobs stores the preamble of each agent attempt before its
-	// attempt.requested is appended. Nil stores nothing (tests whose
-	// supervisor reads no blobs).
+	// Blobs stores the preamble of each agent attempt, and the prompt of
+	// each resumed one, before its attempt.requested is appended. Nil
+	// stores nothing (tests whose supervisor reads no blobs).
 	Blobs BlobPutter
+	// Retry is the agent retry policy Decide runs with (DecideWith); its
+	// zero fields take the defaults. Tests shorten the waits.
+	Retry RetryPolicy
 }
 
 // BlobPutter stores blobs: *blob.Store is one.

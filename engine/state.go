@@ -104,8 +104,9 @@ type Attempt struct {
 	Code   int
 	Signal string
 	Stdout *blob.Ref
-	// LostReason comes from attempt.lost.
-	LostReason string
+	// LostReason and CannotStart come from attempt.lost.
+	LostReason  string
+	CannotStart bool
 	// NativeSession comes from attempt.session_bound.
 	NativeSession string
 	// Completion is the agent's accepted jackstay_complete
@@ -115,6 +116,12 @@ type Attempt struct {
 	// attempt.progress too.
 	TurnEnded string
 	Usage     Usage
+	// ResetAt is when a usage limit resets, as the agent said with the
+	// turn end limit (attempt.exited).
+	ResetAt *time.Time
+	// Retry is what the engine decided after the attempt ended without a
+	// clean done (attempt.retry_scheduled), or nil.
+	Retry *AttemptRetryScheduled
 	// Gate is the question gate the attempt is parked on (M2).
 	Gate string
 	// Tools are the attempt's tool calls ingested from its spool, in order:

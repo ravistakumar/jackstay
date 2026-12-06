@@ -292,7 +292,8 @@ func TestAgentCompleteCheckedAgainstSchema(t *testing.T) {
 	}
 }
 
-// The outcome of an exited agent attempt.
+// The outcome of an exited agent attempt that completed (one that did not
+// is resumed: resume_test.go).
 func TestAgentOutcomes(t *testing.T) {
 	type row struct {
 		complete string // the status jackstay_complete was called with, or ""
@@ -308,8 +309,6 @@ func TestAgentOutcomes(t *testing.T) {
 		"blocked":        {complete: "blocked", class: ClassAgentBlocked},
 		"done, exit 3":   {complete: "done", code: 3, class: ClassExit},
 		"done, signal":   {complete: "done", code: 137, signal: "KILL", class: ClassExit},
-		"no complete":    {class: ClassNoComplete},
-		"no complete, 1": {code: 1, class: ClassExit},
 		"failed, exit 1": {complete: "failed", code: 1, class: ClassAgentFailed},
 		"timeout":        {complete: "done", timeout: true, class: ClassTimeout},
 		"lost":           {complete: "done", lost: true, class: ClassLost},

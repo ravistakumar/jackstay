@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
@@ -31,7 +30,7 @@ func TestMain(m *testing.M) {
 		// A daemon waits a second and a half before resuming a failed
 		// agent the first time (long enough for status to show the wait),
 		// a tenth after that, and as long for a usage limit.
-		daemon.TestRetryPolicy = engine.RetryPolicy{
+		retryPolicy = engine.RetryPolicy{
 			Backoff:   []time.Duration{1500 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
 			LimitWait: 100 * time.Millisecond, LimitMax: 400 * time.Millisecond,
 		}

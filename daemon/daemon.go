@@ -187,11 +187,6 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 	})
 }
 
-// TestRetryPolicy is the retry policy Main gives the daemon. It is the
-// defaults (zero) except in a test binary that re-executes itself as the
-// daemon, which shortens the waits; nothing else sets it.
-var TestRetryPolicy engine.RetryPolicy
-
 // afterIdle, if set, runs once the daemon has decided to stop for
 // idleness, before it closes. Tests use it.
 var afterIdle func()
@@ -324,8 +319,10 @@ func startFailed(home string, err error) error {
 // by JACKSTAY_HOME (default ~/.jackstay), with this executable for shims,
 // until SIGINT or SIGTERM, a daemon.stop or idleness, logging to stderr. It
 // returns the exit code: 0 after a clean stop or when a daemon is already
-// running, 1 on an error.
-func Main(version string, stderr io.Writer) int {
+// running, 1 on an error. retry is the agent retry policy: the zero
+// policy (the defaults), except in a test binary that re-executes itself
+// as the daemon and shortens the waits.
+func Main(version string, stderr io.Writer, retry engine.RetryPolicy) int {
 	logger := log.New(stderr, "", log.LstdFlags|log.Lmicroseconds)
 	home := os.Getenv("JACKSTAY_HOME")
 	if home == "" {
@@ -343,7 +340,7 @@ func Main(version string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: TestRetryPolicy})
+	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: retry})
 	switch {
 	case errors.Is(err, journal.ErrLocked):
 		_, info, _ := journal.ProbeLock(home)

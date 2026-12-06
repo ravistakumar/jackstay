@@ -53,38 +53,18 @@ func decideGateCmd(c *cmd, args []string, choice string) int {
 	if choice == engine.ChoiceReject && strings.TrimSpace(*comment) == "" {
 		return c.usage("a rejection needs --comment saying why")
 	}
-	l, err := readLedger(c.env.Home)
-	if err != nil {
-		return c.fail("%v", err)
+	g, code := findGate(c, pos[0], *run)
+	if code != ExitOK {
+		return code
 	}
-	gates, err := openGates(c.env.Home, l, *run)
-	if err != nil {
-		return c.fail("%v", err)
+	if g.Kind == engine.GateQuestion {
+		return c.usage("gate %s is a question: %s", g.Gate, gateCommand(g.Gate, g.Kind, g.Options))
 	}
-	var found []gateJSON
-	var runs []string
-	for _, g := range gates {
-		if g.Gate == pos[0] {
-			found = append(found, g)
-			runs = append(runs, g.Run)
-		}
-	}
-	switch len(found) {
-	case 0:
-		if *run != "" {
-			return c.fail("no open gate %q in run %s", pos[0], *run)
-		}
-		return c.fail("no open gate %q (see: jackstay gates)", pos[0])
-	case 1:
-	default:
-		return c.usage("gate %s is open in %d runs (%s): say which with --run", pos[0], len(found), strings.Join(runs, ", "))
-	}
-	g := found[0]
 	if !slices.Contains(g.Options, choice) {
 		if c.name == "decide" {
 			return c.usage("gate %s takes %s, not %q", g.Gate, orList(g.Options), choice)
 		}
-		return c.usage("gate %s takes %s, not %s: %s", g.Gate, orList(g.Options), choice, decideHint(g.Gate, g.Options))
+		return c.usage("gate %s takes %s, not %s: %s", g.Gate, orList(g.Options), choice, gateCommand(g.Gate, g.Kind, g.Options))
 	}
 	return sendDecision(c, g, choice, *comment)
 }
@@ -103,10 +83,12 @@ func sendDecision(c *cmd, g gateJSON, choice, comment string) int {
 	if !reply.OK {
 		return c.rejected(reply)
 	}
-	switch choice {
-	case engine.ChoiceApprove:
+	switch {
+	case g.Kind == engine.GateQuestion:
+		c.out("answered %s (run %s)", g.Gate, g.Run)
+	case choice == engine.ChoiceApprove:
 		c.out("approved %s (run %s)", g.Gate, g.Run)
-	case engine.ChoiceReject:
+	case choice == engine.ChoiceReject:
 		c.out("rejected %s (run %s)", g.Gate, g.Run)
 	default:
 		c.out("decided %s: %s (run %s)", g.Gate, choice, g.Run)
@@ -118,16 +100,6 @@ func sendDecision(c *cmd, g gateJSON, choice, comment string) int {
 // approve and reject answer.
 func isApproval(options []string) bool {
 	return slices.Equal(options, []string{engine.ChoiceApprove, engine.ChoiceReject})
-}
-
-// decideHint is the command that answers gate id, whose options are
-// options: `jackstay approve <id>` for an approval gate, else `jackstay
-// decide <id> <a|b|c>`.
-func decideHint(id string, options []string) string {
-	if isApproval(options) {
-		return "jackstay approve " + id
-	}
-	return "jackstay decide " + id + " " + strings.Join(options, "|")
 }
 
 // orList joins options as "a, b or c".

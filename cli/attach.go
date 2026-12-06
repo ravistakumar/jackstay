@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,15 +80,19 @@ func attachRun(c *cmd, arg string) int {
 			c.out("the run rests failed; to try again: jackstay retry %s", lr.ID)
 			return ExitError
 		}
-		if gates := s.OpenGates(); s.Blocked() && !prompted[gates[0]] {
-			id := gates[0]
+		if id, ok := gateToPrompt(s); ok && !prompted[id] {
 			prompted[id] = true
 			g := s.Gates[id]
 			if g.Prompt != "" {
 				c.out("gate %s asks: %s", id, oneLine(g.Prompt))
 			}
+			if g.Kind == engine.GateQuestion {
+				for i, o := range g.Options {
+					c.out("  %d) %s", i+1, oneLine(o))
+				}
+			}
 			if c.env.Term == nil || c.inAgentSession() {
-				c.out("gate %s open: %s", id, decideHint(id, g.Options))
+				c.out("gate %s open: %s", id, gateCommand(id, g.Kind, g.Options))
 				return ExitOK
 			}
 			if code, done := c.prompt(v, id); done {
@@ -99,11 +104,33 @@ func attachRun(c *cmd, arg string) int {
 	}
 }
 
+// gateToPrompt returns the gate attach prompts at: the first open gate of
+// a run that waits on gates, else an open question an agent waits on
+// while its attempt still runs.
+func gateToPrompt(s engine.RunState) (string, bool) {
+	open := s.OpenGates()
+	if len(open) == 0 {
+		return "", false
+	}
+	if s.Blocked() {
+		return open[0], true
+	}
+	for _, id := range open {
+		if s.Gates[id].Kind == engine.GateQuestion {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 // prompt asks what to do at gate id of v. done says attach should stop,
 // with code; otherwise it goes on following the run.
 func (c *cmd) prompt(v *runView, id string) (code int, done bool) {
 	g := v.State.Gates[id]
 	gj := gateJSON{Run: v.ID, Gate: id, Kind: g.Kind, Digest: g.Subject.Digest, Options: g.Options}
+	if g.Kind == engine.GateQuestion {
+		return c.promptQuestion(gj)
+	}
 	if !isApproval(g.Options) {
 		return c.promptOptions(gj)
 	}
@@ -136,7 +163,7 @@ func (c *cmd) prompt(v *runView, id string) (code int, done bool) {
 				c.out("cannot show gate %s: %v", id, err)
 			}
 		case "d", "detach":
-			c.out("detached; gate %s stays open: %s", id, decideHint(id, g.Options))
+			c.out("detached; gate %s stays open: %s", id, gateCommand(id, g.Kind, g.Options))
 			return ExitOK, true
 		default:
 			c.out("answer a, r, v or d")
@@ -160,11 +187,51 @@ func (c *cmd) promptOptions(g gateJSON) (code int, done bool) {
 			}
 			return ExitOK, false
 		case ans == "d" || ans == "detach":
-			c.out("detached; gate %s stays open: %s", g.Gate, decideHint(g.Gate, g.Options))
+			c.out("detached; gate %s stays open: %s", g.Gate, gateCommand(g.Gate, g.Kind, g.Options))
 			return ExitOK, true
 		default:
 			c.out("answer %s or d", strings.Join(g.Options, ", "))
 		}
+	}
+}
+
+// promptQuestion asks for the answer to an agent's question: one of its
+// options (or the option's number), or any text when it has none. An
+// empty line detaches.
+func (c *cmd) promptQuestion(g gateJSON) (code int, done bool) {
+	ask := fmt.Sprintf("answer %s (empty line detaches) > ", g.Gate)
+	if len(g.Options) > 0 {
+		ask = fmt.Sprintf("answer %s with an option or its number (empty line detaches) > ", g.Gate)
+	}
+	for {
+		ans, err := c.env.Term.ReadLine(ask)
+		if err != nil {
+			return c.fail("reading the answer: %v", err), true
+		}
+		if strings.TrimSpace(ans) == "" {
+			c.out("detached; gate %s stays open: %s", g.Gate, gateCommand(g.Gate, g.Kind, g.Options))
+			return ExitOK, true
+		}
+		if len(g.Options) > 0 {
+			trimmed := strings.TrimSpace(ans)
+			n, err := strconv.Atoi(trimmed)
+			switch {
+			case slices.Contains(g.Options, trimmed):
+				ans = trimmed
+			case err == nil && n >= 1 && n <= len(g.Options):
+				ans = g.Options[n-1]
+			default:
+				c.out("answer one of %s, or 1 to %d", orList(g.Options), len(g.Options))
+				continue
+			}
+		} else if p := answerProblem(ans); p != "" {
+			c.out("%s", p)
+			continue
+		}
+		if code := sendDecision(c, g, ans, ""); code != ExitOK {
+			return code, true
+		}
+		return ExitOK, false
 	}
 }
 
@@ -194,6 +261,9 @@ func (c *cmd) view(v *runView, id string) error {
 	for _, name := range sortedKeys(m.Results) {
 		r := m.Results[name]
 		c.out("  result %s: %s exited %d", name, r.Attempt, r.Code)
+	}
+	for _, name := range m.Missing {
+		c.out("artifact %s (not written)", name)
 	}
 	for _, name := range sortedKeys(m.Artifacts) {
 		ref := m.Artifacts[name]
@@ -264,6 +334,17 @@ func describe(r journal.Record) string {
 		var d engine.GateOpened
 		json.Unmarshal(r.Data, &d)
 		return fmt.Sprintf("gate %s opened (%s)", d.Gate, d.Kind)
+	case engine.EventAttemptParked:
+		var d engine.AttemptParked
+		json.Unmarshal(r.Data, &d)
+		return fmt.Sprintf("attempt %s parked: waiting on gate %s", engine.AttemptID(r.Stage, r.Visit, r.Attempt), d.Gate)
+	case engine.EventBudgetExtended:
+		var d engine.BudgetExtended
+		json.Unmarshal(r.Data, &d)
+		if d.Limit == 0 {
+			return fmt.Sprintf("stage %s goes on past its budget (%s)", where, d.Gate)
+		}
+		return fmt.Sprintf("stage %s budget extended to $%s (%s)", where, d.Limit, d.Gate)
 	case engine.EventGateDecided:
 		var d engine.GateDecided
 		json.Unmarshal(r.Data, &d)

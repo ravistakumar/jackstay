@@ -76,7 +76,7 @@ func TestMain(m *testing.M) {
 			if d, err := time.ParseDuration(os.Getenv(envHoldLockFirst)); err == nil {
 				holdLockFor(os.Getenv("JACKSTAY_HOME"), d)
 			}
-			os.Exit(Main("test", os.Stderr))
+			os.Exit(Main("test", os.Stderr, engine.RetryPolicy{}))
 		}
 		// The test binary itself, run again with the marker inherited: a
 		// fuzz worker, say. Anything else is a mistake.

@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -64,24 +63,27 @@ type stageJSON struct {
 	Kind  string `json:"kind"`
 	// Result is succeeded, failed, active, cancelled (active when its run
 	// was cancelled) or pending (never entered).
-	Result   string     `json:"result"`
-	Reason   string     `json:"reason,omitempty"`
-	Attempt  string     `json:"attempt,omitempty"`
-	Code     *int       `json:"code,omitempty"`
-	Duration string     `json:"duration,omitempty"`
-	Commit   string     `json:"commit,omitempty"`
-	Gate     string     `json:"gate,omitempty"`
-	GateStat string     `json:"gate_status,omitempty"`
-	Choice   string     `json:"choice,omitempty"`
+	Result   string `json:"result"`
+	Reason   string `json:"reason,omitempty"`
+	Attempt  string `json:"attempt,omitempty"`
+	Code     *int   `json:"code,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Commit   string `json:"commit,omitempty"`
+	Gate     string `json:"gate,omitempty"`
+	GateStat string `json:"gate_status,omitempty"`
+	Choice   string `json:"choice,omitempty"`
+	// Question is what the visit's open question gate asks.
+	Question string     `json:"question,omitempty"`
 	Entered  *time.Time `json:"entered,omitempty"`
 	// WaitingOnChildLock and ChildLock are as in statusJSON, for this
 	// visit's latest attempt.
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
 	ChildLock          string `json:"child_lock,omitempty"`
 	// Retry is as in statusJSON, for this visit.
-	Retry   *retryJSON `json:"retry,omitempty"`
-	wait    *childLockWait
-	options []string // the gate's options, for the hint
+	Retry    *retryJSON `json:"retry,omitempty"`
+	wait     *childLockWait
+	options  []string // the gate's options, for the hint
+	gateKind string
 }
 
 // summary describes v for status. home is the data directory, where the
@@ -167,7 +169,10 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 			x.Retry = retryOf(s, x.Stage, x.Visit)
 		}
 		if g, ok := visitGate(s, x.Stage, x.Visit); ok {
-			x.Gate, x.GateStat, x.Choice, x.options = g.ID, string(g.Status), g.Choice, g.Options
+			x.Gate, x.GateStat, x.Choice, x.options, x.gateKind = g.ID, string(g.Status), g.Choice, g.Options, g.Kind
+			if g.Kind == engine.GateQuestion && g.Status == engine.GateStatusOpen {
+				x.Question = g.Prompt
+			}
 		}
 		// A stage still active when its run ended was cut short: by a
 		// cancel, or by a failure after its own work (a gate's check).
@@ -205,14 +210,6 @@ func visitGate(s engine.RunState, stage string, visit int) (engine.Gate, bool) {
 		}
 	}
 	return best, found
-}
-
-// gateHint is the command that answers an open gate with options.
-func gateHint(gate string, options []string) string {
-	if len(options) == 0 || slices.Contains(options, "approve") {
-		return "jackstay approve " + gate
-	}
-	return "jackstay decide " + gate + " " + strings.Join(options, "|")
 }
 
 // statusCmd is `jackstay status`.
@@ -337,7 +334,7 @@ func (c *cmd) printRun(j statusJSON) {
 			switch x.GateStat {
 			case "open":
 				mark = "⏸"
-				extra = append(extra, "open: "+gateHint(x.Gate, x.options))
+				extra = append(extra, "open: "+gateCommand(x.Gate, x.gateKind, x.options))
 			case "decided":
 				extra = append(extra, x.Choice)
 			default:
@@ -349,6 +346,12 @@ func (c *cmd) printRun(j statusJSON) {
 			kind = workflow.TypeCommand
 		}
 		c.out(" %s %-14s %-8s %-9s %s", mark, name, kind, x.Result, strings.Join(extra, "  "))
+		if x.GateStat == "open" && x.Question != "" {
+			c.out("   asks: %s", oneLine(x.Question))
+			for i, o := range x.options {
+				c.out("     %d) %s", i+1, oneLine(o))
+			}
+		}
 		if x.wait != nil {
 			c.out("   %s", x.wait.line())
 		}
@@ -431,6 +434,16 @@ func gatesCmd(c *cmd, args []string) int {
 	}
 	for _, g := range gates {
 		c.out("%s  %s  %s  %s  %s", g.Gate, g.Run, g.Kind, g.Digest, strings.Join(g.Options, ","))
+		// A person reads an agent's question, and its budget gate's.
+		if g.Kind == engine.GateQuestion || g.Kind == engine.GateBudget {
+			c.out("  asks: %s", oneLine(g.Prompt))
+			if g.Kind == engine.GateQuestion {
+				for i, o := range g.Options {
+					c.out("    %d) %s", i+1, oneLine(o))
+				}
+			}
+			c.out("  %s", gateCommand(g.Gate, g.Kind, g.Options))
+		}
 	}
 	return ExitOK
 }

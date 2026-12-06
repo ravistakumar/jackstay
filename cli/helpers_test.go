@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 			}
 			os.Exit(shim.Run(os.Args[2]))
 		case "daemon":
-			os.Exit(daemon.Main("test", os.Stderr))
+			os.Exit(daemon.Main("test", os.Stderr, engine.RetryPolicy{}))
 		case "setsid":
 			// A descendant that leaves the child's process group (and
 			// session) and keeps the descriptors it inherited, child.lock

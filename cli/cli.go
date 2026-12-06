@@ -45,6 +45,8 @@ type Env struct {
 	Exe string
 	// Dir is the working directory.
 	Dir string
+	// Stdin is where `answer -` reads its answer; nil reads nothing.
+	Stdin io.Reader
 	// Stdout and Stderr are where output and errors go.
 	Stdout, Stderr io.Writer
 	// TTY says Stdout is a terminal: text from the journal, blobs and the
@@ -84,7 +86,7 @@ func FromOS(stdin *os.File, stdout, stderr io.Writer) (Env, error) {
 	if err != nil {
 		return Env{}, fmt.Errorf("cli: %w", err)
 	}
-	env := Env{Home: home, Exe: exe, Dir: dir, Stdout: stdout, Stderr: stderr, Getenv: os.Getenv, Environ: os.Environ}
+	env := Env{Home: home, Exe: exe, Dir: dir, Stdin: stdin, Stdout: stdout, Stderr: stderr, Getenv: os.Getenv, Environ: os.Environ}
 	if out, ok := stdout.(*os.File); ok && isTerminal(out) {
 		env.TTY = true
 		if isTerminal(stdin) {
@@ -208,7 +210,8 @@ func init() {
 		"gates":   {gatesCmd, "jackstay gates [--json] [run]", "list open gates"},
 		"approve": {approveCmd, "jackstay approve <gate> [--run RUN] [--comment TEXT]", "approve a gate"},
 		"reject":  {rejectCmd, `jackstay reject <gate> [--run RUN] --comment "<why>"`, "reject a gate"},
-		"decide":  {decideCmd, "jackstay decide <gate> <choice> [--run RUN] [--comment TEXT]", "answer a gate with one of its options (succeeded, failed, rerun)"},
+		"decide":  {decideCmd, "jackstay decide <gate> <choice> [--run RUN] [--comment TEXT]", "answer a gate with one of its options (succeeded, failed, rerun; extend, stop)"},
+		"answer":  {answerCmd, "jackstay answer <gate> <text|-> [--run RUN] [--choice N]", "answer an agent's question"},
 		"show":    {showCmd, "jackstay show [--json] <run>", "show a run and its attempts"},
 		"diff":    {diffCmd, "jackstay diff [--raw] <run> [gate]", "print a gate's patch, or the run's change so far"},
 		"log":     {logCmd, "jackstay log [--raw] <run>", "print a run's journal"},
@@ -221,7 +224,7 @@ func init() {
 }
 
 // Names lists the commands Main runs, in the order Usage shows them.
-var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
+var Names = []string{"init", "run", "status", "attach", "gates", "approve", "reject", "decide", "answer", "show", "diff", "log", "verify", "cancel", "retry", "up", "down"}
 
 // Has reports whether name is a command Main runs.
 func Has(name string) bool {

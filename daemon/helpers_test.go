@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -561,8 +562,14 @@ func (s *subDaemon) state() *os.ProcessState {
 }
 
 // resend publishes c again, as a crash before its unlink would leave it.
+// It first waits for the first delivery to leave the inbox: the daemon
+// writes the reply before it unlinks the command, so a test that resends as
+// soon as it sees the reply would race that unlink (mailbox.ErrExists).
 func resend(t *testing.T, home string, c mailbox.Command) {
 	t.Helper()
+	eventually(t, 10*time.Second, "the first delivery to leave the inbox", func() bool {
+		return !slices.ContainsFunc(inboxNames(t, home), func(n string) bool { return strings.HasPrefix(n, c.ID) })
+	})
 	if err := mailbox.Send(home, c); err != nil {
 		t.Fatal(err)
 	}

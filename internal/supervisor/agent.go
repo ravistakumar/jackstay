@@ -114,13 +114,7 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 	// they lead too; access: full has no sandbox, so nothing to resolve.
 	var links map[string]string
 	if turn.Policy.Access != workflow.AccessFull {
-		// What the sandboxed agent may write: its worktree and temporary
-		// space (Claude's sandbox allows /tmp and TMPDIR).
-		writable := []string{turn.Workdir, os.TempDir(), "/tmp", "/private/tmp"}
-		if filepath.IsAbs(env["TMPDIR"]) {
-			writable = append(writable, env["TMPDIR"])
-		}
-		if links, err = runner.ResolveHomeLinks(home, writable); err != nil {
+		if links, err = runner.ResolveHomeLinks(home); err != nil {
 			return noStart("%v", err)
 		}
 	}

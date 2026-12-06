@@ -279,23 +279,30 @@ func TestClaudeHomeSecretsOnlyForSandbox(t *testing.T) {
 	}
 }
 
-// A home secret the agent's sandbox could change the permissions of (here
-// a ~/.config it may not look into, in a HOME under the temporary space
-// the sandbox lets it write) refuses the attempt rather than being
-// skipped.
-func TestClaudeHomeSecretInWritableArea(t *testing.T) {
+// A home secret whose resolution stops behind a link (here ~/.config, a
+// link to another directory, with git under it mode 000) refuses the
+// attempt, naming the link, rather than being skipped. (Into the worktree,
+// the worktree check refuses the unreadable directory first.)
+func TestClaudeHomeSecretBehindLink(t *testing.T) {
 	s, home := newSupervisor(t)
 	spec, _, agentHome, _ := claudeSetup(t, s, home)
-	cfg := filepath.Join(agentHome, ".config")
-	if err := os.Mkdir(cfg, 0); err != nil {
+	elsewhere := t.TempDir()
+	git := filepath.Join(elsewhere, "conf", "git")
+	if err := os.MkdirAll(git, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(cfg, 0o755) })
+	if err := os.Chmod(git, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(git, 0o755) })
+	if err := os.Symlink(filepath.Join(elsewhere, "conf"), filepath.Join(agentHome, ".config")); err != nil {
+		t.Fatal(err)
+	}
 	var k sink
 	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, "may write") {
+	if o := k.last(t); o.Kind != engine.ObsLost || !o.CannotStart || !strings.Contains(o.Reason, ".config") || !strings.Contains(o.Reason, "link") {
 		t.Fatalf("observations %+v", k.all())
 	}
 }

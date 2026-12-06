@@ -311,7 +311,7 @@ func TestResolveHomeLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := ResolveHomeLinks(home, nil)
+	got, err := ResolveHomeLinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestResolveHomeLinksBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := ResolveHomeLinks(home, nil)
+	got, err := ResolveHomeLinks(home)
 	if err != nil || len(got) == 0 || len(got) > 3 {
 		t.Fatalf("ResolveHomeLinks = %q, %v; want 1 to 3 links", got, err)
 	}
@@ -368,7 +368,7 @@ func TestResolveHomeLinksBreadthFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := ResolveHomeLinks(home, nil)
+	got, err := ResolveHomeLinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,8 +383,7 @@ func TestResolveHomeLinksBreadthFirst(t *testing.T) {
 
 // A secret path jackstay cannot look into (no permission, or a parent
 // that is a file) is skipped: its named deny stands, and the agent, the
-// same user, cannot get through it either, since a sandboxed agent cannot
-// change permissions outside what it may write. A link loop on a secret is
+// same user, cannot get through it either. A link loop on a secret is
 // refused, naming the path and what to fix.
 func TestResolveHomeLinksErrors(t *testing.T) {
 	home := t.TempDir()
@@ -394,7 +393,7 @@ func TestResolveHomeLinksErrors(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(filepath.Join(home, ".config"), 0o755) })
 	mustWrite(t, filepath.Join(home, ".docker"), "a file where a directory is expected")
-	if _, err := ResolveHomeLinks(home, nil); err != nil {
+	if _, err := ResolveHomeLinks(home); err != nil {
 		t.Fatalf("ResolveHomeLinks: %v", err)
 	}
 	if err := os.Symlink(".ssh-b", filepath.Join(home, ".ssh")); err != nil {
@@ -403,45 +402,39 @@ func TestResolveHomeLinksErrors(t *testing.T) {
 	if err := os.Symlink(".ssh", filepath.Join(home, ".ssh-b")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ResolveHomeLinks(home, nil)
+	_, err := ResolveHomeLinks(home)
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".ssh")) || !strings.Contains(err.Error(), "fix") {
 		t.Fatalf("ResolveHomeLinks: %v, want a refusal naming ~/.ssh and what to fix", err)
 	}
 }
 
-// A secret path jackstay cannot look into is refused, not skipped, when it
-// lies where the sandboxed agent may write (its worktree, temporary
-// space): there the agent could change its permissions and expose what
-// it hides.
-func TestResolveHomeLinksWritable(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, home string)
-		want  string
-	}{
-		{"no permission", func(t *testing.T, home string) {
-			mustMkdir(t, filepath.Join(home, ".config"))
-			if err := os.Chmod(filepath.Join(home, ".config"), 0); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.Chmod(filepath.Join(home, ".config"), 0o755) })
-		}, ".config"},
-		{"a file for a parent", func(t *testing.T, home string) {
-			mustWrite(t, filepath.Join(home, ".docker"), "x")
-		}, ".docker"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			area := t.TempDir()
-			home := filepath.Join(area, "home")
-			mustMkdir(t, home)
-			tc.setup(t, home)
-			if _, err := ResolveHomeLinks(home, []string{filepath.Join(t.TempDir(), "elsewhere")}); err != nil {
-				t.Fatalf("outside the writable areas: %v", err)
-			}
-			_, err := ResolveHomeLinks(home, []string{area})
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "may write") {
-				t.Fatalf("ResolveHomeLinks: %v, want a refusal naming %s", err, tc.want)
-			}
-		})
+// A secret path jackstay cannot look into is refused, not skipped, when
+// a link was met on the way to where its resolution stopped (here
+// ~/.config, a link into a worktree, with git under it mode 000): what is
+// behind a link may be somewhere the agent can change. A plain path,
+// with no link on the way, is skipped.
+func TestResolveHomeLinksStoppedBehindLink(t *testing.T) {
+	home, wt := t.TempDir(), t.TempDir()
+	mustMkdir(t, filepath.Join(wt, "conf", "git"))
+	if err := os.Chmod(filepath.Join(wt, "conf", "git"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(wt, "conf", "git"), 0o755) })
+	if err := os.Symlink(filepath.Join(wt, "conf"), filepath.Join(home, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveHomeLinks(home)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".config")) || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("ResolveHomeLinks: %v, want a refusal naming the link ~/.config", err)
+	}
+
+	plain := t.TempDir()
+	mustMkdir(t, filepath.Join(plain, ".config", "git"))
+	if err := os.Chmod(filepath.Join(plain, ".config", "git"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(plain, ".config", "git"), 0o755) })
+	if _, err := ResolveHomeLinks(plain); err != nil {
+		t.Fatalf("a plain mode-000 secret directory: %v", err)
 	}
 }

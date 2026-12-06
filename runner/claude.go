@@ -311,10 +311,9 @@ func within(path, dir string) bool {
 // claudeHomeWalkMax and claudeHomeWalkDepth), where each link that leads
 // out of it leads, by its home path (".ssh/id_ed25519"), since a sandbox
 // checks the resolved path. One that does not exist is left out, as is
-// one this user may not look into (or under a file) unless it lies in
-// writable, the areas the sandboxed agent may write; any other error
-// resolving a secret is returned.
-func ResolveHomeLinks(home string, writable []string) (map[string]string, error) {
+// one this user may not look into (or under a file) when no link is on
+// its way; any other error resolving a secret is returned.
+func ResolveHomeLinks(home string) (map[string]string, error) {
 	home, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
@@ -331,10 +330,11 @@ func ResolveHomeLinks(home string, writable []string) (map[string]string, error)
 			// deny stands. A sandboxed agent cannot change that, since it
 			// may write only its worktree and temporary space, and the
 			// sandbox counts chmod and rename as writes (access: full
-			// resolves nothing). Where the agent may write, it could, so
-			// that is refused.
-			if slices.ContainsFunc(writable, func(w string) bool { return withinReal(named, w) }) {
-				return nil, fmt.Errorf("runner: %s cannot be looked into (%w), and it lies where the sandboxed agent may write, so the agent could change that and reach what it hides; give the agent a HOME outside its worktree and temporary space, or fix the path's ownership and permissions", named, err)
+			// resolves nothing). That holds only for a plain path: behind
+			// a link the stopping point may be somewhere the agent can
+			// write, so a link met on the way is refused.
+			if link := homeLinkOnTheWay(home, p); link != "" {
+				return nil, fmt.Errorf("runner: %s cannot be resolved (%w), and the link %s is on its way, so what it hides may be where the agent can change it; make %s a plain directory, or point it somewhere this user can read", named, err, link, link)
 			}
 		case err != nil:
 			return nil, fmt.Errorf("runner: %s cannot be resolved (%w), so jackstay cannot tell where it leads to deny reading it there; fix or remove it (a link loop, or check its ownership and permissions)", named, err)
@@ -442,11 +442,22 @@ func innerHomeLinks(links map[string]string, p, real string) {
 	}
 }
 
-// withinReal is within, also trying dir's real path (links resolved).
-func withinReal(path, dir string) bool {
-	if within(path, dir) {
-		return true
+// homeLinkOnTheWay returns the first link among the components of the
+// home path p, from home down to the first that cannot be looked at or is
+// not a directory, or "" if there is none.
+func homeLinkOnTheWay(home, p string) string {
+	cur := home
+	for _, c := range strings.Split(p, "/") {
+		cur = filepath.Join(cur, c)
+		fi, err := os.Lstat(cur)
+		switch {
+		case err != nil:
+			return ""
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return cur
+		case !fi.IsDir():
+			return ""
+		}
 	}
-	real, err := filepath.EvalSymlinks(dir)
-	return err == nil && within(path, real)
+	return ""
 }

@@ -165,11 +165,11 @@ A runner adapter turns a stage into a command line and decodes the agent's event
 | `write` | edits inside the worktree | sandboxed: writes only in the worktree and temp space; network off unless the stage sets `network: on` |
 | `full` | unrestricted | unrestricted; needs `allow_full_access: true` in the workflow file and is journaled |
 
-Codex has this sandbox built in (`-s read-only`, `-s workspace-write`). For Claude Code it is its Bash sandbox, turned on through settings; a spike confirms the exact settings. Where an agent cannot sandbox its shell, the shell is limited to an allow-list instead (the workflow's `shell.allow`, defaulting to its check commands), and the journal records that weaker mode. The agent does not commit; the harness does. `budget_usd` is handed to agents that can cap themselves (Claude Code); budgets enforced by the harness are M3.
+Codex has this sandbox built in (`-s read-only`, `-s workspace-write`). For Claude Code it is its Bash sandbox, turned on through settings, with the repository's `.git` added to its write denies and secrets to its read denies (appendix G). Where an agent cannot sandbox its shell, the shell is limited to an allow-list instead (the workflow's `shell.allow`, defaulting to its check commands), and the journal records that weaker mode. The agent does not commit; the harness does. `budget_usd` is handed to agents that can cap themselves (Claude Code); budgets enforced by the harness are M3.
 
 Failures follow a fixed policy (appendix B): crashes and transient errors resume the same session, up to three times; a used-up usage limit waits and then resumes; an expired login stops the run with a message.
 
-Harness sessions are kept apart from your personal agent setup (plugins, hooks, personal MCP servers) by default, while your login still works. The exact flags for that are confirmed by a spike before the adapters are written.
+Harness sessions are kept apart from your personal agent setup (plugins, skills, hooks, personal MCP servers, your agent config) by default, while your login still works; appendix G lists the flags, confirmed against both CLIs. One residue: Claude Code still reads CLAUDE.md files in the directories above the worktree, and `jackstay doctor` warns when there is one.
 
 The agent acts on the run only through the `jackstay mcp` tool server:
 
@@ -482,9 +482,11 @@ type Capabilities struct{ PresetSessionID, Resume, PermissionPrompt, NativeSandb
 
 Common events: `SessionBound{ID, Model, Version}`, `Message`, `ToolCall`, `ToolResult`, `Usage{In, Out, CacheRead, CacheWrite, CostUSD, Cumulative}`, `TurnEnded{ok|limit|budget|auth|transient|error|resume_unavailable}`, `Warning`, `Raw`. Reattach rebuilds decoder state by replaying from offset 0 to the journaled offset without emitting.
 
-## G. Agent command lines (flags seen in local `--help`; behaviour confirmed by the M2 spikes)
+## G. Agent command lines (confirmed by the M2 spikes, 2026-12-05: Claude Code 2.1.326, Codex CLI 0.167.0)
 
-**Claude Code 2.1.x.** The daemon mints a UUID and journals it before launch.
+Both run with the run's captured environment only. The desktop and IDE hosts of these CLIs export dozens of `CLAUDE_*`/`ANTHROPIC_*` variables (an API proxy, the account, a messaging socket); inherited, they would make the child part of that host session, so they are never in the allow-list.
+
+**Claude Code.** The daemon mints a UUID and journals it before launch.
 ```
 claude -p --output-format stream-json --verbose --session-id <uuid> \
   --setting-sources project --settings <att>/claude-settings.json \
@@ -494,30 +496,43 @@ claude -p --output-format stream-json --verbose --session-id <uuid> \
 resume:  same, with its files written into the new attempt directory and --resume <uuid> in place of --session-id <uuid>
 ```
 - `claude-mcp.json`: `{"mcpServers":{"jackstay":{"command":"/abs/jackstay","args":["mcp","--attempt-dir","<att>"]}}}`.
-- `claude-settings.json` turns on Claude Code's Bash sandbox, with writes limited to the worktree and temp space, and lets sandboxed commands run without a prompt; the exact keys come from the sandbox spike. Without a working sandbox the fallback is `--allowedTools` entries built from `shell.allow`, such as `"Bash(go test *)"`.
-- Do not use `--bare` by default: it disables subscription login. Offer it only with an API key.
-- Stream: `system/init` → `SessionBound`; `assistant` → `Message`/`ToolCall`; `user` tool_result → `ToolResult`; `result` → final `Usage` and `TurnEnded`. Only `exit.json` ends the attempt. Treat reported cost as possibly cumulative across resumes and journal deltas.
-- `access: read` → `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit`, with the sandbox allowing no writes outside temp space.
+- `claude-settings.json`: `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":["<repo common dir>"],"denyRead":["~/.ssh","<JACKSTAY_HOME>",…]}}}`. The sandbox allows writes in the working directory and temp space and denies network; by default it also allows writes to the repository's common `.git`, which `denyWrite` closes (`git status`, `diff` and `log` keep working). It restricts no reads by default, hence `denyRead`. With the sandbox denied, the model asks to run outside it; `--permission-prompts none` refuses, and `allowUnsandboxedCommands:false` removes the option.
+- Write and Read tools outside the working directory are refused under `acceptEdits` with `--permission-prompts none`, and listed in `result.permission_denials`.
+- Isolation: `--setting-sources project --strict-mcp-config` keeps the subscription login and drops personal plugins, hooks and MCP servers. CLAUDE.md files in **ancestor directories of the worktree still load** (the repo's own is intended); `jackstay doctor` warns when one exists above the worktree root. `--safe-mode` also drops `--mcp-config` servers and is not usable. `--bare` disables subscription login; offer it only with an API key.
+- Relaunch: `--session-id` with an ID already used fails ("Session ID … is already in use"). An attempt whose claim exists relaunches with `--resume`; if that reports "No conversation found with session ID", the session was never persisted and `--session-id` is safe again.
+- Stream: `system/init` → `SessionBound`; `assistant` → `Message`/`ToolCall` (MCP tools are deferred: a `ToolSearch` call precedes the first use; names are `mcp__jackstay__<tool>`); `user` tool_result → `ToolResult`; `tool_progress` heartbeats every 30 s during a long call; `rate_limit_event.rate_limit_info{status, resetsAt, rateLimitType}`: any status other than `allowed` → `TurnEnded{limit}` with `resetsAt` as the wait; `result` → final `Usage` and `TurnEnded`. Decide from `result.is_error` and `result.terminal_reason` (`completed`, `aborted_tools`, `api_error` with `api_error`), never from the exit code or `subtype` alone: an interrupted run exits 0, and an unreachable API reports subtype `success` with `is_error:true`. Only `exit.json` ends the attempt.
+- Cost: `result.total_cost_usd` is per invocation, not cumulative across resumes; the visit's spend is the sum.
+- Signals: SIGINT exits 0 within a second with a `result` (`terminal_reason:"aborted_tools"`); SIGTERM exits 143 with no `result`. The session resumes after either.
+- `access: read` → `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit`, with `denyWrite` covering the worktree. (`--restricted` is a candidate; not yet tested.)
 
-**Codex CLI 0.167.** The session ID is `thread_id` in the first `thread.started` event.
+**Codex CLI.** The session ID is `thread_id` in the first `thread.started` event.
 ```
 codex exec --json --ignore-user-config --ignore-rules --skip-git-repo-check \
-  -C <worktree> -s workspace-write -m <m> \
+  --disable plugins --disable apps --disable hooks --disable memories \
+  --disable remote_plugin --disable plugin_discovery_prefetch --disable skill_search \
+  -c skills.include_instructions=false -c skills.bundled.enabled=false \
+  -c allow_login_shell=false -c 'shell_environment_policy.inherit="core"' \
+  -c sandbox_workspace_write.network_access=false \
   -c 'mcp_servers.jackstay.command="/abs/jackstay"' \
-  -c 'mcp_servers.jackstay.args=["mcp","--attempt-dir","<att>"]'   -   < prompt.md
-resume:  codex exec -C <worktree> -s workspace-write resume --json --ignore-user-config \
-           --ignore-rules --skip-git-repo-check \
-           -c 'mcp_servers.jackstay.command=…' -c 'mcp_servers.jackstay.args=[…,"<new att>"]' \
-           <thread_id> -
+  -c 'mcp_servers.jackstay.args=["mcp","--attempt-dir","<att>"]' \
+  -c 'mcp_servers.jackstay.default_tools_approval_mode="approve"' \
+  -c mcp_servers.jackstay.tool_timeout_sec=<s> \
+  -C <worktree> -s workspace-write -m <m>   -   < prompt.md
+resume:  codex exec -C <worktree> -s workspace-write resume <every other flag above, new att> <thread_id> -   < prompt.md
 ```
-- `resume` has no `-s` or `-C` of its own (checked in local help), so they go before the subcommand.
-- Events: `item.*` of `command_execution | mcp_tool_call | file_change` → `ToolCall`/`ToolResult`; `agent_message` → `Message`; `turn.completed.usage` → `Usage` (tokens only); `turn.failed` → `TurnEnded{error}`.
+- `--ignore-user-config` drops `config.toml` (whose `sandbox_mode` and `approval_policy` a user may have opened up) but not installed plugins or personal skills; the `--disable` flags and `skills.*` keys drop those. The repo's AGENTS.md (worktree root) is read; ancestors above the git root are not.
+- Without `default_tools_approval_mode="approve"`, `exec` refuses every MCP tool call ("requires approval, but approval policy is never").
+- The default shell is a login shell (`zsh -lc`) that sources the user's dotfiles; `allow_login_shell=false` makes it `zsh -c`.
+- `-s workspace-write` denies writes outside the worktree and to the repository's common `.git`; network is off. On macOS, git in the sandbox prints xcrun cache noise on stderr; it is not a failure.
+- `resume` has no `-s` or `-C` of its own, so they go before the subcommand. An unknown thread fails with exit 1 and "no rollout found for thread id" → `TurnEnded{resume_unavailable}`.
+- Events: `item.*` of `command_execution | mcp_tool_call | file_change` → `ToolCall`/`ToolResult`; `agent_message` → `Message`; `turn.completed.usage` → `Usage` (tokens only, no cost); `turn.failed`/`error` → `TurnEnded{error}`, or `{limit}` when the message is the usage-limit one ("You've hit your usage limit … Try again at …"; parse the time when present).
+- Signals: SIGINT exits 1 at once and sends the tool server `notifications/cancelled`; SIGTERM exits 143. The thread resumes after either.
 - `access: read` → `-s read-only`.
 
 ## H. Tool server (`jackstay mcp --attempt-dir <att>`) (M2)
 
 - stdio, newline-delimited JSON-RPC 2.0, one locked writer, logs on stderr, exits on stdin EOF, never sends requests.
-- Serves both MCP generations from one process: the older `initialize` handshake (reply with the client's protocol version, `capabilities:{tools:{}}`), and the stateless 2026-07-28 revision (per-request version in `_meta`, `server/discover`). Exact frames come from the spec pages and are checked against the real Claude Code and Codex clients in the spikes.
+- Serves both MCP generations from one process: the older `initialize` handshake (reply with the client's protocol version, `capabilities:{tools:{}}`), and the stateless 2026-07-28 revision (per-request version in `_meta`, `server/discover`). Seen in the spikes: Claude Code sends `server/discover` (2026-07-28) first and falls back to `initialize` with `2025-11-25` on -32601; Codex sends only `initialize` with `2025-06-18`. Claude Code puts its tool-use ID in `tools/call` `_meta["claudecode/toolUseId"]`; Codex sends `notifications/cancelled` when interrupted. Both waited 130 s on a blocked call without timing out (Codex with `tool_timeout_sec` raised).
 - `tools/list` is a compiled-in table, so it works with the daemon down. `tools/call` returns `{content:[text], structuredContent, isError}`.
 - The path to the attempt directory is the credential: no token in env or argv (agent hosts scrub credential-looking env vars and argv shows in `ps`).
 

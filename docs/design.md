@@ -347,33 +347,56 @@ func NextWake(s RunState) (time.Time, bool)
 - **Deadlines** are a journaled `ts` plus a duration (stage timeout from `attempt.started`, gate expiry, retry backoff); a restart recomputes them and overdue ones fire at once.
 - **Fencing:** `flock` on `daemon.lock`; files are opened `O_CLOEXEC` so shims never inherit it. `epoch`, from ledger `daemon.started`, is stamped on every record and regressions are rejected. A run's first record in a new epoch is `run.recovered`.
 - **Lock probes** use `LOCK_SH|LOCK_NB` and owners retry `LOCK_EX`, so a probe can never make an owner fail to start.
-- **Backpressure:** the directories are the queues. Mailbox and supervisor block on a full actor inbox, progress is coalesced (15 s or a budget threshold), a semaphore caps concurrent attempts, git calls serialise per repo.
+- **Backpressure:** the directories are the queues. The inbox reader and the supervisor block on a full actor inbox (`Options.InboxSize`), and the supervisor coalesces progress to one observation per 15 s. There is no cap on concurrent attempts, and git calls are not serialised per repository: each intent is dispatched on its own goroutine. Run creation and ledger appends are serialised inside the engine; git lock contention other than `index.lock` fails the effect.
 
 **Commands.** The command ID is the inbox file's ULID; `run.create` yields run `run_<ULID>`. It also carries the environment the CLI captured; the daemon writes that to `runs/<run>/env.json` (0600), stores the non-secret part as a blob and journals its digest in `run.created`. State keeps `Seen map[cause]seq`. If `cmd:<id>` is already seen, rewrite the reply from the recorded outcome and unlink. Otherwise append exactly one outcome carrying the cause (`run.created`, `gate.decided`, `run.cancel_requested`, `run.retried`, `daemon.stopping` or `command.rejected`), fsync, write the reply, unlink. Rejections are journaled too, so a redelivered command can never flip its answer. `gate.decided` requires `seen == subject.digest`. The actor is the owner uid of the command file (`fstat` on the opened fd, `O_NOFOLLOW`), `auth: "file-owner"`; names inside the JSON are untrusted. A file that still has two links is mid-publish: it is left for the next poll, and set aside only if it still has two links after ten minutes (appendix I). Commands carry `not_after` so a stale cancel cannot fire days later; a run command past it is rejected as expired. (M1's `daemon.stop` ignores it; `jackstay down` writes the `stopped` marker first and removes an unread stop file.)
 
-**Seam to the supervisor.**
+**Seam to the supervisor** (`engine/seam.go`, as built in M1):
 ```go
-type AttemptRef struct{ Run, Stage string; Visit, N int }
-type Cursor struct{ Offset int64; OutSeq uint64; Usage Usage } // journaled per attempt
-type Supervisor interface {
-    StartAttempt(ctx context.Context, spec AttemptSpec) error                   // idempotent per spec.Ref
-    ResumeAttempt(ctx context.Context, prev AttemptRef, spec AttemptSpec) error // spec.Ref is the new attempt
-    Reattach(ctx context.Context, ref AttemptRef, from Cursor) (Probe, error)   // NotStarted | Running | Exited | Lost
-    AnswerTool(ctx context.Context, ref AttemptRef, outSeq uint64, answer []byte) error // writes in/<seq>.json
-    CancelAttempt(ctx context.Context, ref AttemptRef, grace time.Duration) error
+type AttemptRef struct{ Run, Stage string; Visit, N int }           // engine/outbox.go
+type Cursor struct{ Offset int64; OutSeq uint64 }                    // engine/state.go; OutSeq is always 0 in M1
+type Observation struct {
+    Run  string; Ref AttemptRef
+    Kind string                       // ObsStarted | ObsProgress | ObsExited | ObsLost
+    ShimPID int                       // started
+    Offset  int64                     // progress, exited: end of the last whole stdout line
+    Usage   Usage                     // progress
+    Code    int; Signal string        // exited
+    Stdout  *blob.Ref                 // exited
+    Reason  string                    // lost
 }
-type Sink interface{ Observe(Observation) } // the engine; blocks while the run inbox is full
+type Sink interface{ Observe(Observation) } // the engine; blocks while the run's inbox is full
+type Supervisor interface {
+    StartAttempt(ctx context.Context, ref AttemptRef, spec AttemptSpec, sink Sink) error // idempotent per ref; follows to the end
+    Reattach(ctx context.Context, ref AttemptRef, from Cursor, sink Sink) error          // follows a started attempt to the end
+    CancelAttempt(ctx context.Context, ref AttemptRef) error                             // drops the cancel file; returns once durable
+}
+type Effects interface {
+    Do(ctx context.Context, run string, s RunState, id string, spec EffectSpec) journal.Draft // reconciles first; one outcome draft
+}
 ```
-Two cursors, and each input yields at most one record that advances exactly one of them. Stream: a stdout line's record carries `offset` (end of line) and cumulative usage; anything at or below the journaled offset is dropped. Spool: only `out/<OutSeq+1>.json` is ingested, as `attempt.tool_requested` with `cause: out:<attempt>/<n>`; lower is skipped, a gap waits, files are never deleted. `in/<n>.json` is a projection of `attempt.tool_answered`, rewritten on reattach if missing.
+The model is "observations through a sink": a supervisor never returns what it saw. `StartAttempt` and `Reattach` block until the attempt's end (exited or lost) has been reported, or `ctx` is done; cancelling `ctx` stops only the watching, never the child. Only an explicit `ObsLost` ends an attempt as lost: an error, or a return before the end, means the supervisor lost track, and the engine follows the attempt again (`StartAttempt` if not started, else `Reattach` from the journaled cursor) after 1 s doubling to 30 s. Start and watch of one attempt share one in-flight key, so there is one follower per attempt. Repeats are harmless: the engine drops a `started` for a started attempt, progress or an exit at or below the journaled offset, and anything for an ended attempt. The stream cursor is `Offset`: each `attempt.progress` or `attempt.exited` carries the end of the last whole stdout line. `exited` is reported only once `child.lock` is free (appendix E).
 
-**Store** (the file journal now; Postgres later):
+**M2, not built.** Agent stages add to this seam; none of it exists yet:
+- `ResumeAttempt(ctx, prev AttemptRef, ref AttemptRef, spec AttemptSpec, sink Sink) error`: start attempt `ref` in `prev`'s native session, following it to its end like `StartAttempt`.
+- `AnswerTool(ctx, ref AttemptRef, outSeq uint64, answer []byte) error`: write `in/<outSeq>.json`; fire-and-forget and idempotent, because `in/` is a projection of `attempt.tool_answered` and is rewritten on reattach if missing.
+- `Observation` grows `OutSeq` and the tool, session and usage kinds. `Cursor.OutSeq` is then advanced by `Evolve` on `attempt.tool_requested`. Spool: only `out/<OutSeq+1>.json` is ingested, as `attempt.tool_requested` with `cause: out:<attempt>/<n>`; lower is skipped, a gap waits, files are never deleted. Each input yields at most one record that advances exactly one of the two cursors.
+- `Capabilities` come from the runner (appendix F), not the supervisor.
+
+**Store** (`engine/store.go`; the data directory now, perhaps a database later). Errors are the journal package's: `journal.ErrConflict` for a wrong `expect` or a run that already exists, `journal.ErrSealed` for an append to a sealed run, `fs.ErrNotExist` for a run that is not there.
 ```go
 type Store interface {
-    Append(ctx context.Context, stream string, expect uint64, drafts []journal.Draft, opt AppendOptions) ([]journal.Record, error) // ErrConflict
-    Read(ctx context.Context, stream string, after uint64, fn func(journal.Record) error) error
-    Head(ctx context.Context, stream string) (journal.Head, error)
-    Seal(ctx context.Context, stream string) error
-    Close() error
+    Epoch() uint64                    // the daemon epoch stamped on every record
+    Ledger() journal.Head             // what run.recovered cites
+    Runs() []string                   // open runs: created, not sealed, not quarantined
+    CreateRun(run string, ledgerData map[string]any, genesis journal.Draft) (journal.Record, error) // ledger first, then the genesis
+    Append(run string, expect uint64, drafts []journal.Draft) ([]journal.Record, error)            // durable on return
+    Read(run string, fn func(journal.Record) error) error  // chain verified; sealed runs too
+    Anchor(run string) error          // the run's head into the ledger
+    Seal(run string) error            // after the terminal record; leaves Runs
+    AppendLedger(drafts ...journal.Draft) ([]journal.Record, error)
+    ReadLedger(fn func(journal.Record) error) error
+    Close(clean bool) error           // clean records an orderly stop
 }
 ```
 Engine errors: `ErrNotFound`, `ErrRunSealed`, `ErrGateDecided`, `ErrStaleSubject`, `ErrExpired`, `ErrIllegal`, `ErrPoisoned`.

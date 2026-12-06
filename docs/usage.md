@@ -195,6 +195,106 @@ session, and every agent turn spends money on your account with that
 agent. The workflow's `budget_usd` is not enforced for a stage Codex runs
 (see [Codex](#codex)).
 
+### Without a workflow file
+
+A repository with neither `.jackstay/workflow.yaml` nor
+`.jackstay/workflow.json` runs the same default pipeline, built in:
+`jackstay run` uses the checks it detects from the table above and the
+built-in prompts, and says so on stderr:
+
+```
+$ jackstay run --detach "Add hello.txt"
+run_01m968q534a09v4rnx6hc104aj  branch jackstay/add-hello-txt-04aj  from 4ed7f22
+jackstay run: no workflow file: using the built-in default pipeline, with the checks detected from the repository (make): make test
+```
+
+The run records the workflow it used, as for any run (`jackstay log` shows
+it in `run.created`). It needs `claude` on your `PATH`, as the written
+workflow does. When no checks are detected the run is refused, with how to
+name them: `jackstay init --check CMD` (once per command) writes the
+workflow for you to edit; or write one yourself; or pass `--workflow FILE`.
+Run `jackstay init` as soon as you want to change anything: a stage, a
+prompt, a check.
+
+### The default pipeline, step by step
+
+What follows is a run of the default pipeline with no workflow file, in a
+repository whose Makefile's `test` target checks that `hello.txt` says
+hello. It is real output, abridged (`…`), from the end-to-end test
+`TestEndToEndDefaultPipeline`, where jackstay's scripted fake agent stands
+in for Claude Code and Codex; with the real agents the stages take
+minutes, not milliseconds, and cost money.
+
+The spec agent asks a question before it writes the spec. The run waits
+for you:
+
+```
+$ jackstay run --detach "Add hello.txt"
+run_01m968q534a09v4rnx6hc104aj  branch jackstay/add-hello-txt-04aj  from 4ed7f22
+jackstay run: no workflow file: using the built-in default pipeline, with the checks detected from the repository (make): make test
+$ jackstay status run_01m968q534a09v4rnx6hc104aj
+…
+ ⏸ spec.1         agent    active    open: jackstay answer spec.1.q1 hello|hi
+   asks: Which greeting?
+     1) hello
+     2) hi
+ · approve-spec   gate     pending
+ · implement      agent    pending
+…
+$ jackstay answer spec.1.q1 hello
+answered spec.1.q1 (run run_01m968q534a09v4rnx6hc104aj)
+```
+
+The agent goes on with the answer and writes the spec. Read it with
+`show`, then approve it:
+
+```
+$ jackstay show run_01m968q534a09v4rnx6hc104aj
+…
+artifact spec (36 bytes)
+  | # Spec
+  |
+  | Add hello.txt saying hello.
+$ jackstay approve approve-spec.1
+approved approve-spec.1 (run run_01m968q534a09v4rnx6hc104aj)
+```
+
+The builder implements the spec, `make test` runs, and the reviewer
+approves the change. A failing check sends the run back to `implement`,
+whose session continues with the check's output (at most 3 times); a
+review that asks for changes does the same with the review (at most 2).
+Then the run waits for your approval of the result, at an exact commit:
+
+```
+$ jackstay status run_01m968q534a09v4rnx6hc104aj
+run run_01m968q534a09v4rnx6hc104aj
+status running, waiting on approve-ship.1
+…
+ ✔ spec.1         agent    succeeded exit 0  544ms  commit 4ed7f22  hello
+ ✔ approve-spec.1 gate     succeeded commit 4ed7f22  approve
+ ✔ implement.1    agent    succeeded exit 0  27ms  commit 5e93e4d
+ ✔ verify.1       command  succeeded exit 0  16ms  commit 5e93e4d
+ ✔ review.1       agent    succeeded exit 0  40ms  commit 5e93e4d
+ ⏸ approve-ship.1 gate     active    open: jackstay approve approve-ship.1
+ · ship           command  pending
+$ jackstay approve approve-ship.1
+approved approve-ship.1 (run run_01m968q534a09v4rnx6hc104aj)
+$ jackstay status run_01m968q534a09v4rnx6hc104aj
+run run_01m968q534a09v4rnx6hc104aj
+status completed
+…
+ ✔ approve-ship.1 gate     succeeded commit 5e93e4d  approve
+ ✔ ship.1         command  succeeded commit 5e93e4d
+$ jackstay verify run_01m968q534a09v4rnx6hc104aj
+ledger.log ok  6 records
+run_01m968q534a09v4rnx6hc104aj ok  71 records, 3 anchors, sealed, 17 blobs, 1 commit
+```
+
+`ship` runs nothing by default: the work is on the branch
+(`jackstay/add-hello-txt-04aj`, one harness commit), ready for you to merge
+or push. Use `jackstay diff` before you approve the ship gate to see
+exactly what you approve.
+
 ## Writing a workflow
 
 jackstay reads `.jackstay/workflow.yaml` or `.jackstay/workflow.json` from
@@ -1069,6 +1169,8 @@ and returns.
 - `--workflow FILE`: use FILE instead of `.jackstay/workflow.yaml` or
   `.jackstay/workflow.json`; it is read as YAML if the name you give ends
   in `.yaml` or `.yml`, even when it is a link to a file named otherwise.
+  With neither file and no `--workflow`, the run uses the built-in default
+  pipeline (see [Without a workflow file](#without-a-workflow-file)).
 - `--detach`: do not follow the run.
 
 ```
@@ -1268,8 +1370,34 @@ $ jackstay decide deploy.1.a1 rerun --comment "the deploy script is safe to repe
 decided deploy.1.a1: rerun (run run_01m94zzqm4rtn2a43b1jtvj7s0)
 ```
 
-Budget gates (`extend` or `stop`) are answered with `decide` too. A
-question is answered with `answer`; `decide` on one says so.
+Budget gates (`extend` or `stop`) and straggler gates (`recheck` or
+`fail`, below) are answered with `decide` too. A question is answered with
+`answer`; `decide` on one says so.
+
+**Straggler gates.** A step can start a process that outlives it: a
+server put in the background, say. While such a process holds the
+attempt's `child.lock`, jackstay cannot tell that the step is over, and
+runs nothing in the worktree (git there could race the process). Past the
+stage's `timeout` it asks you:
+
+```
+$ jackstay gates
+serve.1.a1.straggler  run_01m968ra99yy0n467yjwq04djq  straggler  1d81de58…  recheck,fail
+  asks: attempt serve.1.a1 exited (code 0), but a process it started still holds …/attempts/serve.1.1/child.lock past the stage timeout (1s), so nothing can run in the worktree. Find it with: lsof …/attempts/serve.1.1/child.lock, stop it, then choose recheck; or choose fail to fail the stage and the run now (jackstay retry later runs beside it if it still runs)
+  jackstay decide serve.1.a1.straggler recheck|fail
+$ jackstay decide serve.1.a1.straggler recheck
+decided serve.1.a1.straggler: recheck (run run_01m968ra99yy0n467yjwq04djq)
+```
+
+Find the process with the `lsof` command, stop it, then `recheck`: the
+attempt ends as soon as the lock is free, as a timeout (the stage ran past
+it), so the stage's `on_fail` applies, or the run fails and waits for
+`jackstay retry`. If the process is
+still there three seconds after a `recheck`, the gate opens again
+(`serve.1.a1.straggler.2`). `fail` gives up: the attempt is recorded lost
+and the run fails at once, whatever the stage's `on_fail` says, since the
+process may still be changing the worktree. A `jackstay retry` after that
+starts the stage beside the process if it still runs: stop it first.
 
 ### answer
 
@@ -1583,6 +1711,8 @@ themselves and work with the daemon stopped.
 | The daemon, while a step finishes | The shim records the exit. The next daemon reads it; nothing runs twice. |
 | A step's shim (killed, or the machine rebooted) | The step's attempt is lost. A command stage (idempotent by default) runs again. A stage marked `"idempotent": false` opens an ambiguous gate and waits for `jackstay decide`. If the step itself is still running, jackstay waits for it to end first. |
 | A write to the journal fails (disk full, permissions) | The daemon stops rather than continue without a record. Running steps keep going; the next daemon picks them up. |
+| The daemon, while an agent works, or with a tool call not yet answered, or with the agent waiting for your answer | The agent keeps working; its tool calls wait in its spool. The next daemon answers them from the journal, each once, and keeps any open question open. Nothing is asked or run twice. |
+| A step's child exited, but a process it started still holds the attempt | jackstay waits for it, since nothing may run in the worktree beside it. Past the stage's timeout a straggler gate asks you to stop it (`recheck`) or give up (`fail`). |
 | A torn last line in a journal (power loss mid-write) | Cut off on the next start, kept aside, and the repair is recorded in the ledger. Any other damage is reported by name and nothing is changed. |
 
 The [crash demo](../examples/crash-demo/README.md) shows the first row end
@@ -1623,9 +1753,10 @@ need to show what happened.
 
 ## Troubleshooting
 
-**`no workflow: neither …/.jackstay/workflow.yaml nor …/.jackstay/workflow.json
-exists`.** Write one (see [Writing a workflow](#writing-a-workflow)) or pass
-`--workflow FILE`.
+**`no workflow file and no checks detected in …`.** The repository has no
+workflow file, and jackstay found nothing to use as its checks. Run
+`jackstay init --check CMD` (once per command), write a workflow (see
+[Writing a workflow](#writing-a-workflow)), or pass `--workflow FILE`.
 
 **`both …/workflow.yaml and …/workflow.json exist`.** Keep one and remove
 the other.
@@ -1654,7 +1785,9 @@ command from your own shell.
 <run>`: `⏸` means it waits for you (`jackstay gates`). If a stage shows a
 line about a process still holding the attempt open, a program started by
 the step is still running; the line names the `lsof` command that finds
-it. Otherwise read `daemon.log` in the data directory.
+it, and past the stage's timeout a straggler gate asks you what to do
+(see [decide](#decide)). Otherwise read `daemon.log` in the data
+directory.
 
 **The daemon does not start.** A daemon whose start fails writes why to
 `daemon.err` in the data directory, and shims stop restarting it. Read that

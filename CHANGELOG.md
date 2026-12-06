@@ -10,6 +10,33 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `jackstay run` in a repository with no workflow file runs the built-in
+  default pipeline (spec, approve, implement, verify, review, approve,
+  ship) with the checks it detects and the built-in prompts, and says so
+  on stderr. With no checks detected it refuses and says how to name
+  them (`jackstay init --check CMD`).
+- The default pipeline runs end to end in the tests, through the real
+  daemon with the fake agent standing in for `claude` and `codex`: the
+  happy path, a failing check and a review asking for changes (each
+  sending the run back to `implement`, whose session continues), a
+  rejected spec, `cancel` during `implement`, and the loop cap followed by
+  `jackstay retry`. The agent rows of the recovery matrix are tests too.
+- Fixed: a visit sent back by a result (`on_result`, as the review does)
+  can read the artifacts that sent it; before, `implement` got feedback
+  pointing at a review it could not open.
+- A process a step started that outlives it and holds the attempt open
+  past the stage's timeout now opens a straggler gate: stop it and
+  `jackstay decide <gate> recheck`, or `fail` the run. The journal records
+  `attempt.held` once such an attempt's child has exited.
+- Fixed: a daemon restarted while a killed daemon's `git worktree add`
+  was still finishing could start its own add, fail with "already
+  exists" and fail the run; it now finds the other add's worktree and
+  uses it.
+- The crash suite runs agent stages: it kills the daemon as an agent turn
+  starts, after a tool call is journaled and before it is answered, and
+  after an attempt parks on a question (new failpoints
+  `attempt.started.journaled`, `attempt.tool_requested.journaled`,
+  `attempt.parked.journaled`).
 - The Codex runner (`runner: codex`), built and tested against recorded
   transcripts and a stand-in program and **not yet run live**: `codex exec
   --json` with the user's configuration, rules, plugins, apps, hooks,

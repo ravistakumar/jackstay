@@ -126,7 +126,8 @@ shell: `jackstay status`, `jackstay gates`, `jackstay approve review.1`,
 
 `jackstay init` writes `.jackstay/workflow.yaml`, the default pipeline
 (spec, approve, implement, verify, review, approve, ship), and its three
-prompts in `.jackstay/prompts/`, for you to edit. It detects the checks
+prompts in `.jackstay/prompts/`, for you to edit. A repository with no
+workflow file runs the same pipeline, built in. It detects the checks
 from `go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`,
 `pytest.ini` or a `Makefile`; `--check CMD` names them instead. Its
 builder uses Claude Code, so `jackstay run` needs `claude` on your `PATH`;
@@ -210,13 +211,22 @@ written so that others can build independent verifiers.
 - Command stages, human gates, harness commits, and crash recovery: kill
   the daemon at any point and the run finishes with each step run once.
 - `jackstay verify`: the hash chain, anchors, blobs and commits of a run.
-- Workflows in YAML or JSON, and `jackstay init`.
+- Workflows in YAML or JSON, and `jackstay init`; with no workflow file,
+  the built-in default pipeline with the checks detected from the
+  repository.
 - Agent stages with the scripted test agent:
   - artifacts, notes and questions to you (`jackstay answer`);
   - resume in the same session after a crash, an early stop or a usage
     limit;
   - loops on a failed check or a review result, capped;
-  - a budget gate that asks you whether to extend or stop.
+  - a budget gate that asks you whether to extend or stop;
+  - the default pipeline end to end, its loops, a rejected spec, `cancel`
+    and `retry`, with the test agent standing in for Claude Code and
+    Codex;
+  - recovery when the daemon dies during an agent's turn, with a tool
+    call unanswered, or while a question waits for you.
+- A gate that asks you to stop a process a step left running past the
+  stage's timeout.
 - The Claude Code runner (`runner: claude`): command line, sandbox
   settings per `access`, and decoding of its output. It is tested against
   recorded transcripts and a stand-in program only.
@@ -233,7 +243,6 @@ written so that others can build independent verifiers.
   a real agent trying to read them.
 - A budget for a Codex stage: Codex reports tokens but no cost, so
   `budget_usd` is not enforced there (the run says so).
-- An end-to-end test of the default pipeline that `jackstay init` writes.
 - `jackstay doctor`, `clean` and `retry --fresh`.
 - Release binaries.
 

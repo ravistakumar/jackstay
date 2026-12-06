@@ -157,7 +157,22 @@ func TestPrepareCreateInvalid(t *testing.T) {
 		"unknown field":  {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
 		"unknown format": {func() []byte { a := ok; a.Format = "toml"; return mustJSON(a) }, "format"},
 		"not JSON":       {func() []byte { return []byte(`[`) }, "arguments"},
-		"agent stage":    {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) }, `stage "review": agent stages cannot run yet`},
+		"codex agent":    {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) }, `agent "rev": runner "codex" is not supported yet`},
+		"claude agent": {func() []byte {
+			a := ok
+			a.Workflow = []byte(strings.Replace(wfAgent, `"codex"`, `"claude", "fallback": "codex"`, 1))
+			return mustJSON(a)
+		}, `agent "rev": runner "claude" is not supported yet, nor is its fallback "codex"`},
+		"prompt not sent": {func() []byte { a := fakeArgs(ok); delete(a.Files, "prompts/spec.md"); return mustJSON(a) }, `stage "spec": prompt file prompts/spec.md was not sent`},
+		"file not named":  {func() []byte { a := fakeArgs(ok); a.Files["prompts/other.md"] = []byte("x"); return mustJSON(a) }, `file prompts/other.md is neither a prompt nor a script the workflow names`},
+		"not a script":    {func() []byte { a := fakeArgs(ok); a.Files["fake/notes.md"] = []byte("x"); return mustJSON(a) }, `file fake/notes.md is neither a prompt nor a script the workflow names`},
+		"script nested":   {func() []byte { a := fakeArgs(ok); a.Files["fake/sub/x.json"] = []byte("[]"); return mustJSON(a) }, `file fake/sub/x.json is neither`},
+		"file too large": {func() []byte {
+			a := fakeArgs(ok)
+			a.Files["fake/spec.json"] = make([]byte, MaxCreateFile+1)
+			return mustJSON(a)
+		}, `file fake/spec.json is larger than`},
+		"bad file name": {func() []byte { a := fakeArgs(ok); a.Files["../x.json"] = []byte("[]"); return mustJSON(a) }, `file "../x.json"`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -177,23 +192,23 @@ func TestPrepareCreateInvalid(t *testing.T) {
 	}
 }
 
-// wfAgent is a valid workflow with an agent stage, which no run can have
-// until the engine runs agent stages.
+// wfAgent is a valid workflow with an agent stage whose runner is not
+// supported yet.
 const wfAgent = `{"version": 1, "agents": {"rev": {"runner": "codex"}}, "stages": [
   {"id": "build", "type": "command", "run": ["true"]},
   {"id": "review", "type": "agent", "agent": "rev", "access": "read", "prompt": "builtin:review"}
 ]}`
 
-// A run.create whose workflow has an agent stage is refused with a reply
-// that names the stage, and no run is created.
-func TestCreateRefusesAgentStages(t *testing.T) {
+// A run.create whose workflow has an agent that cannot run yet is refused
+// with a reply that names it, and no run is created.
+func TestCreateRefusesUnsupportedRunners(t *testing.T) {
 	home := newHome(t, true)
 	repo, _ := initRepo(t)
 	startInProc(t, home, nil)
 	c := sendCreate(t, home, repo, "x", wfAgent, testVars(nil), nil)
 	r := waitReply(t, home, c.ID, 10*time.Second)
-	if r.OK || r.Error == nil || r.Error.Code != "bad_command" || !strings.Contains(r.Error.Message, `stage "review"`) ||
-		!strings.Contains(r.Error.Message, "agent stages cannot run yet") {
+	if r.OK || r.Error == nil || r.Error.Code != "bad_command" || !strings.Contains(r.Error.Message, `agent "rev"`) ||
+		!strings.Contains(r.Error.Message, `runner "codex" is not supported yet`) {
 		t.Fatalf("reply %+v %+v", r, r.Error)
 	}
 	run, _ := engine.RunIDFor(c.ID)
@@ -251,5 +266,66 @@ func TestCreateRejectedThroughTheLedger(t *testing.T) {
 	}
 	if n := len(ledgerRecords(t, home, engine.EventCommandRejected)); n != 1 {
 		t.Fatalf("%d rejections after redelivery, want 1", n)
+	}
+}
+
+// wfFake has a fake agent with a prompt file and a built-in prompt, and an
+// agent whose unsupported runner falls back to fake.
+const wfFake = `{"version": 1,
+  "agents": {"bot": {"runner": "fake", "scripts": "fake"}, "alt": {"runner": "codex", "fallback": "fake", "scripts": "fake"}},
+  "stages": [
+    {"id": "spec", "type": "agent", "agent": "bot", "access": "read", "prompt": "prompts/spec.md", "produces": ["spec"]},
+    {"id": "implement", "type": "agent", "agent": "alt", "access": "write", "prompt": "builtin:implement", "needs": ["spec"]}
+]}`
+
+// fakeArgs is a with wfFake and the files it needs.
+func fakeArgs(a CreateArgs) CreateArgs {
+	a.Workflow = []byte(wfFake)
+	a.Files = map[string][]byte{
+		"prompts/spec.md":  []byte("Write the spec.\n"),
+		"fake/spec.json":   []byte(`[{"exit": 0}]`),
+		"fake/spec.2.json": []byte(`[{"exit": 1}]`),
+	}
+	return a
+}
+
+// The prompt files and scripts a run.create carries, and the built-in
+// prompts its workflow uses, are stored as blobs and journaled as digests by
+// path; the runner chosen for each agent is journaled, a fallback to fake
+// included.
+func TestPrepareCreateAgentFiles(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	blobs := blob.New(home)
+	args := fakeArgs(CreateArgs{Repo: repo, Intent: "x", Env: CreateEnv{Vars: testVars(nil)}})
+	out, err := prepareCreate(home, blobs, id.New("cmd"), mustJSON(args), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rc engine.RunCreated
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatal(err)
+	}
+	builtin, _ := workflow.BuiltinPrompt("implement")
+	want := map[string]string{
+		"prompts/spec.md":   "Write the spec.\n",
+		"fake/spec.json":    `[{"exit": 0}]`,
+		"fake/spec.2.json":  `[{"exit": 1}]`,
+		"builtin:implement": string(builtin),
+	}
+	if len(rc.Files) != len(want) {
+		t.Fatalf("files %v", rc.Files)
+	}
+	for path, content := range want {
+		d, ok := rc.Files[path]
+		if !ok {
+			t.Fatalf("no file %s in %v", path, rc.Files)
+		}
+		if got := readBlob(t, blobs, d); got != content {
+			t.Errorf("blob of %s = %q, want %q", path, got, content)
+		}
+	}
+	if len(rc.Runners) != 2 || rc.Runners["bot"] != workflow.RunnerFake || rc.Runners["alt"] != workflow.RunnerFake {
+		t.Fatalf("runners %v", rc.Runners)
 	}
 }

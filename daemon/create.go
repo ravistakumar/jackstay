@@ -135,11 +135,12 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, invalidf("the workflow: %v", err)
 	}
-	// The schema has agent stages; the engine cannot run them yet.
-	for _, s := range wf.Stages {
-		if s.Type == workflow.TypeAgent {
-			return nil, invalidf("the workflow: stage %q: agent stages cannot run yet", s.ID)
-		}
+	runners, err := chooseRunners(wf)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkFiles(wf, a.Files); err != nil {
+		return nil, err
 	}
 	vars := a.Env.Vars
 	if vars == nil {
@@ -169,6 +170,10 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, fmt.Errorf("daemon: run.create: storing the environment: %w", err)
 	}
+	files, err := storeFiles(blobs, wf, a.Files)
+	if err != nil {
+		return nil, err
+	}
 	if writeEnvFile {
 		if err := writeEnv(home, run, vars); err != nil {
 			return nil, err
@@ -186,6 +191,8 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 		Worktree:       filepath.Join(home, "worktrees", run),
 		Intent:         a.Intent,
 		EnvDigest:      envRef.SHA256,
+		Files:          files,
+		Runners:        runners,
 	}
 	out, err := json.Marshal(rc)
 	if err != nil {

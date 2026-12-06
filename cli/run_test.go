@@ -373,3 +373,31 @@ func TestSendCommandReturnsTheReply(t *testing.T) {
 		t.Fatalf("command %s reply %+v", c.ID, reply)
 	}
 }
+
+// run sends the fake agent's scripts with the run.create, and the daemon
+// stores them: run.created names each by its path with its blob's digest.
+func TestRunSendsFiles(t *testing.T) {
+	home := newHome(t)
+	repo := initRepoFile(t, "workflow.yaml", wfFakeYAML)
+	os.MkdirAll(filepath.Join(repo, ".jackstay", "fake"), 0o755)
+	script := `[{"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "ok"}}}]`
+	os.WriteFile(filepath.Join(repo, ".jackstay", "fake", "spec.json"), []byte(script), 0o644)
+	startDaemon(t, home)
+	env, _, _ := testEnv(t, home, repo)
+	r := cliRun(t, env, "run", "--detach", "Write a spec")
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	s := state(t, home, strings.Fields(r.out)[0])
+	d, ok := s.Created.Files["fake/spec.json"]
+	if !ok || s.Created.Runners["bot"] != workflow.RunnerFake {
+		t.Fatalf("created %+v", s.Created)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "blobs", "sha256", d[:2], d))
+	if err != nil || string(b) != script {
+		t.Fatalf("script blob %q %v", b, err)
+	}
+	if _, ok := s.Created.Files["builtin:spec"]; !ok {
+		t.Fatalf("no built-in prompt in %v", s.Created.Files)
+	}
+}

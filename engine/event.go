@@ -172,6 +172,16 @@ type RunCreated struct {
 	// EnvDigest is the digest of the non-secret environment captured at
 	// creation, stored as a blob.
 	EnvDigest string `json:"env_digest,omitempty"`
+	// Files maps every prompt and fake agent script the run's agent stages
+	// use to the digest of its blob: a file under .jackstay/ by its
+	// slash-separated path there ("prompts/spec.md", "fake/spec.json"), a
+	// built-in prompt as "builtin:<name>". A run never reads them from the
+	// repository again.
+	Files map[string]string `json:"files,omitempty"`
+	// Runners maps each agent the agent stages use to the runner chosen
+	// for it when the run was created: its runner, or its fallback when
+	// the runner cannot run.
+	Runners map[string]string `json:"runners,omitempty"`
 }
 
 // RunRecovered is a run's first record in a new daemon epoch.

@@ -135,7 +135,12 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 			if i, ok := index[key]; ok {
 				var d engine.StageFailed
 				json.Unmarshal(r.Data, &d)
-				out[i].Result, out[i].Reason = "failed", strings.TrimSpace(d.Class+" "+d.Reason)
+				// "exit" + "exit status 1" would say exit twice.
+				reason := d.Reason
+				if !strings.HasPrefix(reason, d.Class) {
+					reason = strings.TrimSpace(d.Class + " " + reason)
+				}
+				out[i].Result, out[i].Reason = "failed", reason
 			}
 		}
 	}
@@ -157,8 +162,13 @@ func stages(v *runView, waits []childLockWait) []stageJSON {
 		if g, ok := visitGate(s, x.Stage, x.Visit); ok {
 			x.Gate, x.GateStat, x.Choice, x.options = g.ID, string(g.Status), g.Choice, g.Options
 		}
-		if x.Result == "active" && s.Status == engine.StatusCancelled {
+		// A stage still active when its run ended was cut short: by a
+		// cancel, or by a failure after its own work (a gate's check).
+		switch {
+		case x.Result == "active" && s.Status == engine.StatusCancelled:
 			x.Result = "cancelled"
+		case x.Result == "active" && s.Status == engine.StatusFailed:
+			x.Result = "failed"
 		}
 	}
 	if s.Workflow != nil && !s.Status.Terminal() {
@@ -402,6 +412,9 @@ func gatesCmd(c *cmd, args []string) int {
 	}
 	if *asJSON {
 		return c.printJSON(gates)
+	}
+	if len(gates) == 0 {
+		c.note("no open gates")
 	}
 	for _, g := range gates {
 		c.out("%s  %s  %s  %s  %s", g.Gate, g.Run, g.Kind, g.Digest, strings.Join(g.Options, ","))

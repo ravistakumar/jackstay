@@ -37,3 +37,13 @@ func TestResolveRun(t *testing.T) {
 		}
 	}
 }
+
+// A run's branch name names it too.
+func TestResolveRunByBranch(t *testing.T) {
+	l := &ledgerView{byID: map[string]*ledgerRun{}}
+	lr := &ledgerRun{ID: "run_01m94zzae7338mqszeq4h7s5pk"}
+	l.Runs, l.byID[lr.ID] = []*ledgerRun{lr}, lr
+	if got, err := l.resolve("jackstay/make-greet-excited-s5pk"); err != nil || got != lr {
+		t.Fatalf("resolve by branch = %v, %v", got, err)
+	}
+}

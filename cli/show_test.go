@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ravistakumar/jackstay/engine"
 )
 
 // show prints the run and each attempt with its exit code and the tail of
@@ -99,5 +101,36 @@ func TestDiffEmptySaysSo(t *testing.T) {
 	env.Term = &fakeTerm{answers: []string{"v", "d"}}
 	if r := cliRun(t, env, "attach", f.run); !strings.Contains(r.out, "shows") || !strings.Contains(r.out, "  no changes\n") {
 		t.Fatalf("attach view: %+v", r)
+	}
+}
+
+// show prints the end of a failed attempt's stderr, where most tools say
+// why they failed; status --json gives the reason once, without "exit exit".
+func TestShowStderrOfFailedAttempt(t *testing.T) {
+	home := newHome(t)
+	repo := initRepo(t, `{"version": 1, "stages": [
+  {"id": "build", "type": "command", "run": ["echo to-stdout", "echo why-it-failed >&2; exit 1"]}
+]}`)
+	env, _, _ := testEnv(t, home, repo)
+	startDaemon(t, home)
+	r := cliRun(t, env, "run", "--detach", "Fail loudly")
+	if r.code != 0 {
+		t.Fatalf("run: %+v", r)
+	}
+	run := strings.Fields(r.out)[0]
+	waitStatus(t, home, run, engine.StatusFailed)
+	r = cliRun(t, env, "show", run)
+	if r.code != 0 || !strings.Contains(r.out, "  | to-stdout\n") || !strings.Contains(r.out, "  ! why-it-failed\n") {
+		t.Fatalf("show: %+v", r)
+	}
+	var v showJSON
+	decodeJSON(t, cliRun(t, env, "show", "--json", run).out, &v)
+	if len(v.Attempts) != 1 || v.Attempts[0].StderrTail != "why-it-failed\n" {
+		t.Fatalf("show --json attempts %+v", v.Attempts)
+	}
+	var s statusJSON
+	decodeJSON(t, cliRun(t, env, "status", "--json", run).out, &s)
+	if len(s.Stages) != 1 || s.Stages[0].Reason != "exit status 1" {
+		t.Fatalf("status --json stages %+v", s.Stages)
 	}
 }

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/journal"
 )
 
 // With a gate open and no daemon: status lists the run as blocked on it,
@@ -88,6 +91,9 @@ func TestStatusCompletedAndEmpty(t *testing.T) {
 	if r := cliRun(t, env, "gates", "--json"); r.code != 0 || strings.TrimSpace(r.out) != "[]" {
 		t.Fatalf("%+v", r)
 	}
+	if r := cliRun(t, env, "gates"); r.code != 0 || r.out != "" || !strings.Contains(r.errOut, "no open gates") {
+		t.Fatalf("%+v", r)
+	}
 }
 
 // A failed command stage shows its exit code once, not "exit 1 … exit exit
@@ -109,5 +115,16 @@ func TestPrintRunStageResults(t *testing.T) {
 	}
 	if !strings.Contains(got, "■ slow.1         command  cancelled exit 143") {
 		t.Errorf("cancelled row:\n%s", got)
+	}
+}
+
+// A stage still active when its run failed (an effect after the decision
+// failed, such as the gate check) is shown as failed, not active.
+func TestStagesOfFailedRunAreNotActive(t *testing.T) {
+	v := &runView{State: engine.RunState{Status: engine.StatusFailed}}
+	v.Records = []journal.Record{{Type: engine.EventStageEntered, Stage: "review", Visit: 1, Data: []byte(`{"kind":"gate"}`)}}
+	got := stages(v, nil)
+	if len(got) != 1 || got[0].Result != "failed" {
+		t.Fatalf("stages = %+v", got)
 	}
 }

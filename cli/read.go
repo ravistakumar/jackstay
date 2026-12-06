@@ -66,10 +66,16 @@ func readLedger(home string) (*ledgerView, error) {
 
 // resolve finds the run arg names: its ID, or a prefix (with or without
 // "run_") or suffix of exactly one ID. A suffix is what a person sees at the
-// end of the run's branch name.
+// end of the run's branch name. The branch name itself names its run.
 func (l *ledgerView) resolve(arg string) (*ledgerRun, error) {
 	if lr := l.byID[arg]; lr != nil {
 		return lr, nil
+	}
+	// A branch, jackstay/<slug>-<id4>, ends with the end of the run's ID.
+	if b, ok := strings.CutPrefix(arg, "jackstay/"); ok {
+		if i := strings.LastIndex(b, "-"); i >= 0 && i < len(b)-1 {
+			arg = b[i+1:]
+		}
 	}
 	var found []*ledgerRun
 	if arg != "" {

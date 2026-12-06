@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +18,8 @@ import (
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
 // tailLines is how many lines of an attempt's output show prints.
@@ -48,6 +52,10 @@ type attemptJSON struct {
 	// StdoutProblem says why the tail is not shown: the blob is missing
 	// (deleted, perhaps because it leaked a secret) or does not match.
 	StdoutProblem string `json:"stdout_problem,omitempty"`
+	// StderrTail is the end of the attempt's stderr.log in its directory.
+	// Unlike stdout, stderr is not stored as a blob or cited by the
+	// journal, so it is not covered by verify.
+	StderrTail string `json:"stderr_tail,omitempty"`
 	// WaitingOnChildLock and ChildLock are as in statusJSON, for this
 	// attempt.
 	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
@@ -83,6 +91,8 @@ func showCmd(c *cmd, args []string) int {
 		if a.Stdout != nil {
 			x.StdoutTail, x.StdoutProblem = tail(blobs, *a.Stdout)
 		}
+		x.StderrTail = fileTail(filepath.Join(supervisor.AttemptDir(c.env.Home,
+			engine.AttemptRef{Run: v.ID, Stage: a.Stage, Visit: a.Visit, N: a.N}), shim.StderrFile))
 		if w, ok := findWait(j.waiting, a.ID); ok {
 			x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
 		}
@@ -121,6 +131,11 @@ func showCmd(c *cmd, args []string) int {
 				c.out("  | %s", l)
 			}
 		}
+		if x.StderrTail != "" {
+			for _, l := range strings.Split(strings.TrimRight(x.StderrTail, "\n"), "\n") {
+				c.out("  ! %s", l)
+			}
+		}
 	}
 	if err != nil {
 		return ExitError
@@ -140,6 +155,33 @@ func attemptsInOrder(s engine.RunState) []engine.Attempt {
 		}
 	}
 	return out
+}
+
+// fileTail returns the last lines of the file at path, or "" if it cannot
+// be read.
+func fileTail(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > tailBytes {
+		f.Seek(fi.Size()-tailBytes, io.SeekStart)
+	}
+	b, _ := io.ReadAll(f)
+	return lastLines(string(b))
+}
+
+// lastLines returns the last tailLines lines of s.
+func lastLines(s string) string {
+	lines := strings.SplitAfter(s, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > tailLines {
+		lines = lines[len(lines)-tailLines:]
+	}
+	return strings.Join(lines, "")
 }
 
 // tail returns the last lines of the blob ref cites, or why it cannot.
@@ -162,14 +204,7 @@ func tail(blobs *blob.Store, ref blob.Ref) (text, problem string) {
 	if err != nil {
 		return "", err.Error()
 	}
-	lines := strings.SplitAfter(string(b), "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if len(lines) > tailLines {
-		lines = lines[len(lines)-tailLines:]
-	}
-	return strings.Join(lines, ""), ""
+	return lastLines(string(b)), ""
 }
 
 // readBlob returns the bytes of the blob ref cites, checked against its

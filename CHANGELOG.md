@@ -26,6 +26,13 @@ once it does, and the journal format is versioned on its own
   engine's error chain.
 - A run can be named by a unique end of its ID, such as the four
   characters at the end of its branch name, or a prefix without `run_`.
+- `show` prints the tail of a failed attempt's stderr (marked `!`), and
+  `--json` has it as `stderr_tail`. stderr is read from the attempt
+  directory; only stdout is hashed and recorded in the journal.
+- A run can also be named by its full branch name (`jackstay/<slug>-<id>`).
+- `gates` says "no open gates" when there are none, a failed run no longer
+  shows a stage as still active, and `--json` gives a stage's failure
+  reason without repeating its class.
 - `jackstay version` (and `--version`) prints the version, from the build's
   module and VCS information when no release version was set.
 - `diff` with no changes says "no changes" on stderr, and so does

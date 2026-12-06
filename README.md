@@ -14,18 +14,20 @@ picks the run up without running anything twice. Everything that happens
 goes into a hash-chained journal that `jackstay verify` checks, and every
 approval is tied to the exact commit you saw. One Go binary, standard
 library only, no server, no database. Today a stage is a shell command, a
-human gate, or an agent stage driven by a scripted test agent; running
-Claude Code and Codex as stages is the milestone in progress.
+human gate, or an agent stage run by Claude Code or by a scripted test
+agent; Codex, and a first live Claude Code run, are the milestone in
+progress.
 
-> **Status: early, not yet released. jackstay does not run Claude Code or
-> Codex yet.** Milestone 1, the durable core, works end to end: command
+> **Status: early, not yet released. The Claude Code runner is built but
+> has not yet been run against a live Claude Code session; Codex is not
+> supported yet.** Milestone 1, the durable core, works end to end: command
 > stages, human gates, commits, crash recovery and `verify`. Milestone 2,
 > which runs Claude Code and Codex as stages, is in progress: agent stages
-> now run end to end with a scripted fake agent (`runner: fake`), through
-> the tool server, artifacts, notes and gates that show them, and an agent
-> that crashes or stops early is resumed in its session; the Claude Code
-> and Codex adapters come next. See
-> [Status and roadmap](#status-and-roadmap).
+> run end to end through the tool server, artifacts, notes and gates, an
+> agent that crashes or stops early is resumed in its session, and the
+> Claude Code runner (`runner: claude`, sandboxed per the stage's access)
+> is tested against a stand-in program; a live run and the Codex adapter
+> come next. See [Status and roadmap](#status-and-roadmap).
 
 ## See it survive `kill -9`
 
@@ -124,11 +126,11 @@ shell: `jackstay status`, `jackstay gates`, `jackstay approve review.1`,
 prompts in `.jackstay/prompts/`, for you to edit. It detects the checks
 from `go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`,
 `pytest.ini` or a `Makefile`; `--check CMD` names them instead. Its
-agents use `claude` and `codex`, whose runners are not supported yet, so
-`jackstay run` refuses the workflow `init` writes; agent stages run today
-only with the scripted fake runner (`runner: fake`). Use a command-and-gate
-workflow like the one above, or one whose agents use the fake runner, to
-run something today.
+agents use Claude Code (the reviewer's runner is `codex`, which is not
+supported yet, so it falls back to `claude`), so `jackstay run` needs
+`claude` on your `PATH`. The Claude Code runner has not yet been run
+against a live session: read "Claude Code" in
+[docs/usage.md](docs/usage.md) first.
 
 **[Read the usage guide](docs/usage.md)** for every command with real
 output, the workflow reference, recovery and troubleshooting.

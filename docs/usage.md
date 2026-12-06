@@ -6,11 +6,13 @@ below was run with the version it describes, and the output is real. Long
 lines are cut with `…` and marked as abridged.
 
 > **What exists today.** jackstay runs workflows of **command** stages
-> (shell commands it runs and records) and **gate** stages (a person
-> approves or rejects). Agent stages run with a scripted fake agent
-> (`runner: fake`), for trying workflows end to end; **it does not run
-> Claude Code or Codex yet**: those runners are milestone 2, in progress.
-> See [What does not exist yet](#what-does-not-exist-yet).
+> (shell commands it runs and records), **gate** stages (a person
+> approves or rejects) and **agent** stages run by Claude Code
+> (`runner: claude`) or by a scripted fake agent (`runner: fake`, for
+> trying workflows end to end). **The Claude Code runner has so far been
+> tested only against a stand-in program, never against a live Claude
+> Code session**; that comes before the milestone ends. Codex is not
+> supported yet. See [What does not exist yet](#what-does-not-exist-yet).
 
 - [Install](#install)
 - [Concepts in one minute](#concepts-in-one-minute)
@@ -158,8 +160,8 @@ wrote /home/ada/greet/.jackstay/prompts/review.md
 checks (detected: go):
   go build ./...
   go test ./...
-The workflow's agents use claude and codex, whose runners are not supported yet, so
-jackstay run refuses this workflow. Agent stages run today only with the fake runner (runner: fake).
+The workflow's agents use Claude Code: Claude Code (claude) must be on your PATH when you run
+jackstay run. Codex's runner is not supported yet, so the reviewer falls back to claude.
 next: read and edit /home/ada/greet/.jackstay/workflow.yaml and the prompts, then commit .jackstay/.
 ```
 
@@ -180,14 +182,13 @@ repository, first match winning:
 If none matches, name the checks yourself: `jackstay init --check "make
 ci" --check "./lint.sh"`. A file that is a symbolic link is not followed.
 
-**The workflow `init` writes does not run yet.** Agent stages run, but
-only with the scripted fake runner (`runner: fake`, see [The fake
-runner](#the-fake-runner)). The workflow `init` writes uses `claude` and
-`codex`, whose runners are not supported yet (milestone 2, in progress),
-so `jackstay run` refuses it: it is a starting point to read and edit, not
-one to run today. To run something now, write a workflow with command and
-gate stages, and agent stages on the fake runner if you want them, as
-below.
+**The workflow `init` writes runs on Claude Code.** Its builder is
+`claude`; its reviewer is `codex` with `claude` as fallback, and since the
+Codex runner is not supported yet the reviewer runs on Claude Code too (a
+fresh session). `jackstay run` refuses it when `claude` is not on your
+`PATH`. Read [Claude Code](#claude-code) before you run it: the runner has
+not yet been run against a live Claude Code session, and every agent turn
+spends money on your Claude account.
 
 ## Writing a workflow
 
@@ -266,7 +267,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not supported: today only `"fake"` is, so an agent runs with fake when its runner is `"fake"` or its runner is unsupported and its fallback is `"fake"`, and otherwise the run is refused. Checking that a runner is installed comes with the Claude Code and Codex adapters. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). For now `"fake"` is the only runner that runs. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner cannot run: `"codex"` is not supported yet, and `"claude"` runs only when an executable `claude` is in an absolute directory of the `PATH` that `jackstay run` captured, outside the data directory; that path is recorded with the run and launched by every attempt (see [Claude Code](#claude-code)). An agent whose runner and fallback both cannot run makes `jackstay run` refuse the workflow, saying why for each; the runner chosen is in the run's first record. `"fake"` is a runner for tests that follows a script instead of running a model; it needs `scripts`, a directory under `.jackstay/` holding the scripts (see [The fake runner](#the-fake-runner)). The runners that run today are `"claude"` and `"fake"`. |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
@@ -288,9 +289,10 @@ object; a `null` in a list is refused.
 
 Commands get the environment of the shell that ran `jackstay run`, limited
 to `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TZ` and the
-names in `env.pass` and `env.secret`. Anything else your commands need,
-such as `GOCACHE` or `NODE_ENV`, must be named in `env.pass`. jackstay
-adds:
+names in `env.pass` and `env.secret`, with the empty and relative entries
+of `PATH` (such as `.`) dropped, so that nothing is looked up from the
+worktree. Anything else your commands need, such as `GOCACHE` or
+`NODE_ENV`, must be named in `env.pass`. jackstay adds:
 
 | Variable | Value |
 |---|---|
@@ -319,13 +321,12 @@ starts from the last commit, and its job is to change it.
 
 ### Agent stages
 
-**Only the fake runner runs agent stages for now.** The Claude Code
-(`claude`) and Codex (`codex`) runners come next in this milestone; until
-then the daemon refuses a run whose agent would use one, with `runner
-"claude" is not supported yet`. An agent whose runner is unsupported but
-whose `fallback` is `fake` uses the fake runner, and the run's first
-record says so. The example below is what a workflow with real agents will
-look like.
+Agent stages run with Claude Code (`runner: claude`, see [Claude
+Code](#claude-code)) or the fake runner. The Codex runner (`codex`) comes
+later in this milestone; until then the daemon refuses a run whose agent
+would use it, with `runner "codex" is not supported yet`, unless its
+`fallback` can run. In the example below the reviewer falls back to
+Claude Code.
 
 ```yaml
 version: 1
@@ -373,6 +374,151 @@ stages:
 | `result` | none | One field and the values the agent may complete with, such as `{"verdict": ["approve", "changes_requested"]}`. Names use lowercase letters, digits and `_`. |
 | `on_result` | none | Result values mapped to earlier stages the run goes back to. Needs `result`. |
 | `on_fail`, `max_loops`, `timeout` | | As for command stages. `max_loops` caps the `on_fail` and `on_result` loops together. |
+
+### Claude Code
+
+`runner: claude` runs Claude Code in print mode, one invocation per
+attempt:
+
+```
+/path/to/claude -p --output-format stream-json --verbose
+  --session-id <uuid>                  (a resumed turn: --resume <uuid>)
+  --setting-sources= --strict-mcp-config
+  --mcp-config <attempt>/claude-mcp.json --settings <attempt>/claude-settings.json
+  <access flags> --allowedTools 'mcp__jackstay__*' --permission-prompts none
+  [--max-budget-usd <left>] < prompt.md
+```
+
+> **Not yet run live.** Everything here is built from recorded transcripts
+> of Claude Code 2.1.326 and from what its binary says, and is tested
+> against a stand-in program. No live Claude Code session has run under
+> jackstay yet; the items marked *untested live* below are where that
+> could still differ.
+
+**Which claude.** `jackstay run` looks `claude` up once, when it creates
+the run: the first regular executable file named `claude` in an absolute
+directory of your `PATH`, skipping one inside jackstay's data directory
+(where the worktrees are). The run records that path (`runner_paths` in
+its first record) and every attempt launches exactly it. A run's `PATH`
+keeps only its absolute entries: an empty or relative entry such as `.`
+is dropped when the run is created, for every stage, since it would be
+looked up from the worktree, which the agent writes.
+
+**Your login, not your setup.** Claude Code uses your own login (your
+subscription or API key, as `claude` on your machine does), and an agent
+turn spends what a `claude -p` turn would. It loads no settings file of
+yours or the repository's (`--setting-sources=`, an empty list: no user,
+project or local settings) and none of your plugins, hooks or MCP servers
+(`--strict-mcp-config`); only the settings file jackstay writes for the
+attempt and your organization's managed settings apply. That also means
+**the repository's `CLAUDE.md` is not read** (*untested live*), nor any
+`CLAUDE.md` above the worktree; put what the agent must know in the
+stage's prompt. Auto-memory is off (setting `autoMemoryEnabled:
+false` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), and no `CLAUDE_*` or
+`ANTHROPIC_*` variable of the shell that ran `jackstay run` reaches it
+(the run's environment is the allow-list of [run](#run)). Its only MCP
+server is jackstay's tool server.
+
+**Access and the sandbox.** Claude Code's own sandbox (macOS Seatbelt,
+Linux bubblewrap) confines the agent's shell; its file tools are held to
+the worktree by its permission mode, with no prompts (a denied action is
+refused, and Claude is told so):
+
+| `access` | Permission mode | Sandbox |
+|---|---|---|
+| `read` | `dontAsk`, without the Edit, Write and NotebookEdit tools | On; the worktree is not writable either |
+| `write` | `acceptEdits` | On |
+| `full` | `--dangerously-skip-permissions` | **Off** |
+
+A sandboxed shell may write the worktree and temporary space but not the
+repository's `.git` directory, and may not read:
+
+- the usual secrets under your home directory: `~/.ssh`, `~/.gnupg`,
+  `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`,
+  `~/.config/git/credentials`, `~/.docker/config.json`, `~/.kube`,
+  `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`,
+  `~/.vault-token`, `~/.terraform.d`, `~/.cargo/credentials(.toml)`,
+  `~/.gem/credentials`, `~/.local/share/keyrings`, `~/Library/Keychains`,
+  `~/.bash_history`, `~/.zsh_history`;
+- the agents' own logins, settings and transcripts: `~/.claude` (except
+  `~/.claude/shell-snapshots`, which Claude's shell runs before each
+  command), `~/.claude.json` and `~/.codex`. Claude Code itself runs
+  outside its sandbox, so its own login still works;
+- jackstay's data directory: its journals, captured environments
+  (`env.json`, which may hold secrets you passed), blobs, inbox and logs.
+
+Other paths are readable: a credential stored elsewhere is not protected,
+and the macOS keychain is guarded by the system, not by this list. Network
+is off unless the stage says `network: on`, which allows every domain
+(*untested live*).
+
+**`access: full` means no sandbox.** The agent can read and write
+anything your user can, run anything, and reach the network. jackstay
+refuses `full` unless the workflow says `allow_full_access: true` at the
+top, and the stage's access is in each attempt's journaled policy. A
+workflow file comes from the repository: one from a repository you do not
+trust is code you run, with your login, and `allow_full_access` in it
+hands that repository your machine.
+
+**A `.claude` in the worktree stops the stage.** Claude Code reads
+settings, hooks, slash commands, skills and subagents (whose front matter
+grants tools) from `.claude`, and any of them could change what the next
+invocation may do. So, before **every** launch (a first attempt, a
+resume, a nudge, an answer, a later visit), jackstay refuses the attempt
+when the top of the worktree has anything named `.claude` in any letter
+case (`.Claude` is the same directory on macOS), whether a directory, a
+file or a link; when a link at the top of the worktree leads to such a
+name; or when the worktree is itself a link. Nothing under `.claude` is
+allowed: jackstay cannot vet what a command, skill or agent file grants,
+and since Claude loads no project settings here (above), none of it would
+be used anyway. The run fails with `… could not start, so it is not
+retried: … the worktree has .claude; …`. Remove `.claude` from the branch
+the run starts from (or move what it holds), or, for one the agent wrote,
+from the run's worktree, then `jackstay retry`.
+
+In a turn, the agent cannot write `.claude` in the sandboxed accesses: the
+sandbox denies the shell writing it, and the settings of every turn deny
+the file tools it (`Edit(//<worktree>/.claude/**)`) and turn off all
+hooks (`disableAllHooks: true`). With `access: full` the agent can write
+it; the turn is not failed for that, but the next Claude launch in the
+run refuses it, and a stage that completes commits it to the run's branch,
+where you see it in `jackstay diff` before you merge.
+
+The shell allow-list mode (holding the shell to `shell.allow` instead of
+a sandbox) is not used with Claude Code, which sandboxes its own shell on
+macOS and Linux.
+
+**What still reaches a sandboxed agent (residue):**
+
+- Other runs' worktrees, under the same data directory, are readable by a
+  sandboxed shell.
+- The agent can read any file of the repository's history that git can
+  (it may not write `.git`).
+- Files outside the denied paths listed above, including credentials kept
+  elsewhere.
+- *Untested live:* that `network: on` (`allowedDomains: ["*"]`) opens the
+  network; that the read-only worktree denial holds for `access: read`;
+  that `autoMemoryEnabled` from a `--settings` file is honoured; that the
+  `Edit(...)` deny rule covers Write and NotebookEdit; that the sandboxed
+  shell still runs with `~/.claude` denied; and that `--setting-sources=`
+  keeps the login and skips the repository's `CLAUDE.md`.
+
+**Sessions and resumes.** jackstay chooses the session ID before launch
+and journals it; a crash, an interrupt or a clean stop without
+`jackstay_complete` resumes that session with `--resume`. A session Claude
+no longer has (`No conversation found`) starts again fresh.
+
+**Budget.** Claude reports what each invocation cost. With a
+`budget_usd`, each invocation gets `--max-budget-usd` set to the visit's
+budget less what its earlier invocations reported (at least one cent), and
+once the visit's invocations together have spent the budget, an attempt
+that ends without completing opens the budget gate instead of resuming.
+
+**How a turn ends** is read from Claude's final `result` line, not from
+its exit status: success; a usage limit (the run waits until the reset
+time Claude gives); the budget; a login problem (`auth`: the run fails,
+and waits for you to log in and `jackstay retry`); a transient API error
+(resumed); or an error.
 
 ### The fake runner
 
@@ -451,8 +597,8 @@ an RFC 3339 time), `auth`, `budget`, `error` or `resume_unavailable`.
 
 An agent that ends its turn without calling `jackstay_complete` with
 status `done` is not simply failed. jackstay picks it up again, in the same
-session where the runner can resume one (the fake runner, and Claude Code
-and Codex once they run), so the agent keeps what it had done and read:
+session where the runner can resume one (the fake runner and Claude Code,
+and Codex once it runs), so the agent keeps what it had done and read:
 
 | What happened | What jackstay does |
 |---|---|
@@ -1300,15 +1446,12 @@ such processes in the step itself.
 
 Stated plainly, so you do not go looking:
 
-- **Claude Code and Codex.** Agent stages run, with questions, results,
-  loops and budget gates, but only with the scripted fake runner
-  (`runner: fake`); a run whose agent would use `claude` or `codex` is
-  refused. Those adapters come next, then the default spec → implement →
-  verify → review pipeline: milestone 2, in progress. The design is in
-  [design.md](design.md).
-- `doctor`, `clean` and `retry --fresh` (M2). `jackstay init`
-  exists, but the workflow it writes uses `claude` and `codex`, whose
-  runners are not supported yet, so `jackstay run` refuses it.
+- **A live Claude Code run, and Codex.** The Claude Code runner is built
+  and tested against a stand-in, not yet against a live session (see
+  [Claude Code](#claude-code)). A run whose agent would use `codex` is
+  refused unless its fallback can run. Both are milestone 2, in progress.
+  The design is in [design.md](design.md).
+- `doctor`, `clean` and `retry --fresh` (M2).
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can

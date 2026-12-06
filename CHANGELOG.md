@@ -10,11 +10,32 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The Claude Code runner (`runner: claude`), tested against a stand-in
+  program and **not yet run against a live Claude Code session**:
+  `claude -p` with stream-json output, a preset session resumed with
+  `--resume`, jackstay's tool server as its only MCP server, no setting
+  source of the user's or the repository's (`--setting-sources=`), no
+  hooks, no auto-memory and no `CLAUDE_*`/`ANTHROPIC_*` variable of the
+  calling shell. Its own sandbox holds `access: read` and `write` (no
+  writes to `.git` or `.claude`, no reads of home secrets, Claude's and
+  Codex's logins, or jackstay's data directory; network only with
+  `network: on`); `access: full` is `--dangerously-skip-permissions` with
+  no sandbox. An attempt whose worktree has a `.claude` (any case, or a
+  link to one) does not start. `jackstay run` chooses `claude` when an
+  executable `claude` is on an absolute directory of its `PATH` outside
+  the data directory, journals that path (`run.created` `runner_paths`)
+  and launches exactly it; a run's `PATH` keeps only absolute entries. Its
+  stream is decoded into sessions, messages, tool calls, usage with cost,
+  and turn ends (limit with its reset time, budget, auth, transient,
+  resume unavailable). Each attempt is given the visit's budget less what
+  its earlier attempts spent (`spent_usd` in the attempt's policy), and
+  the budget gate opens once that spend reaches the budget. `jackstay
+  init` says what its workflow needs. Codex is still refused.
 - Agent stages run, with the scripted fake agent (`runner: fake` and
   `scripts`, a directory under `.jackstay/` of per-stage scripts; see
-  "The fake runner" in [docs/usage.md](docs/usage.md)). Claude Code and
-  Codex are refused with `runner "claude" is not supported yet` until
-  their adapters land; an agent whose fallback is `fake` uses it.
+  "The fake runner" in [docs/usage.md](docs/usage.md)). Codex is refused
+  with `runner "codex" is not supported yet` until its adapter lands; an
+  agent whose fallback can run uses it.
   `jackstay run` sends prompt files and scripts with the run, and the
   daemon stores them, and the built-in prompts the workflow uses, as blobs
   before `run.created`.

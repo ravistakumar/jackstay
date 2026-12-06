@@ -82,6 +82,12 @@ type Turn struct {
 	// HomeDir is the home directory the agent runs with, under which its
 	// sandbox denies reading the usual secrets (~/.ssh and the like).
 	HomeDir string
+	// HomeLinks maps each of those secrets (and each path read back
+	// inside them), as a path relative to HomeDir, to its real path when
+	// that differs, as a dotfile manager's link makes it: the sandbox
+	// denies both. Filled by ResolveHomeLinks, so that Launch reads
+	// nothing.
+	HomeLinks map[string]string
 	// Exe is the agent's executable, an absolute path resolved when the
 	// run was created (run.created runner_paths), for runners whose agent
 	// is a program of the user's: it is launched as it is, never looked

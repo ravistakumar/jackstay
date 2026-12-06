@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -194,20 +196,32 @@ func (c *Claude) Launch(t Turn) (Launch, error) {
 		Permissions: claudePermissions{Deny: []string{"Edit(/" + dotClaude + "/**)"}}}
 	if access != workflow.AccessFull {
 		yes, no := true, false
-		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir, dotClaude}}
+		// The worktree's own .git (a linked worktree's gitfile) too, so
+		// the agent cannot put a directory of its own in its place; git
+		// in the worktree only reads it.
+		fs := &claudeFilesystem{DenyWrite: []string{t.GitCommonDir, filepath.Join(t.Workdir, ".git"), dotClaude}}
 		if access == workflow.AccessRead {
 			fs.DenyWrite = append(fs.DenyWrite, t.Workdir)
 		}
+		// Each where it is named and, when a link leads elsewhere, where
+		// it leads.
 		for _, p := range claudeHomeSecrets {
 			fs.DenyRead = append(fs.DenyRead, filepath.Join(t.HomeDir, p))
+			if real, ok := t.HomeLinks[p]; ok {
+				fs.DenyRead = append(fs.DenyRead, real)
+			}
 		}
 		for _, p := range claudeHomeReadable {
 			fs.AllowRead = append(fs.AllowRead, filepath.Join(t.HomeDir, p))
+			if real, ok := t.HomeLinks[p]; ok {
+				fs.AllowRead = append(fs.AllowRead, real)
+			}
 		}
 		// The whole data directory, so that what it gains later is denied
 		// too; the stage's own worktree, when it lies inside, is read back.
 		fs.DenyRead = append(fs.DenyRead, t.DataDir)
-		if within(t.Workdir, t.DataDir) {
+		// Never the data directory itself, which would re-allow it all.
+		if t.Workdir != t.DataDir && within(t.Workdir, t.DataDir) {
 			fs.AllowRead = append(fs.AllowRead, t.Workdir)
 		}
 		settings.Sandbox = claudeSandbox{Enabled: true, AutoAllowBashIfSandboxed: &yes,
@@ -293,4 +307,29 @@ func budgetLeft(budget workflow.USD, spent float64) workflow.USD {
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// ResolveHomeLinks returns, for each home secret and each path read back
+// inside them that exists under home and whose real path (links resolved)
+// is not where it is named under home's own real path, that real path, by
+// its name relative to home.
+// One that does not exist is left out; any other error is returned.
+func ResolveHomeLinks(home string) (map[string]string, error) {
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return nil, fmt.Errorf("runner: %w", err)
+	}
+	links := map[string]string{}
+	for _, p := range slices.Concat(claudeHomeSecrets, claudeHomeReadable) {
+		named := filepath.Join(home, p)
+		real, err := filepath.EvalSymlinks(named)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, fmt.Errorf("runner: resolving %s: %w", named, err)
+		case real != named:
+			links[p] = real
+		}
+	}
+	return links, nil
 }

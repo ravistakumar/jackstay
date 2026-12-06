@@ -33,11 +33,16 @@ var errStopWalk = errors.New("stop")
 // target, as written or joined to the link's directory, has a .claude
 // component; a link the kernel cannot resolve (dangling, a loop, no
 // permission) or that resolves outside the worktree's real path, since
-// what it leads to is not walked; and a worktree that is itself a link. It walks the tree
-// without following links (Lstat semantics), skips only the worktree's own
-// .git (a nested .git is walked like any directory), and refuses a tree of
-// more than preflightMaxEntries entries. A link inside the worktree needs
-// no more: the walk reaches its target. Nothing under .claude is
+// what it leads to is not walked; a link that resolves to or into the
+// worktree's own .git (compared without letter case), which the walk
+// skips; a worktree that is itself a link; and a worktree whose own .git
+// is not a regular file. jackstay's worktrees are linked worktrees, whose
+// .git is a gitfile; a directory or link there (one the agent put in its
+// place) could hold anything, unwalked. It walks the tree without
+// following links (Lstat semantics), skips only the worktree's own .git (a
+// nested .git is walked like any directory), and refuses a tree of more
+// than preflightMaxEntries entries. Every other link resolves to a path
+// the walk visits. Nothing under .claude is
 // allowed: Claude reads project settings, hooks, commands, skills and
 // agents (whose front matter grants tools) from there, any of which could
 // change what an invocation may do, and jackstay cannot vet them. Launch
@@ -56,6 +61,10 @@ func (c *Claude) Preflight(t Turn) error {
 		return fmt.Errorf("runner: claude: %w", err)
 	}
 	ownGit := filepath.Join(t.Workdir, ".git")
+	if gi, err := os.Lstat(ownGit); err != nil || !gi.Mode().IsRegular() {
+		return fmt.Errorf("runner: claude: the worktree's .git is not a linked worktree's gitfile (a regular file), so jackstay does not start Claude there: what is in its place is not checked for .claude")
+	}
+	realGit := filepath.Join(real, ".git")
 	var refused error
 	n := 0
 	err = filepath.WalkDir(t.Workdir, func(path string, d fs.DirEntry, err error) error {
@@ -101,6 +110,10 @@ func (c *Claude) Preflight(t Turn) error {
 			refused = fmt.Errorf("runner: claude: the worktree's link %s (to %s) cannot be resolved, so jackstay cannot check where it leads for .claude: %v; remove it from the branch", rel, target, rerr)
 			return errStopWalk
 		}
+		if withinFold(resolved, realGit) {
+			refused = fmt.Errorf("runner: claude: the worktree's link %s leads into the worktree's .git, to %s; remove it from the branch", rel, target)
+			return errStopWalk
+		}
 		if !within(resolved, real) {
 			refused = fmt.Errorf("runner: claude: the worktree's link %s leads outside the worktree, to %s, where jackstay cannot check for .claude; remove it from the branch", rel, target)
 			return errStopWalk
@@ -124,3 +137,9 @@ func hasDotClaude(path string) bool {
 
 // isDotClaude reports whether name is .claude in any letter case.
 func isDotClaude(name string) bool { return strings.EqualFold(name, ".claude") }
+
+// withinFold is within without letter case, for a file system (macOS's)
+// that may not tell .git and .GIT apart.
+func withinFold(path, dir string) bool {
+	return within(strings.ToLower(path), strings.ToLower(dir))
+}

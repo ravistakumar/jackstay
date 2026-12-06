@@ -110,7 +110,13 @@ func (s *Supervisor) sandboxDirs(turn *runner.Turn, run, repo string) error {
 		}
 		*p = real
 	}
-	turn.GitCommonDir, turn.DataDir, turn.HomeDir = common, data, home
+	// Home secrets that are links (a dotfile manager's) are denied where
+	// they lead too.
+	links, err := runner.ResolveHomeLinks(home)
+	if err != nil {
+		return noStart("%v", err)
+	}
+	turn.GitCommonDir, turn.DataDir, turn.HomeDir, turn.HomeLinks = common, data, home, links
 	return nil
 }
 

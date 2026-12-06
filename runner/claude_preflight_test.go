@@ -90,9 +90,27 @@ func TestClaudePreflight(t *testing.T) {
 			mustMkdir(t, filepath.Join(wt, "src"))
 			link("../README.md", filepath.Join("src", "r"))(t, wt)
 		}, ""},
-		{".claude inside .git is not Claude's", func(t *testing.T, wt string) {
-			mustMkdir(t, filepath.Join(wt, ".git", "x", ".claude"))
-		}, ""},
+		{"the worktree's .git a directory", func(t *testing.T, wt string) {
+			mustRemove(t, filepath.Join(wt, ".git"))
+			mustMkdir(t, filepath.Join(wt, ".git", "objects"))
+		}, "linked worktree"},
+		{"the worktree's .git a link", func(t *testing.T, wt string) {
+			mustRemove(t, filepath.Join(wt, ".git"))
+			link(t.TempDir(), ".git")(t, wt)
+		}, "linked worktree"},
+		{"no .git", func(t *testing.T, wt string) { mustRemove(t, filepath.Join(wt, ".git")) }, "linked worktree"},
+		{"a link into a .git directory put in place of the gitfile", func(t *testing.T, wt string) {
+			mustRemove(t, filepath.Join(wt, ".git"))
+			mustWrite(t, filepath.Join(wt, ".git", "payload", ".claude", "settings.json"), "{}")
+			link(".git/payload", "src")(t, wt)
+		}, "linked worktree"},
+		{"a link to the gitfile", link(".git", "g"), "the worktree's .git"},
+		{"a link to the gitfile in another case", func(t *testing.T, wt string) {
+			if _, err := os.Lstat(filepath.Join(wt, ".GIT")); err != nil {
+				t.Skip("a case-sensitive file system: .GIT is another name")
+			}
+			link(".GIT", "g")(t, wt)
+		}, "the worktree's .git"},
 		{"a .claude inside a nested .git", func(t *testing.T, wt string) {
 			mustMkdir(t, filepath.Join(wt, "sub", ".git", ".claude"))
 		}, filepath.Join("sub", ".git", ".claude")},
@@ -148,7 +166,7 @@ func TestClaudePreflight(t *testing.T) {
 		}, "link b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wt := t.TempDir()
+			wt := gitfileWorktree(t)
 			tc.setup(t, wt)
 			turn := claudeTurn()
 			turn.Workdir = wt
@@ -206,7 +224,7 @@ func mustWrite(t *testing.T, name, s string) {
 // The walk is bounded: a worktree with more entries than the bound is
 // refused rather than handed over unchecked.
 func TestClaudePreflightBound(t *testing.T) {
-	wt := t.TempDir()
+	wt := gitfileWorktree(t)
 	for i := range 20 {
 		mustWrite(t, filepath.Join(wt, "d", fmt.Sprintf("f%02d", i)), "x")
 	}
@@ -222,9 +240,9 @@ func TestClaudePreflightBound(t *testing.T) {
 
 // How long Preflight takes: on a tree of 20000 files in 400 directories,
 // and on the directory JACKSTAY_PREFLIGHT_DIR names, if set (an export of
-// this repository, say). Logged, for the report; -v shows it.
+// this repository, say, with a gitfile .git added). Logged, for the report; -v shows it.
 func TestClaudePreflightTime(t *testing.T) {
-	wt := t.TempDir()
+	wt := gitfileWorktree(t)
 	for d := range 400 {
 		dir := filepath.Join(wt, fmt.Sprintf("d%03d", d/20), fmt.Sprintf("e%02d", d%20))
 		mustMkdir(t, dir)
@@ -247,5 +265,21 @@ func TestClaudePreflightTime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// gitfileWorktree is an empty linked worktree: a directory whose .git is
+// a gitfile, as git worktree add makes it.
+func gitfileWorktree(t *testing.T) string {
+	t.Helper()
+	wt := t.TempDir()
+	mustWrite(t, filepath.Join(wt, ".git"), "gitdir: /repo/.git/worktrees/wt\n")
+	return wt
+}
+
+func mustRemove(t *testing.T, name string) {
+	t.Helper()
+	if err := os.RemoveAll(name); err != nil {
+		t.Fatal(err)
 	}
 }

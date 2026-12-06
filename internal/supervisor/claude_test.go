@@ -19,32 +19,42 @@ import (
 
 const claudeSession = "11111111-2222-4333-8444-555555555555"
 
-// claudeSetup makes a repository to work in, a home directory for the
-// agent and a directory holding the stand-in claude (this test binary,
-// linked as "claude"), and returns a claude attempt's spec that names that
-// claude as the run's resolved executable, with that HOME. The run's PATH
-// starts with "." and the repository holds a claude of its own, which must
-// never run: it would leave the file planted. The real claude is never on
-// that PATH.
-func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptSpec, repo, agentHome, planted string) {
+// claudeSetup makes a repository and a linked worktree of it to work in
+// (jackstay's worktrees are linked: their .git is a gitfile), a home
+// directory for the agent and a directory holding the stand-in claude
+// (this test binary, linked as "claude"), and returns a claude attempt's
+// spec that names that claude as the run's resolved executable, with that
+// HOME. The run's PATH starts with "." and the worktree holds a claude of
+// its own, which must never run: it would leave the file planted. The
+// real claude is never on that PATH.
+func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptSpec, work, agentHome, planted string) {
 	t.Helper()
 	repo, bin := t.TempDir(), t.TempDir()
-	// The agent's HOME is a link, as a symlinked home directory would be.
+	work = filepath.Join(t.TempDir(), "wt")
+	// The agent's HOME is a link, as a symlinked home directory would be,
+	// and its ~/.ssh a link too, as a dotfile manager makes it.
 	agentHome = filepath.Join(t.TempDir(), "home-link")
 	if err := os.Symlink(t.TempDir(), agentHome); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
+	if err := os.Symlink(t.TempDir(), filepath.Join(agentHome, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"},
+		{"-C", repo, "worktree", "add", "-q", work}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
 	}
 	if err := os.Symlink(os.Args[0], filepath.Join(bin, runner.ClaudeBin)); err != nil {
 		t.Fatal(err)
 	}
-	spec = agentSpec(t, s, home, repo, `[]`)
+	spec = agentSpec(t, s, home, work, `[]`)
 	spec.Runner, spec.Script, spec.Session, spec.Result, spec.Produces = runner.RunnerClaude, "", claudeSession, nil, nil
 	spec.Context.Repo, spec.Context.RunnerPath = repo, filepath.Join(bin, runner.ClaudeBin)
 	planted = filepath.Join(t.TempDir(), "planted")
-	if err := os.WriteFile(filepath.Join(repo, runner.ClaudeBin), []byte("#!/bin/sh\ntouch '"+planted+"'\nexit 7\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(work, runner.ClaudeBin), []byte("#!/bin/sh\ntouch '"+planted+"'\nexit 7\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	spec.Policy = &engine.AgentPolicy{Access: "write", Network: "off", BudgetUSD: 200, SpentUSD: 0.5}
@@ -52,7 +62,7 @@ func claudeSetup(t *testing.T, s *Supervisor, home string) (spec engine.AttemptS
 	if err := os.WriteFile(envFile(home, agentRef.Run), vars, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return spec, repo, agentHome, planted
+	return spec, work, agentHome, planted
 }
 
 func readJSONFile(t *testing.T, name string, v any) {
@@ -76,7 +86,7 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "planted")
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "planted")
 	s, home := newSupervisor(t)
-	spec, repo, agentHome, planted := claudeSetup(t, s, home)
+	spec, work, agentHome, planted := claudeSetup(t, s, home)
 	var k sink
 	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 		t.Fatal(err)
@@ -108,21 +118,27 @@ func TestClaudeAttemptRuns(t *testing.T) {
 		}
 	}
 	readJSONFile(t, filepath.Join(dir, runner.ClaudeSettingsFile), &settings)
-	common, _ := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	common, _ := filepath.EvalSymlinks(filepath.Join(spec.Context.Repo, ".git"))
 	fs := settings.Sandbox.Filesystem
 	// Every sandbox path is the real one, links resolved, so that a deny
 	// never misses under a linked HOME, data directory or worktree.
-	realRepo, _ := filepath.EvalSymlinks(repo)
+	realWork, _ := filepath.EvalSymlinks(work)
 	realHome, _ := filepath.EvalSymlinks(agentHome)
+	realSSH, _ := filepath.EvalSymlinks(filepath.Join(agentHome, ".ssh"))
 	realData, _ := filepath.EvalSymlinks(home)
 	if realHome == agentHome || realData == home {
 		t.Fatalf("the test's paths are not links: %s, %s", agentHome, home)
 	}
-	if !slices.Contains(fs.DenyWrite, common) || !slices.Contains(fs.DenyWrite, filepath.Join(realRepo, ".claude")) {
-		t.Fatalf("denyWrite %q, want %s and %s/.claude", fs.DenyWrite, common, realRepo)
+	for _, p := range []string{common, filepath.Join(realWork, ".git"), filepath.Join(realWork, ".claude")} {
+		if !slices.Contains(fs.DenyWrite, p) {
+			t.Fatalf("denyWrite %q lacks %s", fs.DenyWrite, p)
+		}
 	}
-	if !slices.Contains(fs.DenyRead, filepath.Join(realHome, ".ssh")) || !slices.Contains(fs.DenyRead, realData) {
-		t.Fatalf("denyRead %q, want %s/.ssh and %s", fs.DenyRead, realHome, realData)
+	// ~/.ssh where it is named and where its link leads.
+	for _, p := range []string{filepath.Join(realHome, ".ssh"), realSSH, realData} {
+		if !slices.Contains(fs.DenyRead, p) {
+			t.Fatalf("denyRead %q lacks %s", fs.DenyRead, p)
+		}
 	}
 	if !slices.Contains(fs.AllowRead, filepath.Join(realHome, ".claude", "shell-snapshots")) {
 		t.Fatalf("allowRead %q", fs.AllowRead)
@@ -138,7 +154,7 @@ func TestClaudeAttemptRuns(t *testing.T) {
 	if !slices.Contains(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1") || !slices.Contains(env, "HOME="+agentHome) {
 		t.Fatalf("env %q", env)
 	}
-	if got := readFile(t, filepath.Join(repo, claudestandin.WorkFile)); got == "" {
+	if got := readFile(t, filepath.Join(work, claudestandin.WorkFile)); got == "" {
 		t.Fatal("the stand-in wrote nothing")
 	}
 
@@ -182,13 +198,13 @@ func TestClaudeAttemptResumes(t *testing.T) {
 // rather than handing the next invocation what it wrote.
 func TestClaudeAttemptRefusesDotClaude(t *testing.T) {
 	s, home := newSupervisor(t)
-	spec, repo, _, _ := claudeSetup(t, s, home)
+	spec, work, _, _ := claudeSetup(t, s, home)
 	spec.Prompt = mustPut(t, s, "Do it.\n"+claudestandin.WriteDotClaudeMarker+"\n")
 	var k sink
 	if err := await(t, result(func() error { return s.StartAttempt(context.Background(), agentRef, spec, &k) }), 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if !exists(filepath.Join(repo, ".claude", "commands", "x.md")) {
+	if !exists(filepath.Join(work, ".claude", "commands", "x.md")) {
 		t.Fatal("the stand-in wrote no .claude")
 	}
 	r, err := s.opt.Blobs.PutBytes([]byte(engine.ResumeText(engine.ResumeInterrupted, agentRef.Run, agentRef.Stage, agentRef.Visit)), "text/plain")

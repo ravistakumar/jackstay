@@ -10,6 +10,8 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The `runner` interface for agent CLIs, and a scripted fake agent for
+  tests (`runner: fake`, run as the hidden `jackstay fake-agent`).
 - `jackstay init [--force] [--check CMD]...` sets up a repository: it
   writes `.jackstay/workflow.yaml`, the built-in default pipeline of the
   design (spec, approve-spec, implement, verify, review, approve-ship,

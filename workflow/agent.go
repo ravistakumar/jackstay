@@ -25,7 +25,7 @@ var (
 	shellKeys      = []string{"allow"}
 	agentStageKeys = []string{"id", "type", "agent", "access", "prompt", "produces", "needs", "session", "network",
 		"budget_usd", "result", "on_result", "on_fail", "max_loops", "timeout"}
-	runners            = []string{RunnerClaude, RunnerCodex}
+	runners            = []string{RunnerClaude, RunnerCodex, RunnerFake}
 	builtins           = []string{BuiltinSpec, BuiltinImplement, BuiltinReview}
 	builtinPromptNames = prefixed(BuiltinPrefix, builtins) // builtin:spec and so on
 )

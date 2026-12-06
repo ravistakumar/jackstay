@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravistakumar/jackstay/cli"
 )
 
 func TestHelpExitsZero(t *testing.T) {
@@ -107,5 +110,21 @@ func TestVersion(t *testing.T) {
 	run([]string{"help"}, &out, &errOut)
 	if !strings.Contains(out.String(), "version") {
 		t.Fatalf("help does not mention version:\n%s", out.String())
+	}
+}
+
+// fake-agent reaches runner.FakeMain (here, its check of the command line,
+// which comes before it reads stdin) and is in neither the usage text nor
+// the CLI's commands.
+func TestFakeAgentHidden(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"fake-agent"}, &out, &errOut); code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "runner: fake agent: --script is required") || out.Len() != 0 {
+		t.Fatalf("stdout %q, stderr %q", out.String(), errOut.String())
+	}
+	if strings.Contains(usage, "fake") || cli.Has("fake-agent") || slices.Contains(cli.Names, "fake-agent") {
+		t.Fatal("fake-agent is listed")
 	}
 }

@@ -262,7 +262,7 @@ object; a `null` in a list is refused.
 | `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
 | `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
 | `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
-| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. `"fake"` is a runner for tests that follows a script instead of running a model, and like the others it cannot run until agent stages land. |
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |

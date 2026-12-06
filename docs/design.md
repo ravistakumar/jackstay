@@ -482,6 +482,14 @@ type Capabilities struct{ PresetSessionID, Resume, PermissionPrompt, NativeSandb
 
 Common events: `SessionBound{ID, Model, Version}`, `Message`, `ToolCall`, `ToolResult`, `Usage{In, Out, CacheRead, CacheWrite, CostUSD, Cumulative}`, `TurnEnded{ok|limit|budget|auth|transient|error|resume_unavailable}`, `Warning`, `Raw`. Reattach rebuilds decoder state by replaying from offset 0 to the journaled offset without emitting.
 
+As built (package `runner`, M2 task 2), where it differs from the sketch above:
+
+- The sketch's open types are `Policy{Access, Network string; Shell []string; BudgetUSD workflow.USD}`, `Probe{Path, Version, Auth string; Installed bool}` and `Exit{Code int; Signal string; Error string}`. `Exit` is the decoder's view of the shim's `exit.json`: `runner` does not import the shim, and the engine converts. `Turn.Hermetic` is reserved for the adapters' isolation mode; nothing reads it yet.
+- The events are one `Event` struct with a `Kind` (`session_bound`, `message`, `tool_call`, `tool_result`, `usage`, `turn_ended`, `warning`, `raw`) and the fields of each kind, rather than a type per event, so that the engine can journal any event as JSON and read it back without loss. The session ID is `Session` (not `ID`); `Usage` is a nested object whose `CostUSD` is a float, since an invocation can cost a fraction of a cent; `turn_ended` carries `Reason`, for `limit` an optional `ResetAt`, and a `Text` explanation; `raw` keeps at most 4 KiB of the line, as valid UTF-8, plus the line's whole length.
+- Every event carries `Offset`, the byte offset just past the newline of the line that produced it; `Decode`'s `off` is that offset. Only whole lines are decoded: `Replay(d, data, upTo)` feeds the whole lines that end at or before `upTo` and leaves a partial last line for later.
+- `Finish` returns the `turn_ended` a stream did not write, if any (for the fake agent: `ok` after a clean exit, otherwise `error`).
+- The fake runner's argv is `<exe> fake-agent --script <attempt>/fake-script.json`, plus `--session <id>` for a new session or `--resume <id>`: the sketch had no way to hand a preset session to the fake agent, which reports it first, as `session_bound`.
+
 ## G. Agent command lines (confirmed by the M2 spikes, 2026-12-05: Claude Code 2.1.326, Codex CLI 0.167.0)
 
 Both run with the run's captured environment only. The desktop and IDE hosts of these CLIs export dozens of `CLAUDE_*`/`ANTHROPIC_*` variables (an API proxy, the account, a messaging socket); inherited, they would make the child part of that host session, so they are never in the allow-list.

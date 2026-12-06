@@ -14,6 +14,7 @@ import (
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // version is the jackstay version, recorded by the daemon in the ledger. A
@@ -76,6 +77,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return daemon.Main(buildVersion(), stderr)
+	case "fake-agent":
+		// The scripted fake agent of tests (package runner). Hidden: not
+		// in the usage text.
+		return runner.FakeMain(args[1:], os.Stdin, stdout, stderr)
 	}
 	if cli.Has(args[0]) {
 		env, err := cli.FromOS(os.Stdin, stdout, stderr)

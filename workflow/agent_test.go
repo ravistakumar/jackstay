@@ -528,3 +528,16 @@ func TestValidAgentWorkflowsParse(t *testing.T) {
 		})
 	}
 }
+
+// The fake runner, a test stand-in, is a runner like the others, as runner
+// or as fallback.
+func TestFakeRunnerAccepted(t *testing.T) {
+	doc := top(`"agents": {"t": {"runner": "fake"}, "u": {"runner": "claude", "fallback": "fake"}}`)
+	wf, err := Parse("w.json", []byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wf.Agents["t"].Runner != RunnerFake || wf.Agents["u"].Fallback != RunnerFake || RunnerFake != "fake" {
+		t.Fatalf("agents = %+v", wf.Agents)
+	}
+}

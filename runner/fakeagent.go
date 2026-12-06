@@ -1,0 +1,246 @@
+package runner
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// crashSelf kills the fake agent with SIGKILL. Tests that run FakeMain in
+// process replace it.
+var crashSelf = func() { syscall.Kill(os.Getpid(), syscall.SIGKILL) }
+
+// waitFilePoll is how often a wait_file step looks for its file.
+const waitFilePoll = 20 * time.Millisecond
+
+// errUsage marks errors in the command line, which flag reports itself.
+var errUsage = errors.New("runner: fake agent: bad usage")
+
+// FakeMain runs the fake agent, `jackstay fake-agent --script FILE
+// [--session ID | --resume ID]`, and returns its exit code. It reads the
+// prompt on stdin to the end (nil or /dev/null is fine), reports the session
+// given by --session or --resume as a session_bound event, then follows the
+// script: a JSON list of steps, each an object with one key.
+//
+//	{"emit": {...}}            write the event (an object) as one line of the stream
+//	{"emit_raw": "text"}       write text, which must not hold a newline, as one line
+//	{"sleep": "200ms"}         wait that long
+//	{"wait_file": "path"}      wait until the file exists, looking every 20 ms
+//	{"write_file": {"path": "p", "content": "c"}}
+//	                           write a file, making its directories
+//	{"exit": 3}                exit with that code (0 to 255)
+//	{"crash": true}            kill itself with SIGKILL
+//
+// Relative paths are relative to the working directory: this is how a fake
+// agent edits code. The stream goes to stdout, an event per line, as the
+// fake runner's decoder reads it. After the last step the agent exits 0.
+// Its own errors, such as a bad script or a step that fails, go to stderr
+// and exit 2; the whole script is checked before any step runs. Steps that
+// call jackstay's tools are not there yet: an unknown step, "tool"
+// included, is an error.
+func FakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	code, err := fakeMain(args, stdin, stdout, stderr)
+	if err != nil {
+		if !errors.Is(err, errUsage) {
+			fmt.Fprintln(stderr, err)
+		}
+		return 2
+	}
+	return code
+}
+
+func fakeMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	fs := flag.NewFlagSet("jackstay fake-agent", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	script := fs.String("script", "", "the script to follow")
+	session := fs.String("session", "", "the new session's ID")
+	resume := fs.String("resume", "", "the ID of the session to resume")
+	if err := fs.Parse(args); err != nil {
+		return 0, errUsage
+	}
+	switch {
+	case fs.NArg() > 0:
+		return 0, fmt.Errorf("runner: fake agent: unexpected argument %q", fs.Arg(0))
+	case *script == "":
+		return 0, errors.New("runner: fake agent: --script is required")
+	case *session != "" && *resume != "":
+		return 0, errors.New("runner: fake agent: --session and --resume cannot both be given")
+	}
+	b, err := os.ReadFile(*script)
+	if err != nil {
+		return 0, fmt.Errorf("runner: fake agent: reading the script: %w", err)
+	}
+	steps, err := parseScript(b)
+	if err != nil {
+		return 0, err
+	}
+	if stdin != nil {
+		if _, err := io.Copy(io.Discard, stdin); err != nil {
+			return 0, fmt.Errorf("runner: fake agent: reading the prompt: %w", err)
+		}
+	}
+	if id := *session + *resume; id != "" {
+		line, _ := json.Marshal(struct {
+			Kind    string `json:"kind"`
+			Session string `json:"session"`
+		}{KindSessionBound, id})
+		if err := writeLine(stdout, line); err != nil {
+			return 0, fmt.Errorf("runner: fake agent: %w", err)
+		}
+	}
+	for i, s := range steps {
+		code, done, err := s.run(stdout)
+		if err != nil {
+			return 0, fmt.Errorf("runner: fake agent: step %d: %w", i+1, err)
+		}
+		if done {
+			return code, nil
+		}
+	}
+	return 0, nil
+}
+
+// Step kinds of a fake agent's script.
+const (
+	stepEmit      = "emit"
+	stepEmitRaw   = "emit_raw"
+	stepSleep     = "sleep"
+	stepWaitFile  = "wait_file"
+	stepWriteFile = "write_file"
+	stepExit      = "exit"
+	stepCrash     = "crash"
+)
+
+// fakeStep is one checked step of a script; kind says which fields count.
+type fakeStep struct {
+	kind    string
+	line    []byte        // emit, emit_raw
+	dur     time.Duration // sleep
+	path    string        // wait_file, write_file
+	content string        // write_file
+	code    int           // exit
+}
+
+// parseScript checks a whole script and returns its steps.
+func parseScript(b []byte) ([]fakeStep, error) {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil || raw == nil {
+		return nil, errors.New("runner: fake agent: the script must be a JSON list of steps")
+	}
+	steps := make([]fakeStep, len(raw))
+	for i, r := range raw {
+		s, err := parseStep(r)
+		if err != nil {
+			return nil, fmt.Errorf("runner: fake agent: step %d: %w", i+1, err)
+		}
+		steps[i] = s
+	}
+	return steps, nil
+}
+
+func parseStep(r json.RawMessage) (fakeStep, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(r, &m); err != nil || len(m) != 1 {
+		return fakeStep{}, errors.New("a step must be an object with one key")
+	}
+	var s fakeStep
+	var v json.RawMessage
+	for k, val := range m { // the only key
+		s.kind, v = k, val
+	}
+	switch s.kind {
+	case stepEmit:
+		var obj map[string]json.RawMessage
+		var b bytes.Buffer
+		if json.Unmarshal(v, &obj) != nil || obj == nil || json.Compact(&b, v) != nil {
+			return s, errors.New("emit must be a JSON object")
+		}
+		s.line = b.Bytes()
+	case stepEmitRaw:
+		var text string
+		if json.Unmarshal(v, &text) != nil || strings.Contains(text, "\n") {
+			return s, errors.New("emit_raw must be a string without newlines")
+		}
+		s.line = []byte(text)
+	case stepSleep:
+		var d string
+		var err error
+		if json.Unmarshal(v, &d) == nil {
+			s.dur, err = time.ParseDuration(d)
+		}
+		if d == "" || err != nil || s.dur < 0 {
+			return s, errors.New(`sleep must be a duration such as "200ms"`)
+		}
+	case stepWaitFile:
+		if json.Unmarshal(v, &s.path) != nil || s.path == "" {
+			return s, errors.New("wait_file must be a path")
+		}
+	case stepWriteFile:
+		var w struct{ Path, Content string }
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&w) != nil || w.Path == "" {
+			return s, errors.New(`write_file must be {"path": ..., "content": ...} with a path`)
+		}
+		s.path, s.content = w.Path, w.Content
+	case stepExit:
+		if json.Unmarshal(v, &s.code) != nil || s.code < 0 || s.code > 255 {
+			return s, errors.New("exit must be an integer from 0 to 255")
+		}
+	case stepCrash:
+		var crash bool
+		if json.Unmarshal(v, &crash) != nil || !crash {
+			return s, errors.New("crash must be true")
+		}
+	default:
+		return s, fmt.Errorf("unknown step %q", s.kind)
+	}
+	return s, nil
+}
+
+// run does the step. done reports that the agent is to exit with code.
+func (s fakeStep) run(stdout io.Writer) (code int, done bool, err error) {
+	switch s.kind {
+	case stepEmit, stepEmitRaw:
+		return 0, false, writeLine(stdout, s.line)
+	case stepSleep:
+		time.Sleep(s.dur)
+	case stepWaitFile:
+		for {
+			if _, err := os.Stat(s.path); err == nil {
+				break
+			}
+			time.Sleep(waitFilePoll)
+		}
+	case stepWriteFile:
+		if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+			return 0, false, fmt.Errorf("write_file: %w", err)
+		}
+		if err := os.WriteFile(s.path, []byte(s.content), 0o644); err != nil {
+			return 0, false, fmt.Errorf("write_file: %w", err)
+		}
+	case stepExit:
+		return s.code, true, nil
+	case stepCrash:
+		crashSelf()
+		return 128 + int(syscall.SIGKILL), true, nil
+	}
+	return 0, false, nil
+}
+
+// writeLine writes line and a newline to w in one write, so that a line is
+// never split by a crash between two writes.
+func writeLine(w io.Writer, line []byte) error {
+	if _, err := w.Write(append(line[:len(line):len(line)], '\n')); err != nil {
+		return fmt.Errorf("writing the stream: %w", err)
+	}
+	return nil
+}

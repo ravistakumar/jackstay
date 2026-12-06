@@ -25,6 +25,9 @@ const (
 	RunnerClaude = "claude"
 	// RunnerCodex is the Codex CLI.
 	RunnerCodex = "codex"
+	// RunnerFake is jackstay's scripted fake agent (package runner), a
+	// stand-in for tests that drives a script instead of a model.
+	RunnerFake = "fake"
 )
 
 // Access levels of an agent stage: what the agent may change.

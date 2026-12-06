@@ -831,14 +831,19 @@ bound a Codex stage with its `timeout`.
 **How a turn ends** is read from the turn's last `turn.completed`,
 `turn.failed` or `error` line, not from the exit status: success; a
 usage limit (`You've hit your usage limit…`: the run waits until the time
-in `Try again at …` when the message has one, read in the daemon's time
-zone, else 15 minutes, doubling); a login problem (`auth`: the run fails,
+in `Try again at …` when the message has one, read in the run's time
+zone (the `TZ` captured when the run started, as Codex itself reads it;
+the machine's zone when there was none), else 15 minutes, doubling); a login problem (`auth`: the run fails,
 and waits for you to `codex login` and `jackstay retry`); a network or
 API failure after Codex's own retries (resumed); or an error. A turn that
 was interrupted or killed prints none of these and is resumed as a crash
 is. What Codex and the tools it runs print on standard error (on macOS,
-`xcodebuild` and `xcrun` noise) is never read as a failure; it is in the
-attempt's `stderr.log`. *Untested live:* the usage-limit and login
+`xcodebuild` and `xcrun` noise) does not decide how a turn ended once its
+thread has started; it is in the attempt's `stderr.log`. Standard error
+is read only when Codex exits with a failure before any thread started,
+for the two things it says there alone: that it has no such thread to
+resume (`resume_unavailable`, and a new session follows) and that it is
+not logged in (`auth`). *Untested live:* the usage-limit and login
 messages are taken from the binary, not from a recorded failure, and the
 reset time's format and zone with them.
 
@@ -904,8 +909,10 @@ would:
 ```
 
 Other steps are `{"sleep": "200ms"}`, `{"exit": 3}`, `{"crash": true}`,
-`{"emit": {...}}` (an event of the agent's stream) and `{"wait_file":
-"path"}`. A stage whose agent completes `failed` fails, and goes to its
+`{"emit": {...}}` (an event of the agent's stream), `{"wait_file":
+"path"}` and `{"spawn": "shell command"}` (a process left running in a
+session of its own, as a background tool would be: it keeps the attempt
+held, see the straggler gate under [decide](#decide)). A stage whose agent completes `failed` fails, and goes to its
 `on_fail` stage or fails the run; one that completes `blocked` asks a
 person (see "Questions, results and budgets" below). An agent that stops
 without completing, exits non-zero, crashes or is lost is resumed instead
@@ -1106,9 +1113,11 @@ Commands:
   log [--raw] <run>                                          print a run's journal
   verify [--repo DIR] [--ref REF] [run]                      check the journals, blobs and commits
   cancel <run> [--reason TEXT]                               cancel a run
-  retry <run> [--stage STAGE]                                retry a failed run
+  retry [--fresh] <run> [stage]                              retry a failed run
+  clean [--all] [--force] [--dry-run] [run...]               remove the worktrees, refs and merged branches of runs that have ended
   up                                                         start the daemon
   down                                                       stop the daemon and keep it stopped
+  doctor [--json]                                            check git, the data dir, the agent CLIs and this repository's workflow
   version                                                    print the version
 
 Run by jackstay itself:
@@ -1622,20 +1631,30 @@ reason not today
  ■ soak.1         command  cancelled exit 143  7.3s
 ```
 
-Gates still open when a run is cancelled close as `superseded`.
+Gates still open when a run is cancelled close as `superseded`, but for
+a straggler gate: a cancel waits until nothing a step started still runs,
+and if a process a stopped step started holds the attempt open (it put
+itself in a session of its own), a straggler gate opens at once. Stop the
+process and `jackstay decide <gate> recheck`, or `fail` to give the
+attempt up (the process may go on changing the worktree); the run is then
+cancelled.
 
 ### retry
 
 ```
-jackstay retry <run> [--stage STAGE]
+jackstay retry [--fresh] <run> [stage]
 ```
 
-Starts a failed run again: from the stage that failed, or from `STAGE`.
-The worktree is kept as it is. An agent stage continues its session from
-its previous visit, told that the run was retried (unless it says
-`session: fresh`, or its runner cannot resume). A retry uses the workflow and environment
-captured when the run started: edits to the workflow file, or to your shell,
-since then do not apply. To use them, start a new run.
+Starts a failed run again: from the stage that failed, or from `stage`
+(also `--stage STAGE`), which must not come after it. A retry uses the
+workflow and environment captured when the run started: edits to the
+workflow file, or to your shell, since then do not apply. To use them,
+start a new run.
+
+Without `--fresh` the worktree is kept as the failed attempt left it. An
+agent stage continues its session from its previous visit, told that the
+run was retried (unless it says `session: fresh`, or its runner cannot
+resume).
 
 ```
 $ jackstay status run_01m94zzdyc8fttry7xm91t8nqm
@@ -1644,13 +1663,54 @@ status failed
 reason check.1 failed (exit)
 …
  ✖ check.1        command  failed    exit 1  17ms
-$ jackstay retry run_01m94zzdyc8fttry7xm91t8nqm --stage check
+$ jackstay retry run_01m94zzdyc8fttry7xm91t8nqm check
 retried run_01m94zzdyc8fttry7xm91t8nqm
 $ jackstay status run_01m94zzdyc8fttry7xm91t8nqm
 …
  ✖ check.1        command  failed    exit 1  17ms
  ✔ check.2        command  succeeded exit 0  16ms  commit 44103b5
 ```
+
+With `--fresh` the stage starts over from a clean tree. jackstay first
+keeps what the failed attempt left as a commit under
+`refs/jackstay/<run>/failed/<attempt>`, then resets the worktree and the
+run's branch to where the stage starts (the run's last stage commit) and
+removes untracked files (ignored files stay), and only then enters the stage. An agent stage
+starts a new session, with the stage's prompt, the run's notes and
+artifacts, and feedback that names the failure, the snapshot ref and the
+commit it was reset to. Each step is journaled before it is done, so a
+daemon that dies between the snapshot and the reset keeps the snapshot
+and finishes the reset when it restarts.
+
+```
+$ jackstay status run_01m96d0zxatnmd7pyk89qa35m1
+run run_01m96d0zxatnmd7pyk89qa35m1
+status failed
+reason build.1 failed (exit)
+…
+ ✖ build.1        command  failed    exit 1  14ms
+$ jackstay retry --fresh run_01m96d0zxatnmd7pyk89qa35m1
+retried run_01m96d0zxatnmd7pyk89qa35m1 (fresh)
+$ jackstay status run_01m96d0zxatnmd7pyk89qa35m1
+…
+ ✖ build.1        command  failed    exit 1  14ms
+ ✔ build.2        command  succeeded exit 0  17ms  commit bca647f
+$ git for-each-ref refs/jackstay
+df56f2fa45358f2ddd08340900dbc7287ffc8ac0 commit	refs/jackstay/run_01m96d0zxatnmd7pyk89qa35m1/failed/build.1.a1
+$ git show --stat --format=%s refs/jackstay/run_01m96d0zxatnmd7pyk89qa35m1/failed/build.1.a1
+jackstay: snapshot of failed attempt build.1.a1
+
+ half.txt | 1 +
+ 1 file changed, 1 insertion(+)
+```
+
+`--fresh` needs a stage to have been entered: a run that failed making
+its worktree has nothing to reset (retry it without `--fresh`).
+
+A retry, fresh or not, is refused while a process the failed run started
+still holds one of its attempts open (its `child.lock`): it could still
+change the worktree. The refusal names the lock and the `lsof` command
+that finds the process; stop it and retry.
 
 A run that is over cannot be retried:
 
@@ -1659,6 +1719,59 @@ $ jackstay retry run_01m94zzdyc8fttry7xm91t8nqm
 jackstay retry: refused: run run_01m94zzdyc8fttry7xm91t8nqm is over (run_sealed)
 [exit 3]
 ```
+
+### clean
+
+```
+jackstay clean [--all] [--force] [--dry-run] [run...]
+```
+
+Removes what runs that have ended left in your repository: the run's
+worktree (`git worktree remove`), its refs under
+`refs/jackstay/<run>/` (the snapshots `retry --fresh` keeps), and its
+branch if it is merged into the repository's `HEAD`. `--force` deletes an
+unmerged branch too. A run that completed or was cancelled can be
+cleaned, and one that failed and rests; a run that is still going is
+refused by name, as is a failed run while a process it started still
+holds one of its attempts open. `--all` takes every run in the data
+directory and skips, saying so, those it may not touch. `--dry-run` says
+what would be done and does nothing.
+
+```
+$ jackstay clean --dry-run 35m1
+run_01m96d0zxatnmd7pyk89qa35m1: would remove the worktree /Users/you/.jackstay/worktrees/run_01m96d0zxatnmd7pyk89qa35m1
+run_01m96d0zxatnmd7pyk89qa35m1: would delete 1 ref under refs/jackstay/run_01m96d0zxatnmd7pyk89qa35m1/
+run_01m96d0zxatnmd7pyk89qa35m1: would keep the branch jackstay/build-it-35m1: it is not merged into /Users/you/src/greet's HEAD (--force deletes it)
+$ jackstay clean 35m1
+run_01m96d0zxatnmd7pyk89qa35m1: removed the worktree /Users/you/.jackstay/worktrees/run_01m96d0zxatnmd7pyk89qa35m1
+run_01m96d0zxatnmd7pyk89qa35m1: deleted 1 ref under refs/jackstay/run_01m96d0zxatnmd7pyk89qa35m1/
+run_01m96d0zxatnmd7pyk89qa35m1: kept the branch jackstay/build-it-35m1: it is not merged into /Users/you/src/greet's HEAD (--force deletes it)
+$ jackstay clean 35m1
+run_01m96d0zxatnmd7pyk89qa35m1: nothing to clean but the branch jackstay/build-it-35m1, which is not merged into /Users/you/src/greet's HEAD (--force deletes it)
+$ jackstay clean --force 35m1
+run_01m96d0zxatnmd7pyk89qa35m1: deleted the branch jackstay/build-it-35m1
+```
+
+Cleaning twice does no harm. Clean never touches the data directory's
+record: the run's journal, the ledger and the stored blobs stay, and
+nothing is written to them. `jackstay verify` still checks the run; once
+its branch is deleted and git has dropped its commits, it reports them as
+not checked rather than as missing:
+
+```
+$ jackstay verify 35m1
+ledger.log ok  3 records
+run_01m96d0zxatnmd7pyk89qa35m1 note branch jackstay/build-it-35m1 not found in /Users/you/src/greet: its commits were not walked
+run_01m96d0zxatnmd7pyk89qa35m1 ok  22 records, 0 anchors, sealed, 4 blobs, 1 commit
+```
+
+A worktree whose git registration was changed by hand (it now points
+elsewhere) is reported and left alone; `--force` removes the directory,
+since it is jackstay's own (`<data dir>/worktrees/<run>`), and prunes the
+registration. If the repository itself is gone, only `--force` removes the
+worktree directory. Clean takes a lock per repository, which the daemon
+also takes to make a worktree, so the two never change the repository's
+worktrees at once.
 
 ### up, down
 
@@ -1680,6 +1793,48 @@ daemon running (pid 76694), started
 $ jackstay up
 daemon running (pid 76694), already running
 ```
+
+### doctor
+
+```
+jackstay doctor [--json]
+```
+
+Checks what jackstay needs, and only reads: it starts no agent and no
+daemon. It looks at git (2.40 or later), the data directory (writable,
+not under a temporary directory that the system may empty, its lock, and
+a `daemon.err` a failed start left), `claude` and `codex` (found on your
+`PATH`, with `--version` against the range jackstay is tested with), and,
+inside a repository, the workflow (yours, or the built-in default with
+the checks it detects), the runner each agent would use, and whether any
+file in `HEAD` is one an agent stage refuses to launch beside (the same
+check runs again on the run's worktree at each launch). Logins are not
+checked: that would start an agent session. It exits 1 if any line is
+`fail`; `warn` and `info` lines are for you to read. `--json` prints the
+lines as a JSON list.
+
+```
+$ jackstay doctor
+ok    jackstay           jackstay v0.0.0-20261206192343-468a48a699d2 (go1.27.0 darwin/arm64)
+ok    git                git 2.54 (2.40 or later is needed)
+ok    data dir           /Users/you/.jackstay does not exist yet; the first command makes it
+ok    daemon             not running (any command that needs it starts it)
+ok    claude             /Users/you/.local/bin/claude 2.1.326, in the tested range 2.1.x (tested with 2.1.326)
+ok    codex              /opt/homebrew/bin/codex 0.167.0, in the tested range 0.167.x (tested with 0.167.0)
+info  logins             logins are not checked: that would start an agent session; a stage that finds an agent logged out fails and asks you to log in
+ok    repository         /Users/you/src/greet
+ok    workflow           none: the built-in default, with the checks detected (go): go build ./..., go test ./...
+ok    agent builder      runs claude
+ok    agent reviewer     runs codex
+ok    worktree (claude)  HEAD's files hold nothing claude stages refuse (a run's worktree is checked again at each launch)
+ok    worktree (codex)   HEAD's files hold nothing codex stages refuse (a run's worktree is checked again at each launch)
+info  CLAUDE.md          Claude stages load no setting source (--setting-sources=), so CLAUDE.md files in the repository and the directories above it are not read; put what agents need in the stage prompts
+ok    home secrets       the secret directories under /Users/you are walked in full; agent shells are denied them and where their links lead
+```
+
+A failing line is followed by a `fix:` line that says what to do. Text
+that comes from outside jackstay (a version string, a path) is printed
+through the same filter as journal text, on a terminal or not.
 
 ### version
 
@@ -1712,7 +1867,8 @@ themselves and work with the daemon stopped.
 | A step's shim (killed, or the machine rebooted) | The step's attempt is lost. A command stage (idempotent by default) runs again. A stage marked `"idempotent": false` opens an ambiguous gate and waits for `jackstay decide`. If the step itself is still running, jackstay waits for it to end first. |
 | A write to the journal fails (disk full, permissions) | The daemon stops rather than continue without a record. Running steps keep going; the next daemon picks them up. |
 | The daemon, while an agent works, or with a tool call not yet answered, or with the agent waiting for your answer | The agent keeps working; its tool calls wait in its spool. The next daemon answers them from the journal, each once, and keeps any open question open. Nothing is asked or run twice. |
-| A step's child exited, but a process it started still holds the attempt | jackstay waits for it, since nothing may run in the worktree beside it. Past the stage's timeout a straggler gate asks you to stop it (`recheck`) or give up (`fail`). |
+| A step's child exited, but a process it started still holds the attempt | jackstay waits for it, since nothing may run in the worktree beside it. Past the stage's timeout (at once while the run is cancelling) a straggler gate asks you to stop it (`recheck`) or give up (`fail`). |
+| A step's shim, while a process the step started still holds the attempt | The same: the attempt is held (its exit is unknown), and past the timeout the straggler gate opens. Once nothing holds it, the attempt is lost and handled as in the row above. |
 | A torn last line in a journal (power loss mid-write) | Cut off on the next start, kept aside, and the repair is recorded in the ledger. Any other damage is reported by name and nothing is changed. |
 
 The [crash demo](../examples/crash-demo/README.md) shows the first row end
@@ -1734,19 +1890,28 @@ runs/<run>/attempts/<s>.<v>.<n>/ each attempt's output (stdout.log, stderr.log) 
                                  attempt test.2.a1 is in attempts/test.2.1/
 blobs/                           stored content: workflows, outputs, gate patches
 worktrees/<run>/                 the run's working copy
+locks/                           one lock per repository, taken to change its worktrees
+tmp/git/                         private git directories of harness git, swept when the daemon starts
 ```
 
-There is no `jackstay clean` yet (M2). To remove everything, stop the
-daemon, delete the data directory, then let git forget the worktrees and
-delete the branches you no longer want:
+In your repository a run has its branch (`jackstay/<intent>-<id>`), a
+registered worktree, and, after `retry --fresh`, refs under
+`refs/jackstay/<run>/`. [`jackstay clean`](#clean) removes those for runs
+that have ended, and keeps the record.
+
+To remove the record too, clean the runs first (so no worktree is left
+registered in a repository), stop the daemon, and delete the data
+directory:
 
 ```sh
+jackstay clean --all                                 # add --force to delete unmerged branches too
 jackstay down
 rm -rf "${JACKSTAY_HOME:-$HOME/.jackstay}"
-git worktree prune                                   # in each repository you used
-git branch --list 'jackstay/*'                       # review, then delete what you do not need:
-git branch -D jackstay/make-greet-excited-s5pk
 ```
+
+If the data directory is already gone, `git worktree prune` in each
+repository you used forgets the worktrees, and `git branch --list
+'jackstay/*'` shows the branches to review and delete.
 
 Deleting the data directory deletes the audit record. Keep it if you may
 need to show what happened.
@@ -1799,7 +1964,7 @@ second one refuses to start.
 changed the run's branch (a commit or reset in its worktree) after a gate
 showed it, so the approval no longer matched. Look at the branch, then
 retry from a stage before the gate, so the gate opens again on what the
-branch holds now: `jackstay retry <run> --stage <stage>`.
+branch holds now: `jackstay retry <run> <stage>`.
 
 **A background process started by a step outlives it.** A process that
 puts itself in a new session (`setsid`, a daemonising server) and closes
@@ -1818,7 +1983,6 @@ Stated plainly, so you do not go looking:
 - **A budget for a Codex stage.** Codex reports no cost, so `budget_usd`
   is not enforced for a stage it runs; budgets the harness enforces by
   itself are milestone 3.
-- `doctor`, `clean` and `retry --fresh` (M2).
 - **`workspace.root: "sibling"` and `workspace.setup`** (refused until M2).
 - **Signed checkpoints and approvals, budgets, evidence export** (M3).
   Locally the journal is tamper-evident, not tamper-proof: someone who can

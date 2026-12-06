@@ -226,7 +226,12 @@ written so that others can build independent verifiers.
   - recovery when the daemon dies during an agent's turn, with a tool
     call unanswered, or while a question waits for you.
 - A gate that asks you to stop a process a step left running past the
-  stage's timeout.
+  stage's timeout, or when you cancel the run.
+- `jackstay doctor`, which checks your setup without starting an agent.
+- `jackstay clean`, which removes a finished run's worktree, refs and
+  merged branch, and keeps the record.
+- `jackstay retry --fresh`, which keeps the failed tree under a ref and
+  starts the stage again from a clean one.
 - The Claude Code runner (`runner: claude`): command line, sandbox
   settings per `access`, and decoding of its output. It is tested against
   recorded transcripts and a stand-in program only.
@@ -243,7 +248,6 @@ written so that others can build independent verifiers.
   a real agent trying to read them.
 - A budget for a Codex stage: Codex reports tokens but no cost, so
   `budget_usd` is not enforced there (the run says so).
-- `jackstay doctor`, `clean` and `retry --fresh`.
 - Release binaries.
 
 Platforms: macOS and Linux (git 2.40 or later). Development happens on

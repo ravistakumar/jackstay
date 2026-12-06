@@ -10,6 +10,46 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `jackstay doctor [--json]`: checks git, the data directory, the daemon,
+  `claude` and `codex` (found and `--version` in the tested range), and,
+  in a repository, the workflow a run would use, each agent's runner,
+  `HEAD`'s files against the agent worktree checks, and the home secrets
+  walk. It starts no daemon and no agent session; it exits 1 on a `fail`
+  line, each of which has a `fix:` line.
+- `jackstay clean [--all] [--force] [--dry-run] [run...]`: removes the
+  worktree, the `refs/jackstay/<run>/` refs and, if merged into `HEAD` (or
+  with `--force`), the branch of runs that completed, were cancelled, or
+  failed and rest. It refuses a live run, or a failed one a process still
+  holds, and records nothing: the journal, the ledger and the blobs stay,
+  and `verify` still passes once git has dropped the branch's commits. A
+  per-repository lock keeps it from racing a worktree being added. Safe to
+  run twice; a clean killed midway is finished by the next (new failpoint
+  `clean.before_branch_delete`).
+- `jackstay retry --fresh <run> [stage]`: keeps the failed tree as
+  `refs/jackstay/<run>/failed/<attempt>`, resets the worktree and branch to
+  where the stage starts, and enters it with a new agent session whose
+  feedback names the failure, the snapshot and the reset. The stage may
+  now be given as a second argument (`--stage` still works). A retry is
+  refused while a process the failed run started still holds an attempt.
+- A straggler gate now opens at once while a run is cancelling (before, a
+  cancel waited for the process with no way out): `fail` gives the
+  attempt up and the run is cancelled. A shim that dies while a process
+  its step started still holds the attempt is reported as held too
+  (`attempt.held` `shim_died`), so the straggler gate covers it.
+- Fixed: `jackstay attach` panicked when the journal it followed was
+  removed or replaced; it now says so and exits.
+- Fixed: a Codex usage limit's reset time (`Try again at …`) is read in
+  the run's time zone (its captured `TZ`), as Codex prints it, not the
+  daemon's.
+- Fixed: `warnings.json` was read for command attempts too; only agent
+  attempts have one.
+- Tests: the agent stand-ins and the `git` the tests run no longer share
+  a `PATH` directory with a real `claude` or `codex`; a test binary
+  started with an argument it does not know exits instead of running the
+  suite again; the e2e test of a daemon dying during a usage-limit wait no
+  longer skips (a second daemon runs with its clock past the reset); a
+  tool call spooled while the daemon is down is checked to be answered
+  once.
 - `jackstay run` in a repository with no workflow file runs the built-in
   default pipeline (spec, approve, implement, verify, review, approve,
   ship) with the checks it detects and the built-in prompts, and says so

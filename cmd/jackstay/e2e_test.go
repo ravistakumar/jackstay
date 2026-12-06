@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravistakumar/jackstay/daemon"
+	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
 )
@@ -26,6 +28,13 @@ func TestMain(m *testing.M) {
 	// a run whose environment lacks the guard must not get a test binary
 	// that runs the tests in an agent's worktree.
 	if os.Getenv(envE2E) == "1" || len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
+		// A daemon waits a second and a half before resuming a failed
+		// agent the first time (long enough for status to show the wait),
+		// a tenth after that, and as long for a usage limit.
+		daemon.TestRetryPolicy = engine.RetryPolicy{
+			Backoff:   []time.Duration{1500 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
+			LimitWait: 100 * time.Millisecond, LimitMax: 400 * time.Millisecond,
+		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	gitHome, err := os.MkdirTemp("", "jackstay-e2e-")

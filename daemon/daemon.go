@@ -48,6 +48,9 @@ type Options struct {
 	Now func() time.Time
 	// Logf logs; log.Printf if nil.
 	Logf func(string, ...any)
+	// Retry is the engine's wait before the next attempt of an agent stage
+	// (engine.Options.Retry); the defaults if zero. Tests shorten it.
+	Retry engine.RetryPolicy
 
 	// ownerUID, if not zero, stands in for os.Getuid as the only user whose
 	// command files are acted on. Tests only.
@@ -180,8 +183,14 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 		Now:        opt.Now,
 		Logf:       opt.Logf,
 		Blobs:      blobs,
+		Retry:      opt.Retry,
 	})
 }
+
+// TestRetryPolicy is the retry policy Main gives the daemon. It is the
+// defaults (zero) except in a test binary that re-executes itself as the
+// daemon, which shortens the waits; nothing else sets it.
+var TestRetryPolicy engine.RetryPolicy
 
 // afterIdle, if set, runs once the daemon has decided to stop for
 // idleness, before it closes. Tests use it.
@@ -334,7 +343,7 @@ func Main(version string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf})
+	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: TestRetryPolicy})
 	switch {
 	case errors.Is(err, journal.ErrLocked):
 		_, info, _ := journal.ProbeLock(home)

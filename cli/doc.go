@@ -13,6 +13,15 @@
 // markers, as the design says the next command does; `down` writes
 // `stopped` instead.
 //
+// status, show and attach also look at the attempt directories of attempts
+// the journal calls live. An attempt whose exit.json exists, whose shim has
+// gone and whose child.lock a process still holds (one that left the child's
+// process group and kept the inherited descriptor) is not journaled as ended
+// and nothing can stop that process but you: they print that the attempt
+// exited and is waiting for it, and the lsof command that finds it, and
+// --json adds waiting_on_child_lock and child_lock. The lock is only probed,
+// never taken from its owner.
+//
 // Exit codes: 0 ok, 1 error, 2 usage, 3 refused (inside an agent session,
 // or the daemon rejected the command).
 //

@@ -48,6 +48,11 @@ type attemptJSON struct {
 	// StdoutProblem says why the tail is not shown: the blob is missing
 	// (deleted, perhaps because it leaked a secret) or does not match.
 	StdoutProblem string `json:"stdout_problem,omitempty"`
+	// WaitingOnChildLock and ChildLock are as in statusJSON, for this
+	// attempt.
+	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
+	ChildLock          string `json:"child_lock,omitempty"`
+	wait               *childLockWait
 }
 
 // showCmd is `jackstay show`.
@@ -62,7 +67,7 @@ func showCmd(c *cmd, args []string) int {
 	if v == nil {
 		return c.fail("%v", err)
 	}
-	j := showJSON{statusJSON: summary(v, err), Attempts: []attemptJSON{}}
+	j := showJSON{statusJSON: summary(c.env.Home, v, err), Attempts: []attemptJSON{}}
 	blobs := blob.New(c.env.Home)
 	for _, a := range attemptsInOrder(v.State) {
 		x := attemptJSON{ID: a.ID, Stage: a.Stage, Visit: a.Visit, N: a.N, Status: string(a.Status), Code: a.Code,
@@ -77,6 +82,9 @@ func showCmd(c *cmd, args []string) int {
 		}
 		if a.Stdout != nil {
 			x.StdoutTail, x.StdoutProblem = tail(blobs, *a.Stdout)
+		}
+		if w, ok := findWait(j.waiting, a.ID); ok {
+			x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
 		}
 		j.Attempts = append(j.Attempts, x)
 	}
@@ -99,6 +107,9 @@ func showCmd(c *cmd, args []string) int {
 			line += "  " + duration(x.Ended.Sub(*x.Started))
 		}
 		c.out("%s", line)
+		if x.wait != nil {
+			c.out("  %s", x.wait.text())
+		}
 		for _, cmd := range x.Commands {
 			c.out("  $ %s", oneLine(cmd))
 		}

@@ -31,10 +31,17 @@ type statusJSON struct {
 	Sealed    bool      `json:"sealed"`
 	Reason    string    `json:"reason,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	// WaitingOnChildLock is set while an attempt of the run has exited but a
+	// process it started still holds its child.lock (see childLockWait);
+	// ChildLock is that file, of the first such attempt.
+	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
+	ChildLock          string `json:"child_lock,omitempty"`
 	// Skipped lists the records of a type this version does not know,
 	// which the fold skipped (engine.Skip).
 	Skipped []skippedJSON `json:"skipped,omitempty"`
 	Stages  []stageJSON   `json:"stages,omitempty"`
+	// waiting lists every such attempt, for the text output.
+	waiting []childLockWait
 }
 
 // skippedJSON is a record status skipped.
@@ -62,10 +69,16 @@ type stageJSON struct {
 	GateStat string     `json:"gate_status,omitempty"`
 	Choice   string     `json:"choice,omitempty"`
 	Entered  *time.Time `json:"entered,omitempty"`
+	// WaitingOnChildLock and ChildLock are as in statusJSON, for this
+	// visit's latest attempt.
+	WaitingOnChildLock bool   `json:"waiting_on_child_lock,omitempty"`
+	ChildLock          string `json:"child_lock,omitempty"`
+	wait               *childLockWait
 }
 
-// summary describes v for status.
-func summary(v *runView, err error) statusJSON {
+// summary describes v for status. home is the data directory, where the
+// attempts' directories are looked at.
+func summary(home string, v *runView, err error) statusJSON {
 	s := v.State
 	j := statusJSON{
 		Run: v.ID, Status: statusWord(s), Blocked: s.Blocked(), OpenGates: s.OpenGates(),
@@ -81,6 +94,9 @@ func summary(v *runView, err error) statusJSON {
 	for _, r := range v.Skipped {
 		j.Skipped = append(j.Skipped, skippedJSON{Seq: r.Seq, Type: r.Type})
 	}
+	if j.waiting = childLockWaits(home, s); len(j.waiting) > 0 {
+		j.WaitingOnChildLock, j.ChildLock = true, j.waiting[0].Lock
+	}
 	switch {
 	case err != nil:
 		j.Error = err.Error()
@@ -91,8 +107,9 @@ func summary(v *runView, err error) statusJSON {
 }
 
 // stages lists v's stage visits in the order they were entered, then the
-// stages never entered.
-func stages(v *runView) []stageJSON {
+// stages never entered. waits are the attempts of v that wait on a
+// straggler.
+func stages(v *runView, waits []childLockWait) []stageJSON {
 	s := v.State
 	var out []stageJSON
 	index := map[string]int{} // visit ID -> index in out
@@ -130,6 +147,9 @@ func stages(v *runView) []stageJSON {
 			if !a.StartedAt.IsZero() && !a.EndedAt.IsZero() {
 				x.Duration = duration(a.EndedAt.Sub(a.StartedAt))
 			}
+			if w, ok := findWait(waits, a.ID); ok {
+				x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
+			}
 		}
 		if g, ok := s.Gates[engine.VisitID(x.Stage, x.Visit)]; ok {
 			x.Gate, x.GateStat, x.Choice = g.ID, string(g.Status), g.Choice
@@ -164,8 +184,8 @@ func statusCmd(c *cmd, args []string) int {
 			return c.fail("%v", err)
 		}
 		v, err := lr.open(c.env.Home)
-		j := summary(v, err)
-		j.Stages = stages(v)
+		j := summary(c.env.Home, v, err)
+		j.Stages = stages(v, j.waiting)
 		if *asJSON {
 			return c.printJSON(j)
 		}
@@ -181,7 +201,7 @@ func statusCmd(c *cmd, args []string) int {
 			continue
 		}
 		v, err := lr.open(c.env.Home)
-		list = append(list, summary(v, err))
+		list = append(list, summary(c.env.Home, v, err))
 	}
 	if *asJSON {
 		return c.printJSON(list)
@@ -203,6 +223,9 @@ func statusCmd(c *cmd, args []string) int {
 		c.out("%s  %s  %s  %s  %s", j.Run, status, stage, gate, oneLine(j.Intent))
 		for _, x := range j.Skipped {
 			c.out("%s note %s", j.Run, x.note())
+		}
+		for _, w := range j.waiting {
+			c.out("%s %s", j.Run, w.line())
 		}
 	}
 	return ExitOK
@@ -261,6 +284,9 @@ func (c *cmd) printRun(j statusJSON) {
 			kind = workflow.TypeCommand
 		}
 		c.out(" %s %-14s %-8s %-9s %s", mark, name, kind, x.Result, strings.Join(extra, "  "))
+		if x.wait != nil {
+			c.out("   %s", x.wait.line())
+		}
 	}
 }
 

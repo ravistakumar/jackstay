@@ -169,6 +169,18 @@ func newEngineRunEnv(t *testing.T, commit commitFunc, envDigest string) *engineR
 	t.Helper()
 	x := &engineRun{home: newHome(t), repo: initRepo(t, wfBuildGate)}
 	x.open(t, commit)
+	x.create(t, envDigest)
+	eventually(t, 30*time.Second, "the gate", func() bool {
+		s, _ := x.eng.State(x.run)
+		return len(s.OpenGates()) == 1
+	})
+	return x
+}
+
+// create submits a run.create for wfBuildGate with the run.created
+// env_digest given, and sets x.run. The engine must be open.
+func (x *engineRun) create(t *testing.T, envDigest string) {
+	t.Helper()
 	blobs := blob.New(x.home)
 	src := []byte(wfBuildGate)
 	wf, err := workflow.Parse("wf", src)
@@ -191,11 +203,6 @@ func newEngineRunEnv(t *testing.T, commit commitFunc, envDigest string) *engineR
 	if err != nil || !reply.OK {
 		t.Fatalf("create: %+v %v", reply, err)
 	}
-	eventually(t, 30*time.Second, "the gate", func() bool {
-		s, _ := x.eng.State(x.run)
-		return len(s.OpenGates()) == 1
-	})
-	return x
 }
 
 // open opens the data directory and an engine over it.

@@ -36,6 +36,18 @@ func TestMain(m *testing.M) {
 			os.Exit(shim.Run(os.Args[2]))
 		case "daemon":
 			os.Exit(daemon.Main("test", os.Stderr))
+		case "setsid":
+			// A descendant that leaves the child's process group (and
+			// session) and keeps the descriptors it inherited, child.lock
+			// among them: what `setsid server &` does.
+			if len(os.Args) != 3 {
+				os.Exit(2)
+			}
+			if _, err := syscall.Setsid(); err != nil {
+				os.Exit(3)
+			}
+			syscall.Exec("/bin/sh", []string{"sh", "-c", os.Args[2]}, os.Environ())
+			os.Exit(4)
 		}
 		os.Exit(2)
 	}
@@ -82,11 +94,17 @@ const wfBuildGate = `{"version": 1, "env": {"pass": ["EXTRA"], "secret": ["TOKEN
 // started for it is reaped when the test ends.
 func newHome(t *testing.T) string {
 	t.Helper()
+	return newHomeNamed(t, "jackstay")
+}
+
+// newHomeNamed is newHome with the data directory called name.
+func newHomeNamed(t *testing.T, name string) string {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := filepath.Join(dir, "jackstay")
+	home := filepath.Join(dir, name)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}

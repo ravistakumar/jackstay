@@ -36,6 +36,7 @@ func attachRun(c *cmd, arg string) int {
 	}
 	printed := 0
 	prompted := map[string]bool{}
+	waiting := map[string]bool{} // attempts already said to wait on a straggler
 	for {
 		v, err := lr.open(c.env.Home)
 		if err != nil {
@@ -59,6 +60,15 @@ func attachRun(c *cmd, arg string) int {
 			return c.fail("run %s: %v", lr.ID, v.FoldErr)
 		}
 		s := v.State
+		// An attempt whose child has exited but whose child.lock a process
+		// of its own still holds is not journaled as ended: say so once, so
+		// a run that does not move is not a mystery.
+		for _, w := range childLockWaits(c.env.Home, s) {
+			if !waiting[w.Attempt] {
+				waiting[w.Attempt] = true
+				c.out("%s", w.line())
+			}
+		}
 		switch s.Status {
 		case engine.StatusCompleted:
 			return ExitOK

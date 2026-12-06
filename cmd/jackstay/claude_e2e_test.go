@@ -129,7 +129,7 @@ func TestEndToEndClaudeWarnsOfBigHomeSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range runner.ClaudeHomeWalkDirs + 1 {
+	for i := range runner.HomeWalkDirs + 1 {
 		if err := os.MkdirAll(filepath.Join(userHome, ".claude", "projects", fmt.Sprintf("p%d", i)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestEndToEndClaudeWarnsOfBigHomeSecret(t *testing.T) {
 	}
 	run := strings.Fields(out)[0]
 	waitRun(t, home, repo, run, "status completed")
-	want := filepath.Join(userHome, ".claude") + " has more than " + fmt.Sprint(runner.ClaudeHomeWalkDirs) + " directories"
+	want := filepath.Join(userHome, ".claude") + " has more than " + fmt.Sprint(runner.HomeWalkDirs) + " directories"
 	// The journal itself has the whole warning; `jackstay log` shortens a
 	// record's data, so only the start of it is looked for there.
 	journal, err := os.ReadFile(filepath.Join(home, "runs", run, "events.log"))

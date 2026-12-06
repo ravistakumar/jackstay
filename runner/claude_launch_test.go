@@ -332,8 +332,8 @@ func TestResolveHomeLinks(t *testing.T) {
 // many files, still gets its target. One over the bound is cut short, with
 // no error and a warning that names it.
 func TestResolveHomeLinksBudget(t *testing.T) {
-	defer func(n int) { claudeHomeWalkDirs = n }(claudeHomeWalkDirs)
-	claudeHomeWalkDirs = 3
+	defer func(n int) { homeWalkDirs = n }(homeWalkDirs)
+	homeWalkDirs = 3
 	home, dots := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(dots, "key"), "x")
 	deep := filepath.Join(home, ".aws", "a", "b", "c") // three directories below the top

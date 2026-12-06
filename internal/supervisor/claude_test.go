@@ -318,7 +318,7 @@ func TestClaudeHomeSecretBehindLink(t *testing.T) {
 func TestClaudeHomeSecretWalkCutShortWarns(t *testing.T) {
 	s, home := newSupervisor(t)
 	spec, _, agentHome, _ := claudeSetup(t, s, home)
-	for i := range runner.ClaudeHomeWalkDirs + 1 {
+	for i := range runner.HomeWalkDirs + 1 {
 		if err := os.MkdirAll(filepath.Join(agentHome, ".claude", "projects", fmt.Sprintf("p%d", i)), 0o755); err != nil {
 			t.Fatal(err)
 		}

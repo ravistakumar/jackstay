@@ -199,7 +199,10 @@ type refField struct {
 // schema (engine/event.go) defines as blob references. Nothing else in a
 // record is read as one: free-form data (a note, a comment, an agent's
 // structured output or tool arguments) may hold anything, and a look-alike
-// reference there is not a citation.
+// reference there is not a citation. TestBlobFieldsMatchEventSchema walks
+// every payload type Evolve decodes (engine.PayloadType) and fails when a
+// blob.Ref field is missing here; keep refDigest fields (bare digests, which
+// the schema types only as strings) in step by hand.
 var blobFields = map[string][]refField{
 	engine.EventRunCreated:       {{"workflow_blob", refBlob}, {"env_digest", refDigest}},
 	engine.EventAttemptExited:    {{"stdout", refBlob}},
@@ -210,7 +213,7 @@ var blobFields = map[string][]refField{
 }
 
 // manifestFields lists the blob reference fields of a gate manifest
-// (effects.Manifest).
+// (effects.Manifest); the same test ties it to that struct.
 var manifestFields = []refField{
 	{"artifacts.*", refBlob},
 	{"diff.patch", refBlob},

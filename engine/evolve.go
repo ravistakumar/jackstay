@@ -3,6 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/jackstay-run/jackstay/internal/blob"
@@ -28,7 +30,7 @@ func Evolve(s RunState, r journal.Record) (RunState, error) {
 	if err := checkChain(s, r); err != nil {
 		return s, err
 	}
-	apply, ok := appliers[r.Type]
+	a, ok := appliers[r.Type]
 	if !ok {
 		return s, fmt.Errorf("engine: seq %d: unknown event type %q", r.Seq, r.Type)
 	}
@@ -44,7 +46,7 @@ func Evolve(s RunState, r journal.Record) (RunState, error) {
 		}
 	}
 	n := s.Clone()
-	if err := apply(&n, r); err != nil {
+	if err := a.apply(&n, r); err != nil {
 		return s, err
 	}
 	if r.Cause != "" {
@@ -59,6 +61,19 @@ func Evolve(s RunState, r journal.Record) (RunState, error) {
 func IsKnownType(t string) bool {
 	_, ok := appliers[t]
 	return ok
+}
+
+// EventTypes returns every event type Evolve knows, sorted.
+func EventTypes() []string {
+	return slices.Sorted(maps.Keys(appliers))
+}
+
+// PayloadType returns the type Evolve decodes event type t's data into.
+// Readers that walk the schema (verify's blob references) use it to stay
+// tied to this file's structs.
+func PayloadType(t string) (reflect.Type, bool) {
+	a, ok := appliers[t]
+	return a.data, ok
 }
 
 // Skip moves s past r, a record of a type Evolve does not know, without
@@ -127,23 +142,33 @@ func decodeData[T any](r journal.Record) (T, error) {
 	return v, nil
 }
 
+// applier applies one event type: apply decodes the data into a value of
+// type data and folds it.
+type applier struct {
+	apply func(*RunState, journal.Record) error
+	data  reflect.Type
+}
+
 // on adapts a typed applier to the table.
-func on[T any](f func(s *RunState, r journal.Record, d T) error) func(*RunState, journal.Record) error {
-	return func(s *RunState, r journal.Record) error {
-		d, err := decodeData[T](r)
-		if err != nil {
-			return err
-		}
-		return f(s, r, d)
+func on[T any](f func(s *RunState, r journal.Record, d T) error) applier {
+	return applier{
+		apply: func(s *RunState, r journal.Record) error {
+			d, err := decodeData[T](r)
+			if err != nil {
+				return err
+			}
+			return f(s, r, d)
+		},
+		data: reflect.TypeFor[T](),
 	}
 }
 
 // appliers applies each event type to a state that Evolve has already
 // cloned. An applier that returns an error leaves Evolve to discard the clone.
-var appliers map[string]func(*RunState, journal.Record) error
+var appliers map[string]applier
 
 func init() {
-	appliers = map[string]func(*RunState, journal.Record) error{
+	appliers = map[string]applier{
 		EventRunCreated:         on(applyRunCreated),
 		EventRunRecovered:       on(func(*RunState, journal.Record, RunRecovered) error { return nil }),
 		EventRunFailed:          on(applyRunFailed),

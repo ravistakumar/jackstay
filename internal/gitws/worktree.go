@@ -335,7 +335,9 @@ func hasStaleRegistration(common string, wt Worktree) (bool, error) {
 }
 
 // staleRegistrations returns the prunable registrations that are wt's: those
-// whose recorded directory is wt.Path or whose HEAD names wt's branch.
+// whose recorded directory is wt.Path, or whose HEAD names wt's branch and
+// whose admin dir git named after wt's directory (HEAD alone is a file in an
+// admin dir that others may write).
 func staleRegistrations(common string, wt Worktree) ([]registration, error) {
 	regs, err := readRegistrations(common)
 	if err != nil {
@@ -343,7 +345,8 @@ func staleRegistrations(common string, wt Worktree) ([]registration, error) {
 	}
 	var res []registration
 	for _, r := range regs {
-		if r.prunable && ((r.raw != "" && samePath(r.raw, wt.Path)) || headRef(r.head) == "refs/heads/"+wt.Branch) {
+		byHead := headRef(r.head) == "refs/heads/"+wt.Branch && runAdminName(filepath.Base(r.admin), filepath.Base(wt.Path))
+		if r.prunable && ((r.raw != "" && samePath(r.raw, wt.Path)) || byHead) {
 			res = append(res, r)
 		}
 	}
@@ -496,17 +499,23 @@ func RemoveWorktree(ctx context.Context, repo, path, run string, deleteBranch bo
 }
 
 // ForgetRegistrations removes, from repo's <common>/worktrees, the admin
-// dirs of registrations whose HEAD names branch, which must be a run's
-// (jackstay/…). It is `jackstay clean --force` for a worktree whose
+// dirs of the run's registrations: HEAD names branch, which must be a run's
+// (jackstay/…), and the admin dir has the name git gives the worktree
+// <home>/worktrees/<run> (runAdminName), since HEAD alone can be written by
+// whoever can write that admin dir, and a worktree of the user's may be on
+// the branch. It is `jackstay clean --force` for a worktree whose
 // registration was rewritten to name another directory: once jackstay's own
 // directory is removed, the registration is the run's leftover (git would
 // keep the branch checked out there), and the directory it now names is
 // left as it is. Each admin dir is a real directory under
 // <common>/worktrees, removed without following links. It returns how many
 // it removed.
-func ForgetRegistrations(ctx context.Context, repo, branch string) (int, error) {
+func ForgetRegistrations(ctx context.Context, repo, run, branch string) (int, error) {
 	if !strings.HasPrefix(branch, "jackstay/") {
 		return 0, fmt.Errorf("gitws: %q is not a run's branch", branch)
+	}
+	if err := checkRefComponent("run", run); err != nil {
+		return 0, err
 	}
 	common, _, err := readRepo(ctx, repo)
 	if err != nil {
@@ -519,7 +528,7 @@ func ForgetRegistrations(ctx context.Context, repo, branch string) (int, error) 
 	root := filepath.Join(common, "worktrees")
 	n := 0
 	for _, r := range regs {
-		if headRef(r.head) != "refs/heads/"+branch || filepath.Dir(r.admin) != root {
+		if headRef(r.head) != "refs/heads/"+branch || filepath.Dir(r.admin) != root || !runAdminName(filepath.Base(r.admin), run) {
 			continue
 		}
 		if err := os.RemoveAll(r.admin); err != nil {
@@ -528,6 +537,22 @@ func ForgetRegistrations(ctx context.Context, repo, branch string) (int, error) 
 		n++
 	}
 	return n, nil
+}
+
+// runAdminName reports whether name is what git names the admin dir of a
+// worktree whose directory is called base: base itself, or base with a
+// number appended when that name was taken.
+func runAdminName(name, base string) bool {
+	rest, ok := strings.CutPrefix(name, base)
+	if !ok || base == "" {
+		return false
+	}
+	for _, c := range rest {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // fpBeforeBranchDelete is hit by RemoveWorktree once the worktree and the

@@ -185,6 +185,46 @@ func TestCleanRegistrationPointsAtAnExistingDirectory(t *testing.T) {
 	}
 }
 
+// A linked worktree of the user's whose HEAD names the run's branch (written
+// by whoever could write its admin dir, or checked out there for real) is
+// not the run's registration: clean --force removes jackstay's directory and
+// the run's own registration, leaves the user's, and so keeps the branch,
+// which git sees checked out there, saying why.
+func TestCleanForceLeavesAUsersWorktreeOnTheRunBranch(t *testing.T) {
+	f := newFixture(t, true)
+	s := state(t, f.home, f.run)
+	wt, branch := s.Worktree, s.Created.Branch
+	gitfile := strings.TrimPrefix(strings.TrimSpace(string(fileBytes(filepath.Join(wt, ".git")))), "gitdir: ")
+	if err := os.WriteFile(filepath.Join(gitfile, "gitdir"), []byte(filepath.Join(t.TempDir(), "elsewhere", ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	users := filepath.Join(t.TempDir(), "users-wt")
+	gitT(t, f.repo, "worktree", "add", "-q", "-b", "users-branch", users)
+	usersAdmin := filepath.Join(f.repo, ".git", "worktrees", "users-wt")
+	if err := os.WriteFile(filepath.Join(usersAdmin, "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := cliRun(t, f.env, "clean", "--force", f.run)
+	if r.code != ExitError || !strings.Contains(r.errOut, branch) {
+		t.Fatalf("clean --force: %+v", r)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("jackstay's worktree is still there: %v", err)
+	}
+	if _, err := os.Stat(gitfile); !os.IsNotExist(err) {
+		t.Fatalf("the run's own registration is still there: %v", err)
+	}
+	if _, err := os.Stat(usersAdmin); err != nil {
+		t.Fatalf("the user's worktree registration, its HEAD on the run's branch, was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(users, ".git")); err != nil {
+		t.Fatalf("the user's worktree: %v", err)
+	}
+	if out := gitT(t, f.repo, "branch", "--list", branch); out == "" {
+		t.Fatal("the branch git sees checked out in the user's worktree was deleted")
+	}
+}
+
 // A cancelled run whose cancel gave up a straggler (fail at its gate)
 // may still have the process running in its worktree: clean refuses it
 // while the child.lock is held, as for a failed run. So for a completed

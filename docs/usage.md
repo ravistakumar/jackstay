@@ -1777,11 +1777,12 @@ A worktree whose git registration was changed (it now names another
 directory, whether or not that exists) is reported and left alone.
 `--force` then removes jackstay's own directory
 (`<data dir>/worktrees/<run>`, without following links in it) and the
-run's registration (its entry under `.git/worktrees`, the one on the run's
-branch), and goes on with the refs and the branch. It never touches the
-directory the registration names, and it leaves the registrations of your
-own worktrees, including those whose directories are missing: clean never
-runs `git worktree prune`. If the repository itself is gone (git says it
+run's registration (its entry under `.git/worktrees`, named after the run
+and on the run's branch), and goes on with the refs and the branch. It
+never touches the directory the registration names, and it leaves the
+registrations of your own worktrees, including those whose directories
+are missing (clean never runs `git worktree prune`) and one checked out on
+the run's branch (the branch is then kept, and clean says why). If the repository itself is gone (git says it
 is not a repository, or the directory does not exist), only `--force`
 removes the worktree directory; a repository git cannot read for another
 reason (permissions, `safe.directory`) is reported and nothing is

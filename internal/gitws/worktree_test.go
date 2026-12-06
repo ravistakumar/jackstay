@@ -184,7 +184,7 @@ func TestEnsureWorktreeRecoversStaleRegistrationElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := r.wt
-	moved.Path = filepath.Join(t.TempDir(), "run_01_moved")
+	moved.Path = filepath.Join(t.TempDir(), "run_01") // the data dir moved: same run, new parent
 	head, reconciled, err := EnsureWorktree(t.Context(), r.repo, moved)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestEnsureWorktreeRecoversOnlyItsOwnStaleRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := r.wt
-	moved.Path = filepath.Join(t.TempDir(), "run_01_moved")
+	moved.Path = filepath.Join(t.TempDir(), "run_01") // the data dir moved: same run, new parent
 	if _, _, err := EnsureWorktree(t.Context(), r.repo, moved); err != nil {
 		t.Fatal(err)
 	}
@@ -946,15 +946,37 @@ func TestForgetRegistrations(t *testing.T) {
 	r := newRun(t)
 	mine := filepath.Join(t.TempDir(), "mine")
 	gitT(t, r.repo, "worktree", "add", "-q", "-b", "users-branch", mine)
-	if _, err := ForgetRegistrations(t.Context(), r.repo, "users-branch"); err == nil {
+	if _, err := ForgetRegistrations(t.Context(), r.repo, "run_01", "users-branch"); err == nil {
 		t.Fatal("a branch outside jackstay/ was accepted")
 	}
-	n, err := ForgetRegistrations(t.Context(), r.repo, r.wt.Branch)
+	// HEAD is writable by whoever can write the admin dir: the user's entry
+	// made to name the run's branch is still not the run's, since git named
+	// it after its own directory, not after the run.
+	if err := os.WriteFile(filepath.Join(r.repo, ".git", "worktrees", "mine", "HEAD"), []byte("ref: refs/heads/"+r.wt.Branch+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := ForgetRegistrations(t.Context(), r.repo, "run_01", r.wt.Branch)
 	if err != nil || n != 1 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	out := gitT(t, r.repo, "worktree", "list", "--porcelain")
-	if strings.Contains(out, r.wt.Branch) || !strings.Contains(out, "users-branch") {
-		t.Fatalf("after forgetting the run's registration:\n%s", out)
+	if _, err := os.Stat(filepath.Join(r.repo, ".git", "worktrees", "mine")); err != nil {
+		t.Fatalf("the user's admin dir, its HEAD on the run's branch, was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.repo, ".git", "worktrees", "run_01")); !os.IsNotExist(err) {
+		t.Fatalf("the run's admin dir: %v", err)
+	}
+}
+
+// git names an admin dir after the worktree's directory, with a number
+// appended when the name is taken: run_01, run_011, run_012, and only those
+// are the run's.
+func TestRunAdminName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"run_01": true, "run_011": true, "run_0123": true,
+		"run_0": false, "run_01x": false, "run_01-1": false, "mine": false, "": false,
+	} {
+		if got := runAdminName(name, "run_01"); got != want {
+			t.Errorf("runAdminName(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

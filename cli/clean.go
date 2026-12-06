@@ -215,13 +215,14 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 		// The registration was rewritten, so git cannot remove the
 		// worktree. --force removes the directory (it is jackstay's own,
 		// <home>/worktrees/<run>; links in it are removed, not followed)
-		// and the run's registration (its admin dir, found by HEAD on the
-		// run's branch), never the directory the registration now names;
+		// and the run's registration (its admin dir: named after the run,
+		// with HEAD on the run's branch), never the directory the
+		// registration now names;
 		// then the clean goes on.
 		if rerr := os.RemoveAll(wt); rerr != nil {
 			return c.fail("%s: removing %s: %v", run, wt, rerr)
 		}
-		if _, ferr := gitws.ForgetRegistrations(ctx, repo, branch); ferr != nil {
+		if _, ferr := gitws.ForgetRegistrations(ctx, repo, run, branch); ferr != nil {
 			return c.fail("%s: %v", run, ferr)
 		}
 		err = gitws.RemoveWorktree(ctx, repo, wt, run, true, branch, force)

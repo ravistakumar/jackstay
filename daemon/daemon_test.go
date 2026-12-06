@@ -207,7 +207,13 @@ func TestNoIdleExitWhileAttemptLive(t *testing.T) {
 	// The command is queued before the daemon starts: sent after, it could
 	// arrive once the daemon had already gone idle (on a loaded machine the
 	// gap after start can pass IdleAfter), and nothing would handle it.
-	c := sendCreate(t, home, repo, "slow", wfCommand("sleep 2"), testVars(nil), nil)
+	// The attempt runs until the test lets it end: one that ended on its
+	// own (a fixed sleep) could be over, and the daemon rightly idle, by
+	// the time a loaded machine lets the test look.
+	tmp := t.TempDir()
+	release := filepath.Join(tmp, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
+	c := sendCreate(t, home, repo, "slow", wfCommand("while [ ! -e '"+release+"' ] && [ -d '"+tmp+"' ]; do sleep 0.05; done"), testVars(nil), nil)
 	d := startInProc(t, home, func(o *Options) { o.IdleAfter = 300 * time.Millisecond })
 	waitReply(t, home, c.ID, 10*time.Second)
 	run, _ := engine.RunIDFor(c.ID)
@@ -221,6 +227,9 @@ func TestNoIdleExitWhileAttemptLive(t *testing.T) {
 	default:
 	}
 	// Once the run is over, it does go idle.
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.wait(t, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}

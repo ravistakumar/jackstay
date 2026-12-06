@@ -68,19 +68,23 @@ const (
 
 // The keys each object may have, in the order suggestions prefer them.
 var (
-	topKeys       = []string{"version", "defaults", "workspace", "env", "stages"}
-	defaultsKeys  = []string{"timeout"}
+	topKeys       = []string{"version", "defaults", "agents", "workspace", "env", "shell", "allow_full_access", "stages"}
+	defaultsKeys  = []string{"agent", "timeout", "budget_usd"}
 	workspaceKeys = []string{"root", "setup"}
 	envKeys       = []string{"pass", "secret"}
 	commandKeys   = []string{"id", "type", "run", "on_fail", "max_loops", "idempotent", "timeout"}
 	gateKeys      = []string{"id", "type", "show", "on_reject", "expires"}
-	anyStageKeys  = []string{"id", "type", "run", "on_fail", "max_loops", "idempotent", "timeout", "show", "on_reject", "expires"}
+	anyStageKeys  = []string{"id", "type", "run", "on_fail", "max_loops", "idempotent", "timeout", "show", "on_reject", "expires",
+		"agent", "access", "prompt", "produces", "needs", "session", "network", "budget_usd", "result", "on_result"}
 )
 
-// Keys that are valid, but only on the other type of stage.
+// Keys that are valid, but only on other types of stage, for each type. A
+// key only agent stages have is simply unknown on the others.
 var (
-	commandOnly = map[string]string{"run": TypeCommand, "on_fail": TypeCommand, "max_loops": TypeCommand, "idempotent": TypeCommand, "timeout": TypeCommand}
-	gateOnly    = map[string]string{"show": TypeGate, "on_reject": TypeGate, "expires": TypeGate}
+	gateOnly   = map[string]string{"show": TypeGate, "on_reject": TypeGate, "expires": TypeGate}
+	notOnGate  = map[string]string{"run": TypeCommand, "idempotent": TypeCommand, "on_fail": "command and agent", "max_loops": "command and agent", "timeout": "command and agent"}
+	notOnAgent = map[string]string{"run": TypeCommand, "idempotent": TypeCommand, "show": TypeGate, "on_reject": TypeGate, "expires": TypeGate}
+	stageTypes = []string{TypeCommand, TypeGate, TypeAgent}
 )
 
 // Parse reads a workflow file. name is what the file is called in messages,
@@ -178,13 +182,27 @@ func (c *checker) workflow(root *node) *Workflow {
 		wf.Version = 1
 	}
 
+	var defaultAgent *node
 	if n, ok := m["defaults"]; ok && c.object(n, "defaults") {
 		dm := c.members(n, "defaults", defaultsKeys, nil)
+		defaultAgent = dm["agent"]
 		if t, ok := dm["timeout"]; ok {
 			if d, ok := c.duration(t, "defaults.timeout"); ok {
 				wf.Defaults.Timeout = d
 			}
 		}
+		if b, ok := dm["budget_usd"]; ok {
+			if u, ok := c.budget(b, "defaults."); ok {
+				wf.Defaults.BudgetUSD = u
+			}
+		}
+	}
+
+	if n, ok := m["agents"]; ok {
+		wf.Agents = c.agents(n)
+	}
+	if defaultAgent != nil {
+		wf.Defaults.Agent = c.defaultAgent(defaultAgent, wf.Agents)
 	}
 
 	if n, ok := m["workspace"]; ok && c.object(n, "workspace") {
@@ -222,6 +240,21 @@ func (c *checker) workflow(root *node) *Workflow {
 		}
 	}
 
+	if n, ok := m["shell"]; ok && c.object(n, "shell") {
+		sm := c.members(n, "shell", shellKeys, nil)
+		if a, ok := sm["allow"]; ok {
+			wf.Shell.Allow = c.shellAllow(a)
+		}
+	}
+
+	if n, ok := m["allow_full_access"]; ok {
+		if v, ok := boolValue(n); ok {
+			wf.AllowFullAccess = v
+		} else {
+			c.addf(n.off, "allow_full_access must be true or false")
+		}
+	}
+
 	switch sn, ok := m["stages"]; {
 	case !ok:
 		c.addf(root.off, "at least one stage is required")
@@ -230,7 +263,7 @@ func (c *checker) workflow(root *node) *Workflow {
 	case len(sn.elems) == 0:
 		c.addf(sn.off, "at least one stage is required")
 	default:
-		wf.Stages = c.stages(sn, wf.Defaults.Timeout)
+		wf.Stages = c.stages(sn, wf)
 	}
 	return wf
 }
@@ -362,19 +395,28 @@ type stageInfo struct {
 	onFailOff   int
 	onRejectOff int
 	showOffs    []int
+	produceOffs []int
+	needsOffs   []int
+	onResult    []ref
 }
 
-func (c *checker) stages(list *node, defTimeout Duration) []Stage {
+// A ref is a key whose value names a stage, such as "on_result.redo".
+type ref struct {
+	key, id string
+	off     int
+}
+
+func (c *checker) stages(list *node, wf *Workflow) []Stage {
 	stages := make([]Stage, len(list.elems))
 	infos := make([]stageInfo, len(list.elems))
 	for i, n := range list.elems {
-		stages[i], infos[i] = c.stage(n, i, defTimeout)
+		stages[i], infos[i] = c.stage(n, i, wf)
 	}
 	c.links(stages, infos)
 	return stages
 }
 
-func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) {
+func (c *checker) stage(n *node, i int, wf *Workflow) (Stage, stageInfo) {
 	info := stageInfo{label: fmt.Sprintf("stage #%d", i+1), idOff: n.off, onFailOff: n.off, onRejectOff: n.off}
 	var s Stage
 	if n.kind != kObject {
@@ -401,7 +443,7 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 	known, foreign := anyStageKeys, map[string]string(nil)
 	switch {
 	case typeNode == nil:
-		c.addf(n.off, `%s: missing "type" (command or gate)`, label)
+		c.addf(n.off, `%s: missing "type" (command, gate or agent)`, label)
 	case typeNode.kind != kString:
 		c.addf(typeNode.off, "%s: type must be a string", label)
 	default:
@@ -409,16 +451,15 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 		case TypeCommand:
 			known, foreign = commandKeys, gateOnly
 		case TypeGate:
-			known, foreign = gateKeys, commandOnly
-		case "agent":
-			c.addf(typeNode.off, "%s: agent stages are not supported yet", label)
-			known = nil // what an agent stage may hold is not decided yet
+			known, foreign = gateKeys, notOnGate
+		case TypeAgent:
+			known, foreign = agentStageKeys, notOnAgent
 		default:
 			msg := fmt.Sprintf("unknown type %q", s.Type)
-			if sug := suggest(s.Type, []string{TypeCommand, TypeGate}); sug != "" {
+			if sug := suggest(s.Type, stageTypes); sug != "" {
 				msg += fmt.Sprintf("; did you mean %q?", sug)
 			} else {
-				msg += fmt.Sprintf(" (want %q or %q)", TypeCommand, TypeGate)
+				msg += fmt.Sprintf(" (want %q, %q or %q)", TypeCommand, TypeGate, TypeAgent)
 			}
 			c.addf(typeNode.off, "%s: %s", label, msg)
 		}
@@ -441,21 +482,10 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 
 	switch s.Type {
 	case TypeCommand:
-		s.MaxLoops = DefaultMaxLoops
 		s.Idempotent = true
-		s.Timeout = defTimeout
+		c.loopKeys(m, &s, &info, wf.Defaults.Timeout)
 		if r, ok := m["run"]; ok {
 			s.Run, _ = c.stringList(r, label+": run")
-		}
-		if t, ok := m["on_fail"]; ok {
-			s.OnFail, info.onFailOff = c.stageRef(t, label, "on_fail")
-		}
-		if l, ok := m["max_loops"]; ok {
-			if v, ok := intValue(l); ok && v >= 1 && v <= maxLoopsMax {
-				s.MaxLoops = int(v)
-			} else {
-				c.addf(l.off, "%s: max_loops must be an integer from 1 to %d", label, maxLoopsMax)
-			}
 		}
 		if b, ok := m["idempotent"]; ok {
 			if v, ok := boolValue(b); ok {
@@ -464,11 +494,9 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 				c.addf(b.off, "%s: idempotent must be true or false", label)
 			}
 		}
-		if t, ok := m["timeout"]; ok {
-			if d, ok := c.duration(t, label+": timeout"); ok {
-				s.Timeout = d
-			}
-		}
+	case TypeAgent:
+		c.loopKeys(m, &s, &info, wf.Defaults.Timeout)
+		c.agentStage(n, m, &s, &info, wf)
 	case TypeGate:
 		if sh, ok := m["show"]; ok {
 			s.Show, info.showOffs = c.stringList(sh, label+": show")
@@ -485,7 +513,30 @@ func (c *checker) stage(n *node, i int, defTimeout Duration) (Stage, stageInfo) 
 	return s, info
 }
 
-// stageRef reads the value of on_fail or on_reject: the id of a stage. It
+// loopKeys reads the keys command and agent stages share: on_fail,
+// max_loops and timeout, filling in their defaults.
+func (c *checker) loopKeys(m map[string]*node, s *Stage, info *stageInfo, defTimeout Duration) {
+	label := info.label
+	s.MaxLoops = DefaultMaxLoops
+	s.Timeout = defTimeout
+	if t, ok := m["on_fail"]; ok {
+		s.OnFail, info.onFailOff = c.stageRef(t, label, "on_fail")
+	}
+	if l, ok := m["max_loops"]; ok {
+		if v, ok := intValue(l); ok && v >= 1 && v <= maxLoopsMax {
+			s.MaxLoops = int(v)
+		} else {
+			c.addf(l.off, "%s: max_loops must be an integer from 1 to %d", label, maxLoopsMax)
+		}
+	}
+	if t, ok := m["timeout"]; ok {
+		if d, ok := c.duration(t, label+": timeout"); ok {
+			s.Timeout = d
+		}
+	}
+}
+
+// stageRef reads the value of on_fail, on_reject or an on_result entry: the id of a stage. It
 // returns the id and where it is; whether that stage exists is checked once
 // every stage is known.
 func (c *checker) stageRef(n *node, label, key string) (string, int) {
@@ -496,8 +547,9 @@ func (c *checker) stageRef(n *node, label, key string) (string, int) {
 	return n.str, n.off
 }
 
-// links checks what depends on more than one stage: ids are unique, and
-// on_fail, on_reject and show name stages that come earlier.
+// links checks what depends on more than one stage: ids are unique;
+// on_fail, on_reject and on_result name stages that come earlier; artifacts
+// are produced once and needed later; and show names what came earlier.
 func (c *checker) links(stages []Stage, infos []stageInfo) {
 	index := make(map[string]int, len(stages)) // an id to its first stage
 	for i, s := range stages {
@@ -539,41 +591,52 @@ func (c *checker) links(stages []Stage, infos []stageInfo) {
 		}
 	}
 
+	producer := c.artifacts(stages, infos)
 	for i, s := range stages {
-		switch s.Type {
-		case TypeCommand:
-			if s.OnFail != "" {
-				target(i, infos[i].onFailOff, "on_fail", s.OnFail)
-			}
-		case TypeGate:
-			if s.OnReject != "" {
-				target(i, infos[i].onRejectOff, "on_reject", s.OnReject)
-			}
-			for k, item := range s.Show {
-				c.showItem(i, infos[i].showOffs[k], item, stages, index, earlier(i, true), infos[i].label)
-			}
+		if s.OnFail != "" {
+			target(i, infos[i].onFailOff, "on_fail", s.OnFail)
+		}
+		for _, r := range infos[i].onResult {
+			target(i, r.off, r.key, r.id)
+		}
+		if s.OnReject != "" {
+			target(i, infos[i].onRejectOff, "on_reject", s.OnReject)
+		}
+		for k, item := range s.Show {
+			c.showItem(i, infos[i].showOffs[k], item, stages, index, producer, earlier(i, true), infos[i].label)
 		}
 	}
 }
 
-// showItem checks one item of a gate's show list: "diff", or the id of an
-// earlier command stage.
-func (c *checker) showItem(i, off int, item string, stages []Stage, index map[string]int, commands []string, label string) {
+// showOptions says what a show item may be.
+const showOptions = `"diff", an artifact of an earlier stage or an earlier command stage`
+
+// showItem checks one item of a gate's show list: "diff", an artifact
+// produced by an earlier stage, or the id of an earlier command stage, in
+// that order.
+func (c *checker) showItem(i, off int, item string, stages []Stage, index, producer map[string]int, commands []string, label string) {
 	if item == showDiff {
+		return
+	}
+	if j, ok := producer[item]; ok {
+		if j >= i {
+			c.addf(off, "%s: show item %q is produced by stage %q, which does not come earlier", label, item, stages[j].ID)
+		}
 		return
 	}
 	j, ok := index[item]
 	switch {
 	case !ok:
-		msg := fmt.Sprintf("show item %q is not %q or an earlier command stage", item, showDiff)
-		if sug := suggest(item, append([]string{showDiff}, commands...)); sug != "" {
+		msg := fmt.Sprintf("show item %q is not %s", item, showOptions)
+		cands := slices.Concat([]string{showDiff}, earlierArtifacts(producer, i), commands)
+		if sug := suggest(item, cands); sug != "" {
 			msg += fmt.Sprintf("; did you mean %q?", sug)
 		}
 		c.addf(off, "%s: %s", label, msg)
 	case j >= i:
-		c.addf(off, "%s: show item %q is not an earlier stage; it must be %q or an earlier command stage", label, item, showDiff)
+		c.addf(off, "%s: show item %q is not an earlier stage; it must be %s", label, item, showOptions)
 	case stages[j].Type != TypeCommand:
-		c.addf(off, "%s: show item %q is not a command stage; it must be %q or an earlier command stage", label, item, showDiff)
+		c.addf(off, "%s: show item %q is not a command stage; it must be %s", label, item, showOptions)
 	}
 }
 

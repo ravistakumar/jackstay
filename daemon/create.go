@@ -130,6 +130,12 @@ func prepareCreate(home string, blobs *blob.Store, cmdID string, raw json.RawMes
 	if err != nil {
 		return nil, invalidf("the workflow: %v", err)
 	}
+	// The schema has agent stages; the engine cannot run them yet.
+	for _, s := range wf.Stages {
+		if s.Type == workflow.TypeAgent {
+			return nil, invalidf("the workflow: stage %q: agent stages cannot run yet", s.ID)
+		}
+	}
 	vars := a.Env.Vars
 	if vars == nil {
 		vars = map[string]string{}

@@ -13,6 +13,10 @@ import (
 func FuzzParse(f *testing.F) {
 	for _, seed := range []string{
 		fullExample,
+		designExample,
+		builtinPrompts(designExample),
+		agentWF(`  "allow_full_access": true, "shell": {"allow": ["make", "make"]},`+"\n",
+			`{"id": "x", "type": "agent", "agent": "reviewer", "access": "full", "prompt": "../p", "budget_usd": 0.05, "network": "on", "result": {"v": ["a", "b"]}, "on_result": {"a": "x"}}`),
 		``,
 		`{}`,
 		`[]`,
@@ -38,6 +42,9 @@ func FuzzParse(f *testing.F) {
 func FuzzParseYAML(f *testing.F) {
 	for _, seed := range []string{
 		fullExampleYAML,
+		designExampleYAML,
+		builtinPrompts(designExampleYAML),
+		"version: 1\nagents:\n  b: {runner: codex, fallback: claude}\ndefaults: {agent: b, budget_usd: 0.5}\nstages:\n  - {id: x, type: agent, access: write, prompt: a/b.md, produces: [p], network: on}\n  - {id: g, type: gate, show: [p, diff]}\n",
 		``,
 		"version: 1\n",
 		"version: 1\nstages: []\n",

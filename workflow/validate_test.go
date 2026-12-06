@@ -113,8 +113,6 @@ func TestValidation(t *testing.T) {
 			[]string{`unknown key "stagse"; did you mean "stages"?`}},
 		{"unknown top-level key without one", top(`§"frobnicate": 1`),
 			[]string{`unknown key "frobnicate"`}},
-		{"a key from a later milestone", top(`§"agents": {}`),
-			[]string{`unknown key "agents"`}},
 
 		// defaults, workspace, env.
 		{"defaults is not an object", top(`"defaults": §[]`),
@@ -176,33 +174,35 @@ func TestValidation(t *testing.T) {
 		{"duplicate id", two(cmdA, `{"id": §"a", "type": "command"}`),
 			[]string{`stage "a": duplicate id (stage #1 on line 4 already uses it)`}},
 		{"missing type", one(`§{"id": "a"}`),
-			[]string{`stage "a": missing "type" (command or gate)`}},
+			[]string{`stage "a": missing "type" (command, gate or agent)`}},
 		{"type not a string", one(`{"id": "a", "type": §5}`),
 			[]string{`stage "a": type must be a string`}},
 		{"type typo", one(`{"id": "a", "type": §"comand"}`),
 			[]string{`stage "a": unknown type "comand"; did you mean "command"?`}},
 		{"unknown type", one(`{"id": "a", "type": §"banana"}`),
-			[]string{`stage "a": unknown type "banana" (want "command" or "gate")`}},
-		{"agent stage", one(`{"id": "x", "type": §"agent"}`),
-			[]string{`stage "x": agent stages are not supported yet`}},
-		{"agent stage with agent keys", one(`{"id": "x", "type": §"agent", "prompt": "p.md", "access": "read"}`),
-			[]string{`stage "x": agent stages are not supported yet`}},
+			[]string{`stage "a": unknown type "banana" (want "command", "gate" or "agent")`}},
+		{"agent stage with nothing", one(`§§§{"id": "x", "type": "agent"}`),
+			[]string{
+				`stage "x": no agent: set "agent" on the stage or defaults.agent`,
+				`stage "x": missing "access" (read, write or full)`,
+				`stage "x": missing "prompt" (a file under .jackstay/, or builtin:spec, builtin:implement or builtin:review)`,
+			}},
 		{"missing type and an unknown key", one(`§{"id": "a", §"colour": "red"}`),
-			[]string{`stage "a": missing "type" (command or gate)`, `stage "a": unknown key "colour"`}},
+			[]string{`stage "a": missing "type" (command, gate or agent)`, `stage "a": unknown key "colour"`}},
 		{"unknown type does not hide gate keys", one(`{"id": "a", "type": §"banana", "show": []}`),
-			[]string{`stage "a": unknown type "banana" (want "command" or "gate")`}},
+			[]string{`stage "a": unknown type "banana" (want "command", "gate" or "agent")`}},
 
 		// Keys that do not belong to the stage type.
 		{"gate with run", two(cmdA, `{"id": "g", "type": "gate", §"run": []}`),
 			[]string{`stage "g": key "run" is only valid on command stages`}},
 		{"gate with on_fail", two(cmdA, `{"id": "g", "type": "gate", §"on_fail": "a"}`),
-			[]string{`stage "g": key "on_fail" is only valid on command stages`}},
+			[]string{`stage "g": key "on_fail" is only valid on command and agent stages`}},
 		{"gate with max_loops", two(cmdA, `{"id": "g", "type": "gate", §"max_loops": 2}`),
-			[]string{`stage "g": key "max_loops" is only valid on command stages`}},
+			[]string{`stage "g": key "max_loops" is only valid on command and agent stages`}},
 		{"gate with idempotent", two(cmdA, `{"id": "g", "type": "gate", §"idempotent": true}`),
 			[]string{`stage "g": key "idempotent" is only valid on command stages`}},
 		{"gate with timeout", two(cmdA, `{"id": "g", "type": "gate", §"timeout": "5m"}`),
-			[]string{`stage "g": key "timeout" is only valid on command stages`}},
+			[]string{`stage "g": key "timeout" is only valid on command and agent stages`}},
 		{"command with show", one(`{"id": "a", "type": "command", §"show": ["diff"]}`),
 			[]string{`stage "a": key "show" is only valid on gate stages`}},
 		{"command with on_reject", two(cmdA, `{"id": "b", "type": "command", §"on_reject": "a"}`),
@@ -294,70 +294,77 @@ func TestValidation(t *testing.T) {
 		{"on_reject names a later stage", two(`{"id": "g", "type": "gate", "on_reject": §"a"}`, cmdA),
 			[]string{`stage "g": on_reject "a" is a later stage; it must name an earlier stage`}},
 		{"show names no stage", two(`{"id": "build", "type": "command"}`, `{"id": "g", "type": "gate", "show": ["diff", §"bild"]}`),
-			[]string{`stage "g": show item "bild" is not "diff" or an earlier command stage; did you mean "build"?`}},
+			[]string{`stage "g": show item "bild" is not "diff", an artifact of an earlier stage or an earlier command stage; did you mean "build"?`}},
 		{"show suggests diff", two(cmdA, `{"id": "g", "type": "gate", "show": [§"dif"]}`),
-			[]string{`stage "g": show item "dif" is not "diff" or an earlier command stage; did you mean "diff"?`}},
+			[]string{`stage "g": show item "dif" is not "diff", an artifact of an earlier stage or an earlier command stage; did you mean "diff"?`}},
 		{"show names no stage, nothing close", two(cmdA, `{"id": "g", "type": "gate", "show": [§"zzzzzz"]}`),
-			[]string{`stage "g": show item "zzzzzz" is not "diff" or an earlier command stage`}},
+			[]string{`stage "g": show item "zzzzzz" is not "diff", an artifact of an earlier stage or an earlier command stage`}},
 		{"show names a later stage", two(`{"id": "g", "type": "gate", "show": [§"a"]}`, cmdA),
-			[]string{`stage "g": show item "a" is not an earlier stage; it must be "diff" or an earlier command stage`}},
+			[]string{`stage "g": show item "a" is not an earlier stage; it must be "diff", an artifact of an earlier stage or an earlier command stage`}},
 		{"show names the gate itself", two(cmdA, `{"id": "g", "type": "gate", "show": [§"g"]}`),
-			[]string{`stage "g": show item "g" is not an earlier stage; it must be "diff" or an earlier command stage`}},
+			[]string{`stage "g": show item "g" is not an earlier stage; it must be "diff", an artifact of an earlier stage or an earlier command stage`}},
 		{"show names an earlier gate", `{"version": 1, "stages": [` + gate + `, {"id": "h", "type": "gate", "show": [§"g"]}]}`,
-			[]string{`stage "h": show item "g" is not a command stage; it must be "diff" or an earlier command stage`}},
+			[]string{`stage "h": show item "g" is not a command stage; it must be "diff", an artifact of an earlier stage or an earlier command stage`}},
 
 		// Several problems at once, reported in file order.
 		{"all problems are collected",
 			"{\n  \"version\": §3,\n  §\"stagse\": 1,\n  \"stages\": [\n" +
 				"    {\"id\": \"a\", \"type\": \"command\", §\"on_fial\": \"a\", \"max_loops\": §0},\n" +
 				"    {\"id\": §\"a\", \"type\": \"gate\", \"show\": [§\"nope\"], \"on_reject\": §\"later\"},\n" +
-				"    {\"id\": \"later\", \"type\": §\"agent\"}\n  ]\n}",
+				"    {\"id\": \"later\", \"type\": \"agent\", \"access\": §\"none\", \"agent\": §\"x\", \"prompt\": \"builtin:spec\"}\n  ]\n}",
 			[]string{
 				`version must be 1`,
 				`unknown key "stagse"; did you mean "stages"?`,
 				`stage "a": unknown key "on_fial"; did you mean "on_fail"?`,
 				`stage "a": max_loops must be an integer from 1 to 20`,
 				`stage "a": duplicate id (stage #1 on line 5 already uses it)`,
-				`stage "a": show item "nope" is not "diff" or an earlier command stage`,
+				`stage "a": show item "nope" is not "diff", an artifact of an earlier stage or an earlier command stage`,
 				`stage "a": on_reject "later" is a later stage; it must name an earlier stage`,
-				`stage "later": agent stages are not supported yet`,
+				`stage "later": access must be "read", "write" or "full" (got "none")`,
+				`stage "later": agent "x" is not in agents`,
 			}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			doc, marks := stripMarkers(tc.doc)
-			if len(marks) != len(tc.msgs) {
-				t.Fatalf("test bug: %d markers but %d messages", len(marks), len(tc.msgs))
-			}
-			wf, err := Parse("wf.json", []byte(doc))
-			if err == nil {
-				t.Fatalf("Parse succeeded: %+v", wf)
-			}
-			if wf != nil {
-				t.Errorf("Parse returned a workflow with its error: %+v", wf)
-			}
-			var perr *Error
-			if !errors.As(err, &perr) {
-				t.Fatalf("error is %T, want *Error: %v", err, err)
-			}
-			var got, want, lines []string
-			for _, p := range perr.Problems {
-				if p.File != "wf.json" {
-					t.Errorf("problem %+v: File = %q, want wf.json", p, p.File)
-				}
-				got = append(got, fmt.Sprintf("%d:%d: %s", p.Line, p.Col, p.Msg))
-				lines = append(lines, fmt.Sprintf("wf.json:%d:%d: %s", p.Line, p.Col, p.Msg))
-			}
-			for i, m := range marks {
-				want = append(want, m+": "+tc.msgs[i])
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("problems:\n got  %q\n want %q", got, want)
-			}
-			if s := err.Error(); s != strings.Join(lines, "\n") {
-				t.Errorf("Error() =\n%s\nwant one problem per line:\n%s", s, strings.Join(lines, "\n"))
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { wantProblems(t, "wf.json", tc.doc, tc.msgs) })
+	}
+}
+
+// wantProblems parses doc, in which § marks where each problem is expected,
+// as a file called file, and checks that Parse refuses it with exactly msgs
+// at the marked places, in order.
+func wantProblems(t *testing.T, file, doc string, msgs []string) {
+	t.Helper()
+	doc, marks := stripMarkers(doc)
+	if len(marks) != len(msgs) {
+		t.Fatalf("test bug: %d markers but %d messages", len(marks), len(msgs))
+	}
+	wf, err := Parse(file, []byte(doc))
+	if err == nil {
+		t.Fatalf("Parse succeeded: %+v", wf)
+	}
+	if wf != nil {
+		t.Errorf("Parse returned a workflow with its error: %+v", wf)
+	}
+	var perr *Error
+	if !errors.As(err, &perr) {
+		t.Fatalf("error is %T, want *Error: %v", err, err)
+	}
+	var got, want, lines []string
+	for _, p := range perr.Problems {
+		if p.File != file {
+			t.Errorf("problem %+v: File = %q, want %s", p, p.File, file)
+		}
+		got = append(got, fmt.Sprintf("%d:%d: %s", p.Line, p.Col, p.Msg))
+		lines = append(lines, fmt.Sprintf("%s:%d:%d: %s", file, p.Line, p.Col, p.Msg))
+	}
+	for i, m := range marks {
+		want = append(want, m+": "+msgs[i])
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems:\n got  %q\n want %q", got, want)
+	}
+	if s := err.Error(); s != strings.Join(lines, "\n") {
+		t.Errorf("Error() =\n%s\nwant one problem per line:\n%s", s, strings.Join(lines, "\n"))
 	}
 }
 

@@ -59,6 +59,12 @@ func TestRunRefusals(t *testing.T) {
 	bothWF := initRepo(t, wfBuildGate)
 	os.WriteFile(filepath.Join(bothWF, ".jackstay", "workflow.yaml"), []byte(wfBuildGateYAML), 0o644)
 	badYAML := initRepoFile(t, "workflow.yaml", "version: 1\nstages:\n  - id: a\n    type: command\n    idempotent: no\n")
+	// Prompt files must be regular files under .jackstay/.
+	noPrompt := initRepoFile(t, "workflow.yaml", wfAgentYAML)
+	linkPrompt := initRepoFile(t, "workflow.yaml", wfAgentYAML)
+	os.MkdirAll(filepath.Join(linkPrompt, ".jackstay", "prompts"), 0o755)
+	os.WriteFile(filepath.Join(linkPrompt, "elsewhere.md"), []byte("Review.\n"), 0o644)
+	os.Symlink(filepath.Join(linkPrompt, "elsewhere.md"), filepath.Join(linkPrompt, ".jackstay", "prompts", "review.md"))
 	for _, c := range []struct {
 		name, dir string
 		args      []string
@@ -73,6 +79,8 @@ func TestRunRefusals(t *testing.T) {
 		{"bad YAML workflow", badYAML, []string{"run", "x"}, 1, "workflow.yaml:5:17: stage \"a\": idempotent must be true or false"},
 		{"bad workflow", badWF, []string{"run", "x"}, 1, "workflow"},
 		{"linked workflow", linkWF, []string{"run", "x"}, 1, "symbolic link"},
+		{"missing prompt file", noPrompt, []string{"run", "x"}, 1, `stage "review": prompt prompts/review.md: ` + filepath.Join(noPrompt, ".jackstay", "prompts", "review.md") + " does not exist"},
+		{"linked prompt file", linkPrompt, []string{"run", "x"}, 1, `stage "review": prompt prompts/review.md: ` + filepath.Join(linkPrompt, ".jackstay", "prompts", "review.md") + " is a symbolic link"},
 		{"missing --workflow file", noWF, []string{"run", "--workflow", "nope.json", "x"}, 1, "nope.json"},
 		{"no intent", noWF, []string{"run"}, 2, "usage"},
 	} {
@@ -86,6 +94,110 @@ func TestRunRefusals(t *testing.T) {
 	}
 	if names, _ := mailbox.Inbox(home).List(); len(names) != 0 {
 		t.Fatalf("a refused run sent %v", names)
+	}
+}
+
+// wfAgentYAML has an agent stage whose prompt is .jackstay/prompts/review.md.
+const wfAgentYAML = `version: 1
+agents:
+  rev: {runner: codex}
+stages:
+  - id: build
+    type: command
+    run: ["true"]
+  - id: review
+    type: agent
+    agent: rev
+    access: read
+    prompt: prompts/review.md
+`
+
+// designExampleBuiltin is the design's example workflow with built-in
+// prompts.
+const designExampleBuiltin = `version: 1
+defaults: {agent: builder, timeout: 45m, budget_usd: 5}
+agents:
+  builder:  {runner: claude}
+  reviewer: {runner: codex, fallback: claude}
+stages:
+  - id: spec
+    type: agent
+    access: read
+    prompt: builtin:spec
+    produces: [spec]
+  - id: approve-spec
+    type: gate
+    show: [spec]
+    on_reject: spec
+  - id: implement
+    type: agent
+    access: write
+    prompt: builtin:implement
+    needs: [spec]
+  - id: verify
+    type: command
+    run: ["go build ./...", "go test ./..."]
+    on_fail: implement
+    max_loops: 3
+  - id: review
+    type: agent
+    agent: reviewer
+    access: read
+    session: fresh
+    prompt: builtin:review
+    produces: [review]
+    result:
+      verdict: [approve, changes_requested]
+    on_result:
+      changes_requested: implement
+    max_loops: 2
+  - id: approve-ship
+    type: gate
+    show: [diff, verify, review]
+    on_reject: implement
+  - id: ship
+    type: command
+    idempotent: false
+    run: []
+`
+
+// checkPrompts accepts built-in prompts and regular files under .jackstay/,
+// and refuses a missing file or a symbolic link anywhere on the way.
+func TestCheckPrompts(t *testing.T) {
+	parse := func(src string) *workflow.Workflow {
+		t.Helper()
+		wf, err := workflow.Parse("wf.yaml", []byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wf
+	}
+	root := t.TempDir()
+	if err := checkPrompts(root, parse(designExampleBuiltin)); err != nil {
+		t.Errorf("built-in prompts: %v", err)
+	}
+	wf := parse(wfAgentYAML)
+	prompt := filepath.Join(root, ".jackstay", "prompts", "review.md")
+	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), `stage "review": prompt prompts/review.md: `+prompt+" does not exist") {
+		t.Errorf("missing prompt: %v", err)
+	}
+	os.MkdirAll(filepath.Dir(prompt), 0o755)
+	os.WriteFile(prompt, []byte("Review.\n"), 0o644)
+	if err := checkPrompts(root, wf); err != nil {
+		t.Errorf("a prompt file: %v", err)
+	}
+	// A directory on the way that is a link is refused too.
+	other := filepath.Join(t.TempDir(), "prompts")
+	os.Rename(filepath.Dir(prompt), other)
+	os.Symlink(other, filepath.Dir(prompt))
+	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("prompt under a linked directory: %v", err)
+	}
+	// So is a directory where the file should be.
+	os.Remove(filepath.Dir(prompt))
+	os.MkdirAll(prompt, 0o755)
+	if err := checkPrompts(root, wf); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("a directory as the prompt: %v", err)
 	}
 }
 

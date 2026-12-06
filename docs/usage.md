@@ -217,7 +217,12 @@ optional.
 |---|---|---|
 | `version` | yes | Always `1`. |
 | `stages` | yes | The stages, in order. At least one. |
-| `defaults.timeout` | no | Time limit of a command stage that sets none. Default `"45m"`. |
+| `defaults.timeout` | no | Time limit of a command or agent stage that sets none. Default `"45m"`. |
+| `defaults.agent` | no | The agent of an agent stage that names none. Must be a key of `agents`. |
+| `defaults.budget_usd` | no | The budget of an agent stage that sets none. |
+| `agents` | no | The agents stages can use, by name (lowercase letters, digits and `-`, at most 32 characters): `{"runner": "claude"}` or `{"runner": "codex", "fallback": "claude"}`. `runner` is `"claude"` (Claude Code) or `"codex"`; `fallback`, another runner, is used when the runner is not installed. |
+| `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
+| `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
 | `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
 | `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is refused until M2. |
@@ -253,7 +258,7 @@ adds:
 | Key | Default | Meaning |
 |---|---|---|
 | `id`, `type` | | As above; `type` is `"gate"`. |
-| `show` | `[]` | What the gate presents: `"diff"` (the run's change from its base commit), and the IDs of earlier command stages (their latest result). |
+| `show` | `[]` | What the gate presents: `"diff"` (the run's change from its base commit), artifacts produced by earlier agent stages, and the IDs of earlier command stages (their latest result), looked up in that order. |
 | `on_reject` | none | An earlier stage to send the run back to when you reject. Without it, a rejection fails the run. Rejections are not capped. |
 | `expires` | never | How long the gate waits before the run fails, as `"24h"`. |
 
@@ -265,6 +270,60 @@ branch is still at that commit; if something moved it, the run fails with
 When you reject, the run goes back to the `on_reject` stage **with the
 worktree as it is**: jackstay does not undo the change. The next visit
 starts from the last commit, and its job is to change it.
+
+### Agent stages
+
+**A run whose workflow has an agent stage is refused for now**: the
+workflow file accepts agent stages, and `jackstay run` checks them, but the
+daemon answers `agent stages cannot run yet` until agent support lands
+later in this milestone.
+
+```yaml
+version: 1
+defaults: {agent: builder, budget_usd: 5}
+agents:
+  builder: {runner: claude}
+  reviewer: {runner: codex, fallback: claude}
+stages:
+  - id: implement
+    type: agent
+    access: write
+    prompt: prompts/implement.md
+    produces: [notes]
+  - id: verify
+    type: command
+    run: [go test ./...]
+    on_fail: implement
+  - id: review
+    type: agent
+    agent: reviewer
+    access: read
+    session: fresh
+    prompt: builtin:review
+    needs: [notes]
+    result:
+      verdict: [approve, changes_requested]
+    on_result:
+      changes_requested: implement
+  - id: approve
+    type: gate
+    show: [diff, notes, verify]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id`, `type` | | As above; `type` is `"agent"`. |
+| `agent` | `defaults.agent` | A key of `agents`. One of the two is required. |
+| `access` | | Required. `"read"` (no edits), `"write"` (edits inside the worktree) or `"full"` (unrestricted; needs `allow_full_access: true`). |
+| `prompt` | | Required. A file under `.jackstay/`, as a relative path with `/` (no `..`), or `"builtin:spec"`, `"builtin:implement"` or `"builtin:review"`. `jackstay run` refuses a prompt file that is missing or a symbolic link. |
+| `produces` | `[]` | Names of the artifacts the stage writes (like stage IDs). Each is produced by one stage, is not `"diff"` and is not the ID of a command stage. |
+| `needs` | `[]` | Artifacts produced by earlier stages that the stage reads. |
+| `session` | `"continue"` | `"continue"` resumes the stage's session when the run comes back to it; `"fresh"` starts a new one each time. |
+| `network` | `"off"` | `"on"` lets the agent's shell reach the network. |
+| `budget_usd` | `defaults.budget_usd` | What one visit may spend, in US dollars: more than 0, at most 10000, at most two decimal places (`5`, `0.50`). |
+| `result` | none | One field and the values the agent may complete with, such as `{"verdict": ["approve", "changes_requested"]}`. Names use lowercase letters, digits and `_`. |
+| `on_result` | none | Result values mapped to earlier stages the run goes back to. Needs `result`. |
+| `on_fail`, `max_loops`, `timeout` | | As for command stages. `max_loops` caps the `on_fail` and `on_result` loops together. |
 
 ### Mistakes are reported with the line and column
 
@@ -884,7 +943,8 @@ such processes in the step itself.
 Stated plainly, so you do not go looking:
 
 - **Agent stages.** jackstay does not run Claude Code, Codex or any other
-  agent yet. The adapters, the `jackstay mcp` tool server, sessions that
+  agent yet: a workflow may declare agent stages, but a run with one is
+  refused. The adapters, the `jackstay mcp` tool server, sessions that
   resume, and the default spec → implement → verify → review pipeline are
   milestone 2, in progress. The design is in [design.md](design.md).
 - `jackstay init`, `doctor`, `clean`, `answer` and

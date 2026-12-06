@@ -138,8 +138,27 @@ func TestJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
+	agents, err := Parse("workflow.yaml", []byte(designExampleYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
 	for name, w := range map[string]*Workflow{
-		"parsed example": parsed,
+		"parsed example":        parsed,
+		"parsed agent workflow": agents,
+		"agent keys, empty and not": {
+			Version:         1,
+			Defaults:        Defaults{Agent: "a", BudgetUSD: 1},
+			Agents:          map[string]Agent{},
+			Shell:           Shell{Allow: []string{}},
+			AllowFullAccess: true,
+			Stages: []Stage{
+				{ID: "x", Type: TypeAgent, Agent: "a", Access: AccessFull, Prompt: "p/x.md", Produces: []string{},
+					Needs: nil, Session: SessionFresh, Network: NetworkOn, BudgetUSD: MaxUSD,
+					Result: map[string][]string{"v": {}}, OnResult: map[string]string{}, MaxLoops: 1, Timeout: 1},
+				{ID: "y", Type: TypeAgent, Produces: []string{"a", "b"}, Needs: []string{"a"}, BudgetUSD: 1230,
+					OnResult: map[string]string{"ok": "x"}},
+			},
+		},
 		"empty slices stay empty, absent ones stay nil": {
 			Version:   1,
 			Defaults:  Defaults{Timeout: Duration(time.Hour)},
@@ -173,20 +192,28 @@ func TestJSONRoundTrip(t *testing.T) {
 // What Marshal writes for a parsed workflow is itself a valid workflow file
 // that parses back to the same value.
 func TestMarshalledWorkflowParsesBack(t *testing.T) {
-	want, err := Parse("workflow.json", []byte(fullExample))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	b, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
-	}
-	got, err := Parse("again.json", b)
-	if err != nil {
-		t.Fatalf("Parse(%s): %v", b, err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Parse(Marshal(w)) =\n%+v\nwant\n%+v", got, want)
+	for name, doc := range map[string]string{
+		"workflow.json":       fullExample,
+		"agents.yaml":         designExampleYAML,
+		"builtin-agents.json": builtinPrompts(designExample),
+		"full-access.json": agentWF(`  "allow_full_access": true, "shell": {"allow": ["make"]},`+"\n",
+			`{"id": "x", "type": "agent", "agent": "reviewer", "access": "full", "prompt": "builtin:review", "budget_usd": 0.05, "network": "on"}`),
+	} {
+		want, err := Parse(name, []byte(doc))
+		if err != nil {
+			t.Fatalf("Parse(%s): %v", name, err)
+		}
+		b, err := json.Marshal(want)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		got, err := Parse("again.json", b)
+		if err != nil {
+			t.Fatalf("Parse(%s): %v", b, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Parse(Marshal(w)) =\n%+v\nwant\n%+v", name, got, want)
+		}
 	}
 }
 
@@ -195,6 +222,13 @@ func TestMarshalKeepsTheKeysThatApplyToTheStageType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
+	a, err := Parse("workflow.yaml", []byte(designExampleYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Stages 3 to 5 are the design example's verify, review and
+	// approve-ship.
+	w.Stages = append(w.Stages, a.Stages[3:6]...)
 	b, err := json.Marshal(w)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -220,6 +254,10 @@ func TestMarshalKeepsTheKeysThatApplyToTheStageType(t *testing.T) {
 		// ship is not idempotent and says so; it has no on_fail.
 		{2, []string{"id", "type", "run", "max_loops", "idempotent", "timeout"}, []string{"on_fail", "show", "on_reject", "expires"}},
 		{1, []string{"id", "type", "show", "on_reject", "expires"}, []string{"run", "on_fail", "max_loops", "idempotent", "timeout"}},
+		{3, []string{"run", "on_fail", "idempotent"}, agentOnlyKeys},
+		{4, []string{"id", "type", "agent", "access", "prompt", "produces", "session", "network", "budget_usd",
+			"result", "on_result", "max_loops", "timeout"}, []string{"run", "idempotent", "show", "on_reject", "expires", "needs", "on_fail"}},
+		{5, []string{"show", "on_reject"}, append([]string{"run", "on_fail", "max_loops", "idempotent", "timeout"}, agentOnlyKeys...)},
 	} {
 		st := out.Stages[tc.stage]
 		for _, k := range tc.has {
@@ -240,6 +278,9 @@ func TestMarshalKeepsTheKeysThatApplyToTheStageType(t *testing.T) {
 		t.Errorf("build idempotent = %v, want true", v)
 	}
 }
+
+// agentOnlyKeys are the keys only an agent stage has.
+var agentOnlyKeys = []string{"agent", "access", "prompt", "produces", "needs", "session", "network", "budget_usd", "result", "on_result"}
 
 func TestStageLookup(t *testing.T) {
 	w := fullExampleWant()

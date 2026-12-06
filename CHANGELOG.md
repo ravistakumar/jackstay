@@ -10,6 +10,15 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- The workflow schema has agents and agent stages: top-level `agents`
+  (`runner`: `claude` or `codex`, optional `fallback`), `defaults.agent`,
+  `defaults.budget_usd`, `shell.allow` and `allow_full_access`, and
+  `type: agent` stages with `agent`, `access`, `prompt`, `produces`,
+  `needs`, `session`, `network`, `budget_usd`, `result` and `on_result`,
+  checked with `file:line:col` messages like the rest. Gates can `show`
+  an artifact. `jackstay run` refuses a prompt file that is missing or a
+  symbolic link. Runs with agent stages are refused by the daemon until
+  the engine can run them.
 - YAML workflows: `.jackstay/workflow.yaml` is read as an alternative to
   `workflow.json` (having both is an error), as is `--workflow FILE.yaml`
   or `.yml`. The schema, the `file:line:col` messages with did-you-mean

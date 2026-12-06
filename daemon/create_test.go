@@ -157,6 +157,7 @@ func TestPrepareCreateInvalid(t *testing.T) {
 		"unknown field":  {func() []byte { return []byte(`{"repo":"/x","bogus":1}`) }, "bogus"},
 		"unknown format": {func() []byte { a := ok; a.Format = "toml"; return mustJSON(a) }, "format"},
 		"not JSON":       {func() []byte { return []byte(`[`) }, "arguments"},
+		"agent stage":    {func() []byte { a := ok; a.Workflow = []byte(wfAgent); return mustJSON(a) }, `stage "review": agent stages cannot run yet`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -173,6 +174,34 @@ func TestPrepareCreateInvalid(t *testing.T) {
 				t.Fatalf("the run dir exists: %v", err)
 			}
 		})
+	}
+}
+
+// wfAgent is a valid workflow with an agent stage, which no run can have
+// until the engine runs agent stages.
+const wfAgent = `{"version": 1, "agents": {"rev": {"runner": "codex"}}, "stages": [
+  {"id": "build", "type": "command", "run": ["true"]},
+  {"id": "review", "type": "agent", "agent": "rev", "access": "read", "prompt": "builtin:review"}
+]}`
+
+// A run.create whose workflow has an agent stage is refused with a reply
+// that names the stage, and no run is created.
+func TestCreateRefusesAgentStages(t *testing.T) {
+	home := newHome(t, true)
+	repo, _ := initRepo(t)
+	startInProc(t, home, nil)
+	c := sendCreate(t, home, repo, "x", wfAgent, testVars(nil), nil)
+	r := waitReply(t, home, c.ID, 10*time.Second)
+	if r.OK || r.Error == nil || r.Error.Code != "bad_command" || !strings.Contains(r.Error.Message, `stage "review"`) ||
+		!strings.Contains(r.Error.Message, "agent stages cannot run yet") {
+		t.Fatalf("reply %+v %+v", r, r.Error)
+	}
+	run, _ := engine.RunIDFor(c.ID)
+	if _, err := os.Stat(filepath.Join(home, "runs", run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the run dir of a refused run: %v", err)
+	}
+	if n := len(ledgerRecords(t, home, engine.EventCommandRejected)); n != 1 {
+		t.Fatalf("%d ledger rejections, want 1", n)
 	}
 }
 

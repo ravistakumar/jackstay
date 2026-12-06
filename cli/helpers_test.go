@@ -147,16 +147,25 @@ func reap(t *testing.T, home string) {
 }
 
 // killAttempts SIGKILLs each attempt's shim while shim.lock is held and its
-// child group while child.lock is held, and returns the shim pids.
+// child group while child.lock is held, and returns the shim pids. It waits
+// for a shim to be gone (its lock free) before killing the child: a signal
+// is delivered asynchronously, and a shim still running when its child
+// dies records the exit, which is a different case (an exit, not a loss).
 func killAttempts(home string) []int {
 	var pids []int
 	dirs, _ := filepath.Glob(filepath.Join(home, "runs", "*", "attempts", "*"))
 	for _, dir := range dirs {
 		var st shim.Started
 		if shim.ReadJSON(filepath.Join(dir, shim.StartedFile), &st) == nil && st.ShimPID > 1 {
-			if held, _ := shim.LockHeld(filepath.Join(dir, shim.ShimLockFile)); held {
+			lock := filepath.Join(dir, shim.ShimLockFile)
+			if held, _ := shim.LockHeld(lock); held {
 				syscall.Kill(st.ShimPID, syscall.SIGKILL)
 				pids = append(pids, st.ShimPID)
+				for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+					if held, _ := shim.LockHeld(lock); !held {
+						break
+					}
+				}
 			}
 		}
 		var ch shim.Child

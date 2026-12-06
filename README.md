@@ -204,6 +204,30 @@ written so that others can build independent verifiers.
 | M4 | Local web UI, HTTP API, notifications, install script and releases | planned |
 | M5 | More agents (ACP), memory backends, server mode for teams | planned |
 
+**Works today, with tests on every commit:**
+
+- Command stages, human gates, harness commits, and crash recovery: kill
+  the daemon at any point and the run finishes with each step run once.
+- `jackstay verify`: the hash chain, anchors, blobs and commits of a run.
+- Workflows in YAML or JSON, and `jackstay init`.
+- Agent stages with the scripted test agent:
+  - artifacts, notes and questions to you (`jackstay answer`);
+  - resume in the same session after a crash, an early stop or a usage
+    limit;
+  - loops on a failed check or a review result, capped;
+  - a budget gate that asks you whether to extend or stop.
+- The Claude Code runner (`runner: claude`): command line, sandbox
+  settings per `access`, and decoding of its output. It is tested against
+  recorded transcripts and a stand-in program only.
+
+**Not yet:**
+
+- A run with a live Claude Code session.
+- Codex as a runner.
+- An end-to-end test of the default pipeline that `jackstay init` writes.
+- `jackstay doctor`, `clean` and `retry --fresh`.
+- Release binaries.
+
 Platforms: macOS and Linux (git 2.40 or later). Development happens on
 macOS; Linux is tested in CI. Windows is not supported yet. There are no
 release binaries yet: build from source.

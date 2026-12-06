@@ -431,7 +431,8 @@ refused, and Claude is told so):
 | `full` | `--dangerously-skip-permissions` | **Off** |
 
 A sandboxed shell may write the worktree and temporary space but not the
-repository's `.git` directory, and may not read:
+repository's `.git` directory or the worktree's own `.git` file, and may
+not read:
 
 - the usual secrets under your home directory: `~/.ssh`, `~/.gnupg`,
   `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`,
@@ -449,7 +450,9 @@ repository's `.git` directory, and may not read:
   other runs' worktrees; only the stage's own worktree is readable again.
 
 These paths are given to the sandbox as real paths (links resolved), so
-a `HOME` or `JACKSTAY_HOME` reached through a link is still denied.
+a `HOME` or `JACKSTAY_HOME` reached through a link is still denied, and a
+home secret that is itself a link (as dotfile managers such as stow or
+chezmoi make them) is denied both where it is and where it leads.
 
 Other paths are readable: a credential stored elsewhere is not protected,
 and the macOS keychain is guarded by the system, not by this list. Network
@@ -477,7 +480,9 @@ worktree, where jackstay does not check; when a link cannot be resolved
 at all (dangling, a loop, or unreadable), so **a dangling link anywhere
 in the worktree blocks Claude stages** until it is removed; or when the
 worktree is itself a link. Only the worktree's own `.git` is not
-searched; a `.git` directory deeper in the worktree is. A worktree of
+searched, so it must be the file `git worktree add` made: a directory or
+link in its place, or a link leading into it, is refused. A `.git`
+directory deeper in the worktree is searched. A worktree of
 more than 1,000,000 entries is refused too, as too large to check.
 Nothing under `.claude` is
 allowed: jackstay cannot vet what a command, skill or agent file grants,

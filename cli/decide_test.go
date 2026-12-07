@@ -70,7 +70,17 @@ func TestApproveAndReject(t *testing.T) {
 		!strings.Contains(r.errOut, "no longer open") || !strings.Contains(r.errOut, "decided (approve)") {
 		t.Fatalf("second approve: %+v", r)
 	}
-	// Without --run only unsealed runs are read, and this one is sealed.
+	// Without --run only unsealed runs are read. The ledger's run.sealed
+	// follows the run's own run.completed, so wait for it: until then the
+	// run is still read, and the message above is the right one.
+	eventually(t, 30*time.Second, "run "+f.run+" sealed in the ledger", func() bool {
+		l, err := readLedger(f.home)
+		if err != nil {
+			return false
+		}
+		lr, err := l.resolve(f.run)
+		return err == nil && lr.Sealed
+	})
 	if r := cliRun(t, f.env, "approve", g.ID); r.code != 1 || !strings.Contains(r.errOut, "no open gate") {
 		t.Fatalf("second approve without --run: %+v", r)
 	}

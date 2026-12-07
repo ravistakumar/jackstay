@@ -77,15 +77,17 @@ Command stages and gates need neither.
 **With Go** (1.25 or later, the version in `go.mod`):
 
 ```sh
-go install github.com/ravistakumar/jackstay/cmd/jackstay@latest
+go install github.com/ravistakumar/jackstay/cmd/jackstay@v0.1.0   # or @latest
 export PATH="$(go env GOPATH)/bin:$PATH"   # if jackstay is not found
 jackstay version
 ```
 
-**From a release.** There is no release yet. Once there is, each
-release has an archive per system (`jackstay_<version>_<os>_<arch>.tar.gz`,
-for `linux` or `darwin` and `amd64` or `arm64`) and a `SHA256SUMS` file.
-Download yours and `SHA256SUMS` into one directory, then:
+**From a release.** Each [release](https://github.com/ravistakumar/jackstay/releases)
+has an archive per system (`jackstay_<version>_<os>_<arch>.tar.gz`, for
+`linux` or `darwin` and `amd64` or `arm64`) and a `SHA256SUMS` file. For
+v0.1.0 on an Apple silicon Mac, say, that is
+`jackstay_v0.1.0_darwin_arm64.tar.gz`. Download yours and `SHA256SUMS`
+into one directory, then:
 
 ```sh
 shasum -a 256 -c --ignore-missing SHA256SUMS   # on Linux: sha256sum -c --ignore-missing SHA256SUMS
@@ -243,9 +245,9 @@ written so that others can build independent verifiers.
 |---|---|---|
 | M0 | Scaffold, design, CI | done |
 | M1 | Durable core: journal, daemon, shims, worktrees, gates, `verify`, crash suite | done |
-| M2 | Agents as stages: Claude Code and Codex adapters, tool server, YAML workflows, `doctor`, `clean` | in progress |
+| M2 | Agents as stages: Claude Code and Codex adapters, tool server, YAML workflows, `doctor`, `clean` | done (v0.1.0) |
 | M3 | Trust and control: permission routing, enforced budgets, signed checkpoints and approvals, evidence export | planned |
-| M4 | Local web UI, HTTP API, notifications, install script and releases | planned |
+| M4 | Local web UI, HTTP API, notifications, install script, Homebrew tap | planned |
 | M5 | More agents (ACP), memory backends, server mode for teams | planned |
 
 **Works today, with tests on every commit:**
@@ -293,18 +295,15 @@ written so that others can build independent verifiers.
   failing the stage.
 - `workspace.root: "sibling"` (worktrees beside the repository) and
   `workspace.setup` (setup commands): refused if a workflow sets them.
-
 - Much live use: each runner has run only a short smoke test. What it
   did not exercise (network on, Codex with write access or resuming a
   thread, usage limits) is listed in [docs/usage.md](docs/usage.md).
 - A budget for a Codex stage: Codex reports tokens but no cost, so
   `budget_usd` is not enforced there (the run says so).
-- A release. The archives and a draft release are built from a tag
-  ([docs/releasing.md](docs/releasing.md)), but none has been made.
 
 Platforms: macOS and Linux (git 2.40 or later). Development happens on
-macOS; Linux is tested in CI. Windows is not supported yet. There are no
-release binaries yet: install with `go install` or build from source.
+macOS; Linux is tested in CI. Windows is not supported yet. Release
+binaries are on the [releases page](https://github.com/ravistakumar/jackstay/releases).
 
 Known limits are stated plainly in the design: locally the journal is
 tamper-evident, not tamper-proof, and agents run as your OS user, so their

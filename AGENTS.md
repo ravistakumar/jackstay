@@ -66,6 +66,7 @@ If Go's default build cache is not writable (some sandboxes), set
 
 ## Where things stand
 
-M1 (the durable core) is complete. M2 (agent stages, the Claude Code and
-Codex adapters, the MCP tool server, YAML workflows) is in progress; parts
-of `docs/design.md` marked M2 describe code that does not exist yet.
+M1 (the durable core) and M2 (agent stages, the Claude Code and Codex
+adapters, the MCP tool server, YAML workflows) are complete and released
+as v0.1.0. M3 (trust and control) is planned; `docs/design.md` marks
+what is as built and what is still a plan.

@@ -1,14 +1,117 @@
 # Changelog
 
 All notable changes to jackstay are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). jackstay has no
-release yet; versions will follow [Semantic Versioning](https://semver.org/)
-once it does, and the journal format is versioned on its own
-([docs/journal-format.md](docs/journal-format.md)).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/). The journal format is
+versioned on its own ([docs/journal-format.md](docs/journal-format.md)).
 
 ## [Unreleased]
 
-### M2: agents inside the harness (in progress)
+## [0.1.0] - 2026-12-06
+
+The first release. jackstay runs agent-driven software work as durable
+stages: Claude Code or Codex sessions, shell checks and human approval
+gates, in order, on a git worktree and branch of their own. Each run is
+kept in a hash-chained journal that anyone can check without a secret,
+and a run survives the harness being killed: agents keep working and are
+picked up again. One Go binary with no dependencies outside the standard
+library, for macOS and Linux.
+
+### Added
+
+- **Durable runs.** A daemon, started on demand, drives the runs. Every
+  child (an agent CLI or a check) runs under a detached shim that keeps it
+  going while the daemon is down. Kill the daemon at any point and the run
+  finishes with each step run once; an agent that dies is resumed in its
+  own session. `make demo` shows a run surviving `kill -9`.
+- **A journal anyone can check.** Each run's journal and a global ledger
+  are hash-chained lines, anchored and sealed, beside a content-addressed
+  blob store. `jackstay verify` checks the chain, the anchors, the blobs,
+  each gate decision against what the gate showed, and the harness's
+  commits, and names the first bad record. The format, version 1, is
+  specified for independent verifiers in
+  [docs/journal-format.md](docs/journal-format.md) and is frozen from
+  this release.
+- **Workflows** in `.jackstay/workflow.yaml` (a strict YAML subset) or
+  `.jackstay/workflow.json`: `agent`, `command` and `gate` stages, capped
+  loops back on a failed check (`on_fail`) or an agent's result
+  (`on_result`), and `on_reject` from a gate. With no workflow file, a
+  built-in pipeline (spec, approve, implement, verify, review, approve,
+  ship) runs with the checks detected from the repository (Go, a
+  `package.json` test script, Cargo, pytest or a Makefile `test` target);
+  `jackstay init` writes it out for editing.
+- **Agent stages** on Claude Code (`runner: claude`) and the Codex CLI
+  (`runner: codex`). The agent works through jackstay's MCP tool server: it
+  reads the run's context and earlier artifacts, writes artifacts and
+  notes, asks you questions (`jackstay answer`), and completes the stage
+  with a status and a result. A session that crashes, stops early or hits
+  a usage limit is resumed in the same session. A Claude stage's
+  `budget_usd` is passed to Claude, and a spent budget opens a gate to
+  extend or stop.
+- **Sandboxed agents.** With `access: read` or `write`, each agent runs
+  inside its own CLI's sandbox: writes only to the worktree (none for
+  `read`) and temporary space, never to `.git`; no network unless the stage
+  sets `network: on`; no reads of home secrets, agent logins or jackstay's
+  data directory. Sessions are kept apart from your personal agent setup
+  (user settings, plugins, hooks, MCP servers). `access: full` needs
+  `allow_full_access: true` in the workflow.
+- **Git, apart from your checkout.** One worktree and branch
+  (`jackstay/<slug>-<id>`) per run. The harness commits at stage
+  boundaries, with trailers naming the run, stage, effect and journal
+  record. An approval is bound to the exact head and patch it showed; a
+  branch moved behind the harness's back fails the run rather than being
+  carried on.
+- **CLI:** `run`, `status`, `attach`, `gates`, `approve`, `reject`,
+  `decide`, `answer`, `show`, `diff`, `log`, `verify`, `cancel`, `retry`
+  (and `retry --fresh`), `clean`, `doctor`, `init`, `up`, `down`,
+  `version`. See [docs/usage.md](docs/usage.md).
+- **Release archives** for Linux and macOS on amd64 and arm64, with
+  `SHA256SUMS`.
+
+### Tested
+
+- On every commit, on macOS and Linux (CI): the test suite with `-race`;
+  a crash suite that kills the daemon at every registered failpoint and
+  checks that the run converges; the documented CLI flows end to end; and
+  the default pipeline end to end with a scripted agent standing in for
+  Claude Code and Codex. Development happens on macOS; Linux is tested in
+  CI only.
+- Live, once, in a throwaway repository: the default pipeline from spec to
+  ship with Claude Code 2.1.326 writing and Codex 0.167.0 reviewing,
+  through a `kill -9` of the daemon during implement and a `retry` that
+  resumed the same Claude session; and a probe of `access: read` in which
+  both agents were denied `~/.ssh`, jackstay's data directory and writes to
+  the worktree. Not yet exercised live: `network: on`, Codex with `access:
+  write` or resuming a thread, usage limits, Claude's budget flag and its
+  sandbox's refusal to run unsandboxed. [docs/usage.md](docs/usage.md)
+  lists what was and was not exercised for each runner.
+
+### Known limits
+
+- Locally the journal is tamper-evident, not tamper-proof. Agents run as
+  your OS user, so their own CLI's sandbox is what keeps them out of the
+  rest of your machine, and `command` stages (your checks) run
+  unsandboxed with your rights, as local CI does. See the trust model in
+  [docs/design.md](docs/design.md) and [SECURITY.md](SECURITY.md).
+- Claude Code stages read no settings of yours or of the repository, and
+  so no `CLAUDE.md` either; put what the agent needs in the stage prompts.
+  Codex stages read the repository's `AGENTS.md`.
+- Codex reports no cost, so `budget_usd` is not enforced on a Codex stage
+  (the run says so).
+- An agent that completes its stage (`done`) and then exits non-zero, or
+  is lost to a reboot, fails the stage rather than having it committed.
+- The macOS binaries are not signed or notarized; see the install notes in
+  [README.md](README.md#install).
+- Not supported yet: Windows; `workspace.root: sibling` and
+  `workspace.setup` (refused); signed checkpoints and approvals, enforced
+  budgets beyond Claude's own, and evidence export (planned).
+
+## Development log before 0.1.0
+
+The entries below were written as jackstay was built, before its first
+release; [0.1.0] above sums them up.
+
+### M2: agents inside the harness
 
 - `approve`, `reject`, `decide` and `answer` on a gate that is no longer
   open say what closed it ("no longer open: superseded", "decided
@@ -21,14 +124,14 @@ once it does, and the journal format is versioned on its own
 - `jackstay clean` removes a failed run's `runs/<run>/env.json` (the
   `env.secret` values kept for `retry`) with its worktree, as SECURITY.md
   said it would; a run without its worktree cannot be retried. A file
-  left by an earlier clean is removed too (final M2 review, I3).
+  left by an earlier clean is removed too.
 - Claude's sandbox settings deny writing every entry at the top of the
   data directory but `worktrees` (`inbox`, `replies`, `runs`, `blobs`,
   `ledger.log`, `tmp`, `daemon.lock`, `daemon.log`, `daemon.err`,
   `stopped`, `locks`) on every sandboxed turn, from one list a test holds
-  to what the daemon makes. Writes there were refused only because nothing allowed them; a
-  data directory inside Claude's own temp directory would have been
-  writable, inbox included (final M2 review, m2).
+  to what the daemon makes. Writes there were refused only because nothing
+  allowed them; a data directory inside Claude's own temp directory would
+  have been writable, inbox included.
 - Nothing that runs outside an agent's sandbox may lie where a sandboxed
   agent may write (the run's `TMPDIR`, `/tmp`, `/private/tmp`,
   `/var/tmp`, the data directory): `jackstay run` launches the agent CLI
@@ -38,8 +141,7 @@ once it does, and the journal format is versioned on its own
   directory inside a temporary directory; and the agent CLI's `PATH`
   loses such directories, with a warning, and is always set explicitly.
   Before, an agent could replace a link or plant `git` or `node` there,
-  and the next attempt ran it outside any sandbox (final M2 review, I1,
-  and its security review).
+  and the next attempt ran it outside any sandbox.
 - Before every Claude Code or Codex launch, the worktree's `.git` file
   must name the run's own administrative directory, and that directory
   the repository's git directory (the link-back check harness git
@@ -47,12 +149,11 @@ once it does, and the journal format is versioned on its own
   also deny its file tools the `.git` file (`Edit(//<worktree>/.git)`).
   An agent CLI runs git in the worktree at startup, outside its sandbox,
   and a rewritten gitfile would have pointed it at a git directory, and
-  config, of the agent's (final M2 review, I2).
+  config, of the agent's.
 - A Codex agent's shell gets `JACKSTAY_AGENT=1`
   (`-c shell_environment_policy.set.JACKSTAY_AGENT="1"`):
   `inherit="core"` had dropped it, so the CLI's advisory refusal of
-  `approve`, `reject` and `decide` never fired there (final M2 review,
-  m1).
+  `approve`, `reject` and `decide` never fired there.
 - Ready to release: `make dist VERSION=vX.Y.Z` (`scripts/dist.sh`)
   builds `jackstay_<version>_<os>_<arch>.tar.gz` for Linux and macOS on
   amd64 and arm64, each with `jackstay`, `LICENSE`, `README.md` and
@@ -62,7 +163,7 @@ once it does, and the journal format is versioned on its own
   pushed `v*` tag on a commit of `main` runs the CI checks again and
   creates a draft release with the archives and the tag's section of
   this file as notes (a pre-release without its own section takes
-  `[Unreleased]`'s); it never publishes, and has not run yet. The maintainer's
+  `[Unreleased]`'s); it never publishes. The maintainer's
   steps are in [docs/releasing.md](docs/releasing.md); README and
   [docs/usage.md](docs/usage.md) say how to install with `go install` or
   from a release archive.
@@ -70,7 +171,7 @@ once it does, and the journal format is versioned on its own
   release: after it, a change a version 1 reader would reject or misread
   needs version 2 ([docs/journal-format.md](docs/journal-format.md),
   "Versions").
-- First live runs (M2 task 9), in a throwaway repository: the default
+- First live runs, in a throwaway repository: the default
   pipeline from spec to ship with Claude Code 2.1.326 (`haiku`) writing and
   Codex 0.167.0 (effort `low`) reviewing, through a `kill -9` of the daemon
   during implement (one attempt, one session, one commit) and a `retry`

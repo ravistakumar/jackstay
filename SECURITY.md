@@ -18,8 +18,8 @@ you ask otherwise.
 
 ## Supported versions
 
-jackstay has no release yet. Fixes go to `main`; once releases start, the
-latest release is supported.
+The latest release is supported; fixes go to `main` and into the next
+release.
 
 ## What counts
 
@@ -50,7 +50,7 @@ journal, blob or log other than through a stage's own output.
 
 ## What jackstay enforces, and what it leaves to you
 
-These hold today (M1). Each "known limit" below is by design or on the
+These hold as of v0.1.0. Each "known limit" below is by design or on the
 roadmap; it is not a vulnerability.
 
 **The data directory** (`~/.jackstay`, or `JACKSTAY_HOME`)

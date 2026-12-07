@@ -40,7 +40,7 @@ versions you have. Command stages and gates need neither.
 With Go 1.25 or later (the version in `go.mod`):
 
 ```sh
-go install github.com/ravistakumar/jackstay/cmd/jackstay@latest
+go install github.com/ravistakumar/jackstay/cmd/jackstay@v0.1.0   # or @latest
 jackstay version
 ```
 
@@ -61,9 +61,10 @@ If `jackstay` is not found, add Go's bin directory to your `PATH`:
 `export PATH="$(go env GOPATH)/bin:$PATH"`. A build from a clone reports
 the commit it was built from; `+dirty` means the tree had local changes.
 
-**From a release.** There is no release yet. Once there is, each release
+**From a release.** Each [release](https://github.com/ravistakumar/jackstay/releases)
 has an archive per system, `jackstay_<version>_<os>_<arch>.tar.gz` for
-`linux` or `darwin` and `amd64` or `arm64`, holding `jackstay`,
+`linux` or `darwin` and `amd64` or `arm64` (for v0.1.0 on an Apple silicon
+Mac, `jackstay_v0.1.0_darwin_arm64.tar.gz`), holding `jackstay`,
 `LICENSE`, `README.md` and `CHANGELOG.md`, and a `SHA256SUMS` file.
 Download yours and `SHA256SUMS` into one directory, check the sum, unpack
 it and put `jackstay` on your `PATH`:
@@ -2193,8 +2194,5 @@ Stated plainly, so you do not go looking:
   Locally the journal is tamper-evident, not tamper-proof: someone who can
   rewrite both the journal and its anchors can rewrite history. See the
   trust model in [design.md](design.md).
-- **A release.** `make dist` and the release workflow build the
-  archives from a tag ([releasing.md](releasing.md)), but no release has
-  been made: install with `go install`.
 - **A web UI, an API, notifications, an install script** (M4).
 - **Windows.** macOS and Linux only.

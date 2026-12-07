@@ -3,8 +3,8 @@
 This document specifies the files jackstay writes as its record of what
 happened: the ledger, the run journals, the blobs they cite, and the git
 commits they bind to. It is written for anyone who wants to check those
-files without jackstay's code. It describes what jackstay writes (M1, and
-the agent stages of M2 so far) and what `jackstay verify` checks.
+files without jackstay's code. It describes what jackstay writes, as of
+v0.1.0, and what `jackstay verify` checks.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. A
 *writer* is the jackstay daemon, the only process that appends to a
@@ -75,7 +75,7 @@ Each `<json>` is a record. Its members, in the order jackstay writes them:
 A reader SHOULD accept members it does not know, so that a newer writer
 of the same version can add one. A writer MUST emit each member once, in
 the exact case shown, as valid UTF-8. A verifier SHOULD treat a record with
-a duplicate or case-variant envelope member as corrupt; jackstay M1 does
+a duplicate or case-variant envelope member as corrupt; jackstay v0.1.0 does
 not yet (it decodes with Go's `encoding/json`, which matches member names
 case-insensitively and lets the last duplicate win), which matters only
 for crafted records, since the hash still covers every byte. Of the members above, `run`, `cause`,
@@ -113,7 +113,7 @@ is not damage:
 is not a good frame (whatever follows it), or an unterminated tail of
 1,048,642 bytes or more. A verifier MUST report the journal as corrupt,
 naming the seq the bad frame should have had, and SHOULD give its byte
-offset (jackstay M1's `verify` names the seq only). The writer MUST NOT modify a damaged journal: a damaged run
+offset (jackstay v0.1.0's `verify` names the seq only). The writer MUST NOT modify a damaged journal: a damaged run
 journal is quarantined (left as it is and not opened), and a damaged
 ledger stops the daemon from starting.
 
@@ -165,7 +165,7 @@ readers take the ledger as it comes and ignore a record they cannot use.)
    last one counts.
 5. The data of the run's genesis record (its seq 1) is byte-identical to
    the ledger `run.created`'s `genesis`. The writer guarantees this by
-   writing the one from the other; jackstay M1's verify does not check
+   writing the one from the other; jackstay v0.1.0's verify does not check
    it.
 
 ## 6. Record types
@@ -484,34 +484,33 @@ ledger's anchors and seal.
 
 ## Versions
 
-- **1** (jackstay M1): this document. M2 adds, before any release, the
-  agent payload fields above (`run.created` `files` and `runners`, the
-  agent attempt spec, `attempt.session_bound` `warning`,
-  `attempt.tool_requested` `content_blob`, the `attempt.completed`
-  payload, `attempt.exited` `turn_ended` and `usage`, `effect.requested`
-  `params.artifacts`, `out_seq` on `artifact.recorded` and `note.added`,
-  `attempt.retry_scheduled`, `resume_prompt` on `attempt.requested`,
-  `attempt.exited` `reset_at`, `attempt.lost` `cannot_start`, class
-  `budget`; and from 4c `attempt.parked`, retry modes `answer` and
-  `budget` with `gate`, question and budget gates with `out_seq`,
-  `budget.extended`, `feedback` on `attempt.requested`, the `feedback`
-  effect and `result.prompt`, manifest `missing`, `from.class`; class
-  `agent_blocked` is gone; and from task 5 `run.created` `runner_paths`,
-  the agent policy's `spent_usd` and `attempt.started` `warnings`; and
-  from task 7 `attempt.held`, the straggler gate kind with its choices
-  `recheck` and `fail`, and class `straggler`; and from task 8 `run.retried`
-  `fresh`, `from` `fresh`, `failure` and `snapshot`, the `snapshot` and
-  `reset` effects with `params.attempt` and `result.ref`, feedback
-  `head`, `attempt.held` `shim_died`, and straggler gates while a run is
-  cancelling; and from task 9a the agents' `model` and `effort` in
-  `run.created`'s workflow, and `spec.model`, `spec.effort` and the
-  top-level `effort` on `attempt.requested`)
-  and the blob fields `verify` reads among them. A journal M1 wrote has
-  none of them and verifies as before; the version stays 1 until the
-  first release fixes it.
+- **1** (jackstay v0.1.0): this document. Version 1 was first written by
+  the pre-release builds of the durable core, which had no agent stages.
+  Before v0.1.0 it gained, additively, the agent payloads above:
+  `run.created` `files`, `runners` and `runner_paths`, and the agents'
+  `model` and `effort` in its workflow; the agent attempt spec, with the
+  policy's `spent_usd`, `spec.model`, `spec.effort`, the top-level
+  `effort`, `resume_prompt` and `feedback` on `attempt.requested`;
+  `attempt.started` `warnings`; `attempt.session_bound` `warning`;
+  `attempt.tool_requested` `content_blob`; the `attempt.completed`
+  payload; `attempt.exited` `turn_ended`, `usage` and `reset_at`;
+  `attempt.lost` `cannot_start`; `attempt.retry_scheduled` with retry
+  modes `answer` and `budget` and its `gate`; `attempt.parked`;
+  `attempt.held` with `shim_died`; question and budget gates with
+  `out_seq`, and the straggler gate kind with choices `recheck` and
+  `fail`;
+  `budget.extended`; `effect.requested` `params.artifacts`; the
+  `feedback` effect with `result.prompt` and `head`, and the `snapshot`
+  and `reset` effects with `params.attempt` and `result.ref`;
+  `run.retried` `fresh`; `from` `fresh`, `failure`, `snapshot` and
+  `class`; `out_seq` on `artifact.recorded` and `note.added`; manifest
+  `missing`; and the failure classes `budget` and `straggler` (the
+  pre-release class `agent_blocked` is gone). It also gained the blob
+  fields among them that `verify` reads. A journal written before these
+  existed has none of them and verifies as before.
 
-Version 1 is frozen from jackstay's first tagged release. From then on,
-a change that a reader of version 1 would reject or misread (a frame or
+Version 1 is frozen from jackstay v0.1.0, the first tagged release. From
+then on, a change that a reader of version 1 would reject or misread (a frame or
 hash computed differently, a member or field whose meaning changes or
 that becomes required, a record type whose effect on the run changes)
 needs a new version number in `v` and in this document. A change that

@@ -77,16 +77,30 @@ func finish(t *testing.T, home, repo, run, status string) {
 // An agent that crashes on its first attempt is resumed, after a wait that
 // status shows, in the same session (--resume), and completes: the run
 // completes with one harness commit.
+//
+// The wait is an hour, so that status is sure to show it however slowly
+// the test gets to look; a daemon started with its clock past it then
+// resumes the agent.
 func TestEndToEndAgentResumesAfterCrash(t *testing.T) {
 	home, repo := agentRepo(t, wfImplement, map[string]string{
 		"implement.1.1.json": `[{"write_file": {"path": "hello.txt", "content": "hel"}}, {"crash": true}]`,
 		"implement.1.2.json": `[{"write_file": {"path": "hello.txt", "content": "hello\n"}},
   {"tool": {"name": "jackstay_complete", "args": {"status": "done", "summary": "added hello.txt"}}}]`,
 	})
-	run := startRun(t, home, repo)
+	code, out, errOut := jackstay(t, home, repo, []string{envFirstResume + "=1h"}, "run", "Add hello.txt")
+	if code != 0 || !strings.HasPrefix(out, "run_") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	run := strings.Fields(out)[0]
 	waiting := waitRun(t, home, repo, run, "resuming in")
 	if !strings.Contains(waiting, "(1/3)") || !strings.Contains(waiting, "signal") {
 		t.Fatalf("status while waiting:\n%s", waiting)
+	}
+	if code, out, _ := jackstay(t, home, repo, nil, "down"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("down: %d %q", code, out)
+	}
+	if code, out, errOut := jackstay(t, home, repo, []string{envClock + "=61m"}, "up"); code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("up: %d %q %q", code, out, errOut)
 	}
 	status := waitRun(t, home, repo, run, "status completed")
 

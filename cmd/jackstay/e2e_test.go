@@ -29,6 +29,10 @@ const envE2E = "JACKSTAY_E2E_MAIN"
 // ahead of the real clock.
 const envClock = "JACKSTAY_E2E_CLOCK_AHEAD"
 
+// envFirstResume, set to a duration, is how long a daemon of the test
+// binary waits before resuming a failed agent the first time.
+const envFirstResume = "JACKSTAY_E2E_FIRST_RESUME"
+
 const testGitConfig = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n[init]\n\tdefaultBranch = main\n"
 
 func TestMain(m *testing.M) {
@@ -55,11 +59,21 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(envE2E) == "1" || len(os.Args) >= 2 && (os.Args[1] == "fake-agent" || os.Args[1] == "mcp") {
 		// A daemon waits a second and a half before resuming a failed
-		// agent the first time (long enough for status to show the wait),
-		// a tenth after that, and as long for a usage limit.
+		// agent the first time, a tenth after that, and as long for a
+		// usage limit. A test that must see the first wait sets it with
+		// envFirstResume: one that merely tried to look within the
+		// second and a half missed it on a loaded machine.
 		daemonTest.Retry = engine.RetryPolicy{
 			Backoff:   []time.Duration{1500 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
 			LimitWait: 100 * time.Millisecond, LimitMax: 400 * time.Millisecond,
+		}
+		if v := os.Getenv(envFirstResume); v != "" && len(os.Args) >= 2 && os.Args[1] == "daemon" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "e2e test: %s: %v\n", envFirstResume, err)
+				os.Exit(2)
+			}
+			daemonTest.Retry.Backoff[0] = d
 		}
 		// A daemon started with envClock runs that far ahead of the real
 		// clock: a wait journaled by an earlier daemon is then over, with

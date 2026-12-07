@@ -56,6 +56,11 @@ type Options struct {
 	// Tests only: the end-to-end tests run the default workflow's claude
 	// and codex agents as the scripted fake agent this way.
 	Runners map[string]supervisor.RunnerFor
+	// ProgressEvery is the shortest time between two attempt.progress
+	// records of one attempt (supervisor.Options.ProgressEvery); the
+	// supervisor's default if zero. Tests only: the crash suite, which
+	// counts journal writes, makes it long so that none comes in between.
+	ProgressEvery time.Duration
 
 	// ownerUID, if not zero, stands in for os.Getuid as the only user whose
 	// command files are acted on. Tests only.
@@ -181,9 +186,11 @@ func start(home string, dir *journal.Dir, opt Options) (*engine.Engine, error) {
 		opt.Logf("daemon: leftover private git directories stay: %v", err)
 	}
 	blobs := blob.New(home)
+	sup := supervisor.New(supervisor.Options{Home: home, Exe: opt.Exe, Blobs: blobs, Logf: opt.Logf, Runners: opt.Runners,
+		ProgressEvery: opt.ProgressEvery})
 	return engine.Open(context.Background(), engine.Options{
 		Store:      engine.NewDirStore(dir, home),
-		Supervisor: supervisor.New(supervisor.Options{Home: home, Exe: opt.Exe, Blobs: blobs, Logf: opt.Logf, Runners: opt.Runners}),
+		Supervisor: sup,
 		Effects:    effects.New(effects.Options{Blobs: blobs, GitTemp: gitTemp, Locks: LocksDir(home), Worktrees: filepath.Join(home, "worktrees"), Logf: opt.Logf}),
 		Now:        opt.Now,
 		Logf:       opt.Logf,
@@ -324,9 +331,10 @@ func startFailed(home string, err error) error {
 // by JACKSTAY_HOME (default ~/.jackstay), with this executable for shims,
 // until SIGINT or SIGTERM, a daemon.stop or idleness, logging to stderr. It
 // returns the exit code: 0 after a clean stop or when a daemon is already
-// running, 1 on an error. Of test, only Retry, Runners and Now are used:
-// zero (the defaults) except in a test binary that re-executes itself as
-// the daemon, shortens the waits, swaps runners or moves the clock.
+// running, 1 on an error. Of test, only Retry, Runners, Now and
+// ProgressEvery are used: zero (the defaults) except in a test binary that
+// re-executes itself as the daemon, shortens the waits, swaps runners,
+// moves the clock or spaces progress records out.
 func Main(version string, stderr io.Writer, test Options) int {
 	logger := log.New(stderr, "", log.LstdFlags|log.Lmicroseconds)
 	home := os.Getenv("JACKSTAY_HOME")
@@ -345,7 +353,8 @@ func Main(version string, stderr io.Writer, test Options) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: test.Retry, Runners: test.Runners, Now: test.Now})
+	err = Run(ctx, Options{Home: home, Exe: exe, Version: version, Logf: logger.Printf, Retry: test.Retry, Runners: test.Runners, Now: test.Now,
+		ProgressEvery: test.ProgressEvery})
 	switch {
 	case errors.Is(err, journal.ErrLocked):
 		_, info, _ := journal.ProbeLock(home)

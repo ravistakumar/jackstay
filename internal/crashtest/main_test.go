@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravistakumar/jackstay/cli"
 	"github.com/ravistakumar/jackstay/daemon"
@@ -113,7 +114,11 @@ func mainAs(args []string) int {
 		if len(args) != 1 {
 			return 2
 		}
-		return daemon.Main("crashtest", os.Stderr, daemon.Options{})
+		// No attempt.progress record: the suite names journal writes by
+		// their count (journal.append.torn@25), and a record that comes
+		// after ProgressEvery (15s by default) would shift the count on a
+		// machine slow enough to let an attempt run that long.
+		return daemon.Main("crashtest", os.Stderr, daemon.Options{ProgressEvery: 24 * time.Hour})
 	}
 	if cli.Has(args[0]) {
 		env, err := cli.FromOS(os.Stdin, os.Stdout, os.Stderr)

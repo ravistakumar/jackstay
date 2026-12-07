@@ -343,11 +343,16 @@ func (p *pipeline) waitGates(run, want string) string {
 // is stopped, recheck lets the end be reported, and the stage fails as
 // timed out, as a command stage's does (the stage timeout applies to an
 // end reported after it), so the run rests failed.
+//
+// The timeout is passed by the daemon's clock, not by waiting: once the
+// attempt is held, the daemon is restarted with its clock past it. A short
+// real timeout raced the agent: on a loaded machine it fired before the
+// agent completed, and the attempt was stopped instead.
 func TestMatrixAgentStraggler(t *testing.T) {
 	tmp := t.TempDir()
 	release := filepath.Join(tmp, "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	wf := strings.Replace(wfMatrix, `"produces": ["report"]}`, `"produces": ["report"], "timeout": "5s"}`, 1)
+	wf := strings.Replace(wfMatrix, `"produces": ["report"]}`, `"produces": ["report"], "timeout": "10m"}`, 1)
 	home, repo := agentRepo(t, wf, map[string]string{"implement.json": stragglerScript(tmp, release, matrixDone)})
 	p := &pipeline{t: t, home: home, repo: repo, env: []string{"PATH=" + standin.PathWithoutAgents()}}
 	code, out, errOut := p.js("run", "Add hello.txt")
@@ -356,6 +361,10 @@ func TestMatrixAgentStraggler(t *testing.T) {
 	}
 	run := strings.Fields(out)[0]
 	lock := filepath.Join(p.attemptDir(run, "implement.1.1"), shim.ChildLockFile)
+	p.waitLog(run, "attempt.held implement.1.a1")
+	p.killDaemon()
+	p.env = append(p.env, envClock+"=11m")
+	p.ok("started", "up")
 	gates := p.waitGates(run, "implement.1.a1.straggler")
 	if !strings.Contains(gates, "lsof "+lock) {
 		t.Fatalf("gates does not name the lock:\n%s", gates)

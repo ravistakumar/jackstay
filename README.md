@@ -19,12 +19,12 @@ library only, no server, no database. Today a stage is a shell command, a
 human gate, or an agent stage run by Claude Code, by Codex or by a
 scripted test agent.
 
-> **Status: early, not yet released. The Claude Code and Codex runners
-> are tested on every commit against recorded transcripts and stand-in
-> programs, and have each run live only in a short smoke test.**
+> **Status: early; v0.1.0 is the first release. The Claude Code and Codex
+> runners are tested on every commit against recorded transcripts and
+> stand-in programs, and have each run live only in a short smoke test.**
 > Milestone 1, the durable core, works end to end: command stages, human
 > gates, commits, crash recovery and `verify`. Milestone 2, which runs
-> Claude Code and Codex as stages, is nearly done: agent stages run end to
+> Claude Code and Codex as stages, shipped in v0.1.0: agent stages run end to
 > end through the tool server, artifacts, notes and gates, an agent that
 > crashes or stops early is resumed in its session, and both runners
 > (`runner: claude`, `runner: codex`) are sandboxed per the stage's
@@ -308,6 +308,26 @@ binaries are on the [releases page](https://github.com/ravistakumar/jackstay/rel
 Known limits are stated plainly in the design: locally the journal is
 tamper-evident, not tamper-proof, and agents run as your OS user, so their
 own sandbox is what keeps them out of the rest of your machine.
+
+## How this was built
+
+With coding agents, and the commit history says so: the `Co-Authored-By`
+lines name Claude. What stands behind the code is the design and the checks:
+
+- **Design first.** [docs/design.md](docs/design.md) is in the repository's
+  first commit, before the journal, the daemon or the engine existed, and it
+  marks what is built and what is still a plan.
+- **A failing test before each change,** and no weakened check, skipped test
+  or raised timeout to make a failure go away ([AGENTS.md](AGENTS.md)).
+- **Every crash path has a named crash point and a test.** The crash suite
+  kills the daemon at each one and fails if a point has no test or was never
+  reached; a seeded soak kills it at random. Both check that each step ran
+  once and that the journal verifies.
+- **Standard library only,** so there is no dependency to audit.
+
+What this does not show is long use:
+[Status and roadmap](#status-and-roadmap) says what has only run in a short
+smoke test.
 
 ## Contributing
 

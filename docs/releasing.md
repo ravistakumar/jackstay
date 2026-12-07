@@ -11,18 +11,25 @@ Versions follow [Semantic Versioning](https://semver.org/): `vX.Y.Z`, or
 `vX.Y.Z-suffix` (`v0.1.0-rc.1`) for a pre-release, which the workflow
 marks as one. Nothing else is accepted, by the workflow or by `make dist`.
 
-## Before the first release
+## History
 
-**The release workflow has never run.** Its `gh release create` call,
-`--verify-tag` and the check that the tag is on `main` have only been
-read, not run; `make dist` runs on Linux in CI on every push, so the
-archive step has. Before the real first release, make a trial run with a
-pre-release tag, which needs no changelog commit:
+v0.1.0, the first release, was made this way on 2026-12-06: a trial
+with `v0.1.0-rc.1` (draft checked, then deleted with its tag), then the
+changelog commit on `main`, the `v0.1.0` tag on it, the draft checked
+(the four archives against `SHA256SUMS`, `jackstay version` from the
+darwin/arm64 archive, `go install …@v0.1.0`) and published as latest.
+The journal format's version 1 is frozen from that release (see
+"Versions" in [journal-format.md](journal-format.md)).
+
+## A trial run
+
+When the workflow or `make dist` has changed since the last release, try
+it first with a pre-release tag, which needs no changelog commit:
 
 ```sh
 git switch main && git pull --ff-only     # main, green in CI
-git tag -a v0.1.0-rc.1 -m "jackstay v0.1.0-rc.1 (trial)"
-git push origin v0.1.0-rc.1
+git tag -a v0.2.0-rc.1 -m "jackstay v0.2.0-rc.1 (trial)"
+git push origin v0.2.0-rc.1
 ```
 
 A pre-release tag (one with a `-suffix`) whose version has no heading of
@@ -32,16 +39,12 @@ its own heading. Check the draft as in step 6 below, then delete the
 draft (Releases, the draft, "Delete") and the tag:
 
 ```sh
-git push origin :refs/tags/v0.1.0-rc.1
-git tag -d v0.1.0-rc.1
+git push origin :refs/tags/v0.2.0-rc.1
+git tag -d v0.2.0-rc.1
 ```
 
-If the trial fails, fix the workflow through a pull request and try
-again with `v0.1.0-rc.2`. A pre-release tag is never reused once pushed.
-
-The journal format's version 1 is frozen by the first tagged release
-(see "Versions" in [journal-format.md](journal-format.md)). Read that
-section once more before you tag.
+If the trial fails, fix the workflow and try again with `-rc.2`. A
+pre-release tag is never reused once pushed.
 
 ## Steps
 
@@ -54,58 +57,59 @@ section once more before you tag.
    ```markdown
    ## [Unreleased]
 
-   ## [0.1.0] - 2027-01-15
+   ## [0.2.0] - 2027-01-15
 
-   ### M2: agents inside the harness
+   ### Added
    ...
    ```
 
    Keep `## [Unreleased]`, empty, for what comes next. The draft's notes
-   are everything between `## [0.1.0] …` and the next `## ` heading, so
-   read that section as a stranger would.
-3. **Commit on a branch and merge it through a pull request** (`main` is
-   protected):
+   are everything between `## [0.2.0] …` and the next `## ` heading, so
+   read that section as a stranger would: it is published verbatim.
+3. **Get the commit onto `main`** (`main` is protected). For v0.1.0 the
+   maintainer pushed `changelog: 0.1.0` to `main` directly; a
+   contributor's change goes through a pull request:
 
    ```sh
-   git switch -c changelog-0.1.0
-   git commit -am "changelog: 0.1.0"
-   git push -u origin changelog-0.1.0    # then open the pull request; merge once CI is green
+   git switch -c changelog-0.2.0
+   git commit -am "changelog: 0.2.0"
+   git push -u origin changelog-0.2.0    # then open the pull request; merge once CI is green
    ```
 
-4. **Tag the merge commit on `main`, after the pull request has merged,
-   and push the tag:**
+4. **Tag that commit on `main`, once CI is green on it, and push the
+   tag:**
 
    ```sh
    git switch main && git pull --ff-only
-   git log -1 --oneline                  # the merge of changelog-0.1.0
-   git tag -a v0.1.0 -m "jackstay v0.1.0"
-   git push origin v0.1.0
+   git log -1 --oneline                  # the changelog commit, or its merge
+   git tag -a v0.2.0 -m "jackstay v0.2.0"
+   git push origin v0.2.0
    ```
 
 5. **Wait for the Release workflow** (Actions tab). Its first job is the
    CI test job on Linux and macOS; its second checks that the tag's
-   commit is on `main` and that the tag has a `## [0.1.0]` heading in
+   commit is on `main` and that the tag has a `## [0.2.0]` heading in
    `CHANGELOG.md` (each stops with an error saying what is wrong), prints
-   `go version`, runs `make dist VERSION=v0.1.0`, checks the sums and
+   `go version`, runs `make dist VERSION=v0.2.0`, checks the sums and
    creates the draft.
 6. **Check the draft** (Releases, "Draft"):
-   - four archives, `jackstay_v0.1.0_{linux,darwin}_{amd64,arm64}.tar.gz`,
+   - four archives, `jackstay_v0.2.0_{linux,darwin}_{amd64,arm64}.tar.gz`,
      and `SHA256SUMS`;
    - the notes are the CHANGELOG section, then a last line
      `Built with go1.x.y.` naming the Go that built it;
    - optionally, download one archive and `SHA256SUMS`, then
      `shasum -a 256 -c --ignore-missing SHA256SUMS`, unpack it and run
-     `./jackstay_v0.1.0_darwin_arm64/jackstay version`: it prints
-     `jackstay v0.1.0 (…)`.
+     `./jackstay_v0.2.0_darwin_arm64/jackstay version`: it prints
+     `jackstay v0.2.0 (…)`.
 7. **Publish** the draft. Whether it is "latest" is your choice when you
    publish; the workflow never sets it.
 
 If something is wrong after the tag is pushed: delete the draft and the
-tag (`git push origin :refs/tags/v0.1.0`, `git tag -d v0.1.0`), fix it on
-`main` through a pull request, and tag again. The Go module proxy may already have recorded the
-tag's commit (anyone's `go install …@v0.1.0` does that), and it keeps it
+tag (`git push origin :refs/tags/v0.2.0`, `git tag -d v0.2.0`), fix it on
+`main`, and tag again. The Go module proxy may already have recorded the
+tag's commit (anyone's `go install …@v0.2.0` does that), and it keeps it
 for good; if that is possible, make a new version instead. Once a release
-is published, never move its tag.
+is published, never move its tag: v0.1.0 stays on the commit it names.
 
 `go install github.com/ravistakumar/jackstay/cmd/jackstay@latest` picks
 up the new tag from the Go module proxy by itself; a build that way

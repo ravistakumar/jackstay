@@ -10,6 +10,14 @@ once it does, and the journal format is versioned on its own
 
 ### M2: agents inside the harness (in progress)
 
+- `approve`, `reject`, `decide` and `answer` on a gate that is no longer
+  open say what closed it ("no longer open: superseded", "decided
+  (approve)", "expired") instead of "no open gate". A straggler gate is
+  superseded by the engine when the held process exits, so a decision
+  made just then used to be told the gate did not exist.
+- Tests that assumed a fast machine (acting before the state they need,
+  a sleep as synchronisation, counts tied to poll timing) wait for that
+  state instead; two failed on slow CI runners.
 - `jackstay clean` removes a failed run's `runs/<run>/env.json` (the
   `env.secret` values kept for `retry`) with its worktree, as SECURITY.md
   said it would; a run without its worktree cannot be retried. A file

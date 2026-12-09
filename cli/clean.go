@@ -13,7 +13,6 @@ import (
 	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/gitws"
-	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/supervisor"
 )
 
@@ -196,7 +195,7 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 		case hasEnv && dry:
 			c.out("%s: would remove %s", run, env)
 		case hasEnv:
-			if err := removeEnv(c, run, env); err != nil {
+			if err := removeEnv(c, s, env); err != nil {
 				return c.fail("%s: %v", run, err)
 			}
 		}
@@ -257,7 +256,7 @@ func cleanRun(c *cmd, s engine.RunState, force, dry bool) int {
 		c.out("%s: deleted %s under refs/jackstay/%s/", run, plural(n, "ref"), run)
 	}
 	if hasEnv {
-		if err := removeEnv(c, run, env); err != nil {
+		if err := removeEnv(c, s, env); err != nil {
 			return c.fail("%s: %v", run, err)
 		}
 	}
@@ -282,16 +281,14 @@ func envFile(home, run string) (string, bool) {
 	return p, err == nil
 }
 
-// removeEnv removes run's env.json, p, durably (its directory fsynced), and
-// says so.
-func removeEnv(c *cmd, run, p string) error {
-	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+// removeEnv removes the env.json, p, of the run s, durably, once its
+// attempts' output files are scrubbed of the workflow's env.secret values
+// (daemon.RemoveEnv), and says so.
+func removeEnv(c *cmd, s engine.RunState, p string) error {
+	if _, err := daemon.RemoveEnv(c.env.Home, s.Run, s.Workflow.Env.Secret); err != nil {
 		return err
 	}
-	if err := journal.SyncDir(filepath.Dir(p)); err != nil {
-		return err
-	}
-	c.out("%s: removed %s", run, p)
+	c.out("%s: removed %s", s.Run, p)
 	return nil
 }
 
@@ -327,7 +324,7 @@ func cleanOrphan(c *cmd, s engine.RunState, force, dry bool) int {
 	}
 	c.out("%s: removed the worktree %s (its repository %s is gone)", s.Run, wt, s.Created.Repo)
 	if env, ok := envFile(c.env.Home, s.Run); ok {
-		if err := removeEnv(c, s.Run, env); err != nil {
+		if err := removeEnv(c, s, env); err != nil {
 			return c.fail("%s: %v", s.Run, err)
 		}
 	}

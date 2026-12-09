@@ -569,12 +569,23 @@ func (in *inbox) removeSealedEnv() {
 		if _, ok := quarantined[run]; ok {
 			continue
 		}
-		// Not created yet (a run.create being prepared): keep it.
-		if err := in.dir.ReadRun(run, func(journal.Record) error { return errStop }); !errors.Is(err, errStop) {
+		// Not created yet (a run.create being prepared): keep it. The
+		// run's genesis carries its workflow, and so the env.secret names
+		// its output files are scrubbed of first.
+		var created engine.RunCreated
+		err := in.dir.ReadRun(run, func(r journal.Record) error {
+			if r.Type == engine.EventRunCreated {
+				if err := json.Unmarshal(r.Data, &created); err != nil {
+					return err
+				}
+			}
+			return errStop
+		})
+		if !errors.Is(err, errStop) {
 			continue
 		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			in.logf("daemon: removing %s: %v", p, err)
+		if _, err := RemoveEnv(in.home, run, created.Workflow.Env.Secret); err != nil {
+			in.logf("daemon: %v", err)
 		}
 	}
 }

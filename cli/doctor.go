@@ -18,6 +18,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/runner"
 	"github.com/ravistakumar/jackstay/workflow"
 )
@@ -304,10 +305,30 @@ func (d *doctor) repo() {
 		return
 	}
 	d.agents(wf)
+	d.secrets(wf)
 	d.worktree(root)
 	if slices.Contains(d.used, workflow.RunnerClaude) {
 		d.claudeMD(root)
 	}
+}
+
+// secrets reports whether the workflow's env.secret values, as set in this
+// shell, are long enough to be masked in what a run records.
+func (d *doctor) secrets(wf *workflow.Workflow) {
+	if len(wf.Env.Secret) == 0 {
+		return
+	}
+	vars := map[string]string{}
+	for _, k := range wf.Env.Secret {
+		vars[k] = d.c.env.Getenv(k)
+	}
+	if w := shortSecrets(vars, wf.Env.Secret); w != "" {
+		d.add(doctorCheck{Name: "secrets", Status: doctorWarn, Detail: w,
+			Fix: fmt.Sprintf("use values of %d bytes or more, or keep them out of what the stages print", scrub.MinLen)})
+		return
+	}
+	d.add(doctorCheck{Name: "secrets", Status: doctorOK,
+		Detail: fmt.Sprintf("env.secret %s: masked in what a run records", strings.Join(wf.Env.Secret, ", "))})
 }
 
 // workflow reports the workflow a run in root would use, and returns it

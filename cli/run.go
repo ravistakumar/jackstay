@@ -14,6 +14,7 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/workflow"
 )
 
@@ -45,6 +46,17 @@ func captureEnv(environ []string, wf *workflow.Workflow) daemon.CreateEnv {
 		}
 	}
 	return daemon.CreateEnv{Vars: vars, Secret: slices.Clone(wf.Env.Secret)}
+}
+
+// shortSecrets says which env.secret names in vars have a value too short
+// to be masked in recorded output (scrub.MinLen), or "" if none.
+func shortSecrets(vars map[string]string, names []string) string {
+	short := scrub.Short(vars, names)
+	if len(short) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("env.secret %s: under %d bytes, so not masked in what the run records",
+		strings.Join(short, ", "), scrub.MinLen)
 }
 
 // runCmd is `jackstay run`.
@@ -114,8 +126,12 @@ func runCmd(c *cmd, args []string) int {
 	if workflow.IsYAML(name) {
 		format = daemon.FormatYAML
 	}
+	env := captureEnv(c.env.Environ(), wf)
+	if w := shortSecrets(env.Vars, env.Secret); w != "" {
+		c.note("%s", w)
+	}
 	m, reply, code := c.send(engine.CmdRunCreate, "", daemon.CreateArgs{
-		Repo: root, Intent: intent, Workflow: src, Format: format, Env: captureEnv(c.env.Environ(), wf), Files: files,
+		Repo: root, Intent: intent, Workflow: src, Format: format, Env: env, Files: files,
 	})
 	run, _ := engine.RunIDFor(m.ID)
 	if reply == nil {

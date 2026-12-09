@@ -3,6 +3,7 @@ package crashtest
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravistakumar/jackstay/daemon"
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/failpoint"
 	"github.com/ravistakumar/jackstay/internal/journal"
 	"github.com/ravistakumar/jackstay/internal/shim"
+	"github.com/ravistakumar/jackstay/internal/standin"
 )
 
 // crashPoint is how TestCrash exercises one failpoint.
@@ -117,6 +120,10 @@ var crashPoints = map[string]crashPoint{
 	// `jackstay clean --force` dies after removing the worktree and the
 	// run's refs, before the branch: the next clean deletes the branch.
 	"clean.before_branch_delete": {spec: "clean.before_branch_delete@1", custom: crashClean},
+	// The daemon dies after rewriting a sealed run's output files with its
+	// env.secret values replaced, before removing env.json: the next daemon
+	// scrubs again and removes it, and no file holds the value.
+	"env.remove.after_scrub": {spec: "env.remove.after_scrub@1", custom: crashEnvRemove},
 }
 
 // wantAgent checks agentWorkflow's ask stage ran as the script says, once:
@@ -329,6 +336,66 @@ func crashClean(t *testing.T, name, spec string) []string {
 	code, out, errOut = w.jackstay("verify", run)
 	if code != 0 {
 		t.Errorf("jackstay verify %s after clean: exit %d\n%s%s", run, code, out, errOut)
+	}
+	b, _ := os.ReadFile(log)
+	return strings.Fields(string(b))
+}
+
+// secretWorkflow prints the value of its env.secret variable TOKEN to
+// stdout and stderr.
+const secretWorkflow = `{"version": 1, "env": {"secret": ["TOKEN"]}, "stages": [
+  {"id": "build", "type": "command", "run": ["echo out $TOKEN; echo err $TOKEN >&2"], "timeout": "10m"}
+]}`
+
+// secretValue is TOKEN's value in crashEnvRemove.
+const secretValue = "hunter2-crash-secret"
+
+func crashEnvRemove(t *testing.T, name, spec string) []string {
+	w := newWorld(t)
+	log := filepath.Join(t.TempDir(), "failpoints.log")
+	p := w.startDaemon("JACKSTAY_FAILPOINT="+spec, "JACKSTAY_FAILPOINT_LOG="+log)
+	w.waitStarted(p)
+	args := daemon.CreateArgs{Repo: w.repo, Intent: "crash at " + name, Workflow: []byte(secretWorkflow),
+		Env: daemon.CreateEnv{Vars: map[string]string{"PATH": standin.PathWithoutAgents(), "TOKEN": secretValue},
+			Secret: []string{"TOKEN"}}}
+	c := w.send(engine.CmdRunCreate, "", args)
+	run, err := engine.RunIDFor(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.eventually(driveTimeout, "the daemon killed at "+spec, p.exited)
+	if !w.sealed(run) {
+		t.Fatalf("the daemon died before %s was sealed\n%s", run, w.diag(run))
+	}
+	env := filepath.Join(w.home, "runs", run, daemon.EnvFile)
+	if _, err := os.Stat(env); err != nil {
+		t.Fatalf("env.json is gone, but the kill came before its removal: %v", err)
+	}
+	logs, _ := filepath.Glob(filepath.Join(w.home, "runs", run, "attempts", "*", "std*.log"))
+	if len(logs) != 2 {
+		t.Fatalf("attempt logs = %v", logs)
+	}
+	for _, l := range logs {
+		if b, _ := os.ReadFile(l); !strings.Contains(string(b), "[env.secret TOKEN]") {
+			t.Errorf("%s was not scrubbed before the kill: %q", l, b)
+		}
+	}
+	w.waitStarted(w.startDaemon())
+	w.eventually(driveTimeout, "env.json removed", func() bool {
+		_, err := os.Stat(env)
+		return os.IsNotExist(err)
+	})
+	filepath.WalkDir(w.home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if b, _ := os.ReadFile(path); strings.Contains(string(b), secretValue) {
+			t.Errorf("%s holds the secret value", path)
+		}
+		return nil
+	})
+	if code, out, errOut := w.jackstay("verify", run); code != 0 {
+		t.Errorf("jackstay verify %s: exit %d\n%s%s", run, code, out, errOut)
 	}
 	b, _ := os.ReadFile(log)
 	return strings.Fields(string(b))

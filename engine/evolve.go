@@ -823,6 +823,7 @@ func applyAttemptExited(s *RunState, r journal.Record, d AttemptExited) error {
 	}
 	a.Status = AttemptStatusExited
 	a.Code, a.Signal, a.Stdout = d.Code, d.Signal, d.Stdout
+	a.Stderr, a.Scrubbed = d.Stderr, d.Scrubbed
 	a.TurnEnded, a.ResetAt = d.TurnEnded, d.ResetAt
 	if d.Usage != (Usage{}) {
 		a.Usage = d.Usage

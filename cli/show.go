@@ -63,10 +63,17 @@ type attemptJSON struct {
 	// StdoutProblem says why the tail is not shown: the blob is missing
 	// (deleted, perhaps because it leaked a secret) or does not match.
 	StdoutProblem string `json:"stdout_problem,omitempty"`
-	// StderrTail is the end of the attempt's stderr.log in its directory.
-	// Unlike stdout, stderr is not stored as a blob or cited by the
-	// journal, so it is not covered by verify.
-	StderrTail string `json:"stderr_tail,omitempty"`
+	// Stderr is the attempt's stderr, stored as a blob when it exited, and
+	// StderrTail its end: from the blob, or, for an attempt that has not
+	// exited (or one recorded before stderr was stored), from stderr.log in
+	// its directory, which verify does not cover. StderrProblem is as
+	// StdoutProblem.
+	Stderr        *blob.Ref `json:"stderr,omitempty"`
+	StderrTail    string    `json:"stderr_tail,omitempty"`
+	StderrProblem string    `json:"stderr_problem,omitempty"`
+	// Scrubbed counts the env.secret values replaced in what was recorded
+	// from the attempt, by variable name.
+	Scrubbed map[string]int `json:"scrubbed,omitempty"`
 	// Warnings are what jackstay warned of when it launched the attempt
 	// (attempt.started): a home secret directory too big to search whole
 	// for links, say.
@@ -100,7 +107,7 @@ func showCmd(c *cmd, args []string) int {
 	}
 	for _, a := range attemptsInOrder(v.State) {
 		x := attemptJSON{ID: a.ID, Stage: a.Stage, Visit: a.Visit, N: a.N, Status: string(a.Status), Code: a.Code,
-			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout, Warnings: a.Warnings}
+			Signal: a.Signal, Lost: a.LostReason, Commands: a.Spec.Commands, Stdout: a.Stdout, Stderr: a.Stderr, Scrubbed: a.Scrubbed, Warnings: a.Warnings}
 		if !a.StartedAt.IsZero() {
 			t := a.StartedAt
 			x.Started = &t
@@ -112,8 +119,12 @@ func showCmd(c *cmd, args []string) int {
 		if a.Stdout != nil {
 			x.StdoutTail, x.StdoutProblem = tail(blobs, *a.Stdout)
 		}
-		x.StderrTail = fileTail(filepath.Join(supervisor.AttemptDir(c.env.Home,
-			engine.AttemptRef{Run: v.ID, Stage: a.Stage, Visit: a.Visit, N: a.N}), shim.StderrFile))
+		if a.Stderr != nil {
+			x.StderrTail, x.StderrProblem = tail(blobs, *a.Stderr)
+		} else {
+			x.StderrTail = fileTail(filepath.Join(supervisor.AttemptDir(c.env.Home,
+				engine.AttemptRef{Run: v.ID, Stage: a.Stage, Visit: a.Visit, N: a.N}), shim.StderrFile))
+		}
 		if w, ok := findWait(j.waiting, a.ID); ok {
 			x.WaitingOnChildLock, x.ChildLock, x.wait = true, w.Lock, w
 		}
@@ -155,10 +166,16 @@ func showCmd(c *cmd, args []string) int {
 				c.out("  | %s", l)
 			}
 		}
-		if x.StderrTail != "" {
+		switch {
+		case x.StderrProblem != "":
+			c.out("  stderr: %s", x.StderrProblem)
+		case x.StderrTail != "":
 			for _, l := range strings.Split(strings.TrimRight(x.StderrTail, "\n"), "\n") {
 				c.out("  ! %s", l)
 			}
+		}
+		if n := sumCounts(x.Scrubbed); n > 0 {
+			c.out("  %s masked (%s)", plural(n, "secret value"), strings.Join(sortedKeys(x.Scrubbed), ", "))
 		}
 	}
 	for _, x := range j.Artifacts {
@@ -406,4 +423,13 @@ func logLine(r journal.Record) string {
 		}
 	}
 	return line + " " + d
+}
+
+// sumCounts adds up counts.
+func sumCounts(counts map[string]int) int {
+	n := 0
+	for _, k := range counts {
+		n += k
+	}
+	return n
 }

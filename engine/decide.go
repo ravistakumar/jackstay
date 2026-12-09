@@ -509,6 +509,7 @@ func requestAttempt(s RunState, st workflow.Stage, n int, resumeOf string) []jou
 		Workdir:    s.Worktree,
 		Timeout:    st.Timeout,
 		Idempotent: st.Idempotent,
+		Secret:     slices.Clone(s.Workflow.Env.Secret),
 	}
 	return []journal.Draft{attemptDraft(EventAttemptRequested, st.ID, s.Visit, n,
 		AttemptRequested{Spec: spec, ResumeOf: resumeOf, Idempotent: st.Idempotent})}

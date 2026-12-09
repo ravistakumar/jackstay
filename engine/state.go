@@ -104,6 +104,9 @@ type Attempt struct {
 	Code   int
 	Signal string
 	Stdout *blob.Ref
+	// Stderr and Scrubbed come from attempt.exited too.
+	Stderr   *blob.Ref
+	Scrubbed map[string]int
 	// LostReason and CannotStart come from attempt.lost.
 	LostReason  string
 	CannotStart bool

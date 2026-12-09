@@ -22,6 +22,7 @@ import (
 	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/gitws"
 	"github.com/ravistakumar/jackstay/internal/journal"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
 	"github.com/ravistakumar/jackstay/runner"
@@ -475,6 +476,7 @@ func writeFileAtomic(dir, name string, b []byte) error {
 // moves past it.
 type agentStream struct {
 	path    string
+	scrub   *scrub.Scrubber // what the stderr tail is scrubbed with
 	dec     runner.Decoder
 	off     int64 // just past the last whole line handled
 	session bool  // the session was reported, or was before the cursor
@@ -669,10 +671,16 @@ func (a *agentStream) finish(e *shim.Exit) {
 	// The end of stderr.log is read here, once the agent has exited, so a
 	// later daemon that finishes the same attempt reads the same text.
 	exit := runner.Exit{Code: e.ExitCode, Signal: e.Signal, Error: e.Error, EndedAt: e.EndedAt,
-		Stderr: stderrTail(filepath.Dir(a.path))}
+		Stderr: a.scrubbed(stderrTail(filepath.Dir(a.path)))}
 	for _, ev := range a.dec.Finish(exit) {
 		a.take(ev)
 	}
+}
+
+// scrubbed returns x with the attempt's secret values replaced.
+func (a *agentStream) scrubbed(x string) string {
+	y, _ := a.scrub.String(x)
+	return y
 }
 
 // stderrTail returns the end of the stderr.log in the attempt directory

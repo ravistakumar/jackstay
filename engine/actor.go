@@ -436,7 +436,7 @@ func (a *actor) observation(o Observation) (journal.Draft, bool) {
 			return journal.Draft{}, false
 		}
 		typ, data = EventAttemptExited, AttemptExited{Code: o.Code, Signal: o.Signal, Offset: o.Offset, Stdout: o.Stdout,
-			TurnEnded: o.TurnEnded, ResetAt: o.ResetAt, Usage: o.Usage}
+			Stderr: o.Stderr, Scrubbed: o.Scrubbed, TurnEnded: o.TurnEnded, ResetAt: o.ResetAt, Usage: o.Usage}
 	case ObsHeld:
 		if !started || at.Held != nil || o.ChildLock == "" {
 			return journal.Draft{}, false

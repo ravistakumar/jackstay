@@ -66,7 +66,11 @@ type Observation struct {
 	ChildLock string
 	ShimDied  bool
 	Stdout    *blob.Ref // exited
-	Reason    string    // lost; tool: why the spool file is not a valid request
+	Stderr    *blob.Ref // exited
+	// Scrubbed counts, by variable name, the env.secret values replaced in
+	// what was recorded from the attempt, on exited.
+	Scrubbed map[string]int
+	Reason   string // lost; tool: why the spool file is not a valid request
 	// TurnEnded is why an agent's last turn ended (runner.Reason*), on
 	// exited; ResetAt, for a turn that ended on its usage limit, when the
 	// agent said the limit resets.

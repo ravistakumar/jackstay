@@ -218,7 +218,7 @@ var blobFields = map[string][]refField{
 	engine.EventAttemptRequested: {{"spec.artifacts.*", refBlob}, {"spec.prompt", refDigest}, {"spec.preamble", refDigest},
 		{"spec.script", refDigest}, {"spec.resume_prompt", refDigest}, {"prompt", refDigest}, {"preamble", refDigest},
 		{"resume_prompt", refDigest}, {"spec.feedback", refDigest}, {"feedback", refDigest}},
-	engine.EventAttemptExited:        {{"stdout", refBlob}},
+	engine.EventAttemptExited:        {{"stdout", refBlob}, {"stderr", refBlob}},
 	engine.EventAttemptToolRequested: {{"args_blob", refBlob}, {"content_blob", refBlob}},
 	engine.EventGateOpened:           {{"subject.manifest", refManifest}},
 	engine.EventEffectRequested: {{"params.results.*.stdout", refBlob}, {"params.artifacts.*", refBlob},

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/fsread"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/mcp"
 )
 
@@ -29,8 +30,9 @@ const (
 // one). Files are only ever read: out/ is append-only, because the tool
 // server numbers each call after the highest name it finds there.
 type spoolTail struct {
-	dir  string
-	next uint64
+	dir   string
+	next  uint64
+	scrub *scrub.Scrubber
 }
 
 // drainSpool reports out/<next>, then the files after it, as ObsTool
@@ -116,6 +118,9 @@ func (s *Supervisor) readSpoolFile(sp *spoolTail, final bool) (engine.Observatio
 	if err != nil {
 		return bad("the arguments: %v", err)
 	}
+	// The values are replaced before anything is taken out of the
+	// arguments: an artifact's content, a note, a summary, a question.
+	args, _ = sp.scrub.JSON(args)
 	o := engine.Observation{Kind: engine.ObsTool, OutSeq: sp.next, Tool: r.Tool, CallID: r.CallID, At: r.At}
 	if r.Tool == mcp.ToolArtifactWrite {
 		// The content goes to the blob store and the journal names it.

@@ -409,6 +409,10 @@ type AttemptSpec struct {
 	Timeout workflow.Duration `json:"timeout,omitzero"`
 	// Idempotent says the commands may safely run again if lost.
 	Idempotent bool `json:"idempotent"`
+	// Secret names the workflow's env.secret variables: the supervisor
+	// replaces their values in everything it records from the attempt
+	// (internal/scrub). The names only; never the values.
+	Secret []string `json:"secret,omitempty"`
 
 	// The rest is for agent attempts only.
 
@@ -635,10 +639,17 @@ type AttemptExited struct {
 	// Code is the exit status; it is meaningful when Signal is empty.
 	Code   int    `json:"code"`
 	Signal string `json:"signal,omitempty"`
-	// Offset is the end of the output ingested.
+	// Offset is the end of the output ingested: a size of stdout.log as
+	// written, which differs from Stdout's size when values were scrubbed.
 	Offset int64 `json:"offset"`
-	// Stdout is the attempt's whole output, stored as a blob.
+	// Stdout is the attempt's whole output, stored as a blob, and Stderr
+	// its stderr.log, both with every env.secret value replaced.
 	Stdout *blob.Ref `json:"stdout,omitempty"`
+	Stderr *blob.Ref `json:"stderr,omitempty"`
+	// Scrubbed counts, by variable name, the env.secret values replaced in
+	// everything recorded from the attempt: its output, and, for an agent,
+	// its tool calls. Names only; never the values.
+	Scrubbed map[string]int `json:"scrubbed,omitempty"`
 	// TurnEnded is why an agent's last turn ended, as its decoder reported
 	// it (runner.Reason*), and Usage what the agent used in all. Agents
 	// only.

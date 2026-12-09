@@ -277,6 +277,7 @@ func agentSpec(s RunState, st workflow.Stage, n int) (spec AttemptSpec, fail []j
 	spec = AttemptSpec{
 		Kind:     AttemptKindAgent,
 		Workdir:  s.Worktree,
+		Secret:   slices.Clone(s.Workflow.Env.Secret),
 		Timeout:  st.Timeout,
 		Agent:    st.Agent,
 		Runner:   runner,

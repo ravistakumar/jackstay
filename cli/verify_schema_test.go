@@ -147,7 +147,7 @@ func TestVerifyEachBlobFieldRow(t *testing.T) {
 	for _, f := range manifestFields {
 		rows = append(rows, row{"manifest", f})
 	}
-	if len(rows) != 27 {
+	if len(rows) != 28 {
 		t.Fatalf("%d rows; update this test", len(rows))
 	}
 	for _, rw := range rows {

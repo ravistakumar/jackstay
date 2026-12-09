@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/ravistakumar/jackstay/engine"
+	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/fsread"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
 )
@@ -41,7 +43,18 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 			return err
 		}
 	}
-	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1}
+	// Everything recorded from the attempt has the run's env.secret values
+	// replaced: the output and stderr blobs, the tool calls and what they
+	// carry, and every text an observation holds.
+	sc, err := scrub.Load(envFile(s.opt.Home, ref.Run), spec.Secret)
+	if err != nil {
+		return fmt.Errorf("supervisor: %w", err)
+	}
+	sink = scrubSink{sink: sink, sc: sc}
+	if agent != nil {
+		agent.scrub = sc
+	}
+	sp := &spoolTail{dir: filepath.Join(dir, mcp.OutDir), next: from.OutSeq + 1, scrub: sc}
 	reported, lastAt := from.Offset, time.Now()
 	var swept time.Time
 	heldSaid := false
@@ -85,7 +98,7 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 				}
 				agent.finish(v.Exit)
 			}
-			return s.reportExit(ref, dir, v.Exit, agent, sink)
+			return s.reportExit(ref, dir, v.Exit, agent, sc, sink)
 		case shim.NotStarted:
 			// The claim is gone: the directory was removed under us.
 			sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: ReasonDirRemoved}))
@@ -151,9 +164,10 @@ func (s *Supervisor) follow(ctx context.Context, ref engine.AttemptRef, spec eng
 }
 
 // reportExit reports the end recorded in exit.json: exited, with stdout.log
-// put in the blob store (and, for an agent, its usage and why its turn
-// ended), or lost if the child never ran.
-func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit, agent *agentStream, sink engine.Sink) error {
+// and stderr.log put in the blob store with sc's values replaced (and, for
+// an agent, its usage and why its turn ended), or lost if the child never
+// ran.
+func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit, agent *agentStream, sc *scrub.Scrubber, sink engine.Sink) error {
 	if e.ExitCode == -1 {
 		reason := e.Error
 		if reason == "" {
@@ -162,35 +176,86 @@ func (s *Supervisor) reportExit(ref engine.AttemptRef, dir string, e *shim.Exit,
 		sink.Observe(s.obs(ref, engine.Observation{Kind: engine.ObsLost, Reason: reason}))
 		return nil
 	}
-	var r io.Reader = strings.NewReader("")
-	// The step can replace its stdout.log: a link or a FIFO is not followed
-	// into the blob store, and the output is recorded as empty.
-	f, _, err := fsread.Open(filepath.Join(dir, shim.StdoutFile))
-	switch {
-	case err == nil:
-		defer f.Close()
-		r = f
-	case errors.Is(err, fsread.ErrNotRegular):
-		s.opt.Logf("supervisor: %s: the output is not stored: %v", filepath.Base(dir), err)
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("supervisor: %w", err)
-	}
-	out, err := s.opt.Blobs.Put(r, "text/plain")
+	counts := scrub.Counts{}
+	out, read, err := s.putLog(dir, shim.StdoutFile, sc, counts)
 	if err != nil {
-		return fmt.Errorf("supervisor: storing the output of %s: %w", filepath.Base(dir), err)
+		return err
 	}
+	errRef, _, err := s.putLog(dir, shim.StderrFile, sc, counts)
+	if err != nil {
+		return err
+	}
+	// The tool calls were scrubbed as they were ingested, perhaps by an
+	// earlier daemon: they are counted again here, from the files, so the
+	// count is the same whoever reports the exit.
+	counts.Add(spoolCounts(filepath.Join(dir, mcp.OutDir), sc))
 	o := engine.Observation{
 		Kind:   engine.ObsExited,
 		Code:   e.ExitCode,
 		Signal: e.Signal,
-		Offset: out.Size,
+		Offset: read,
 		Stdout: &out,
+		Stderr: &errRef,
+	}
+	if len(counts) > 0 {
+		o.Scrubbed = counts
 	}
 	if agent != nil {
 		o.TurnEnded, o.Usage, o.ResetAt = agent.turn, agent.usage, agent.resetAt
 	}
 	sink.Observe(s.obs(ref, o))
 	return nil
+}
+
+// putLog puts the attempt's log file name in the blob store with sc's
+// values replaced, adding to counts, and returns its reference and how many
+// bytes of the file were read. The step can replace its logs: a link or a
+// FIFO is not followed into the blob store, and is recorded as empty.
+func (s *Supervisor) putLog(dir, name string, sc *scrub.Scrubber, counts scrub.Counts) (blob.Ref, int64, error) {
+	var r io.Reader = strings.NewReader("")
+	f, _, err := fsread.Open(filepath.Join(dir, name))
+	switch {
+	case err == nil:
+		defer f.Close()
+		r = f
+	case errors.Is(err, fsread.ErrNotRegular):
+		s.opt.Logf("supervisor: %s: %s is not stored: %v", filepath.Base(dir), name, err)
+	case !errors.Is(err, fs.ErrNotExist):
+		return blob.Ref{}, 0, fmt.Errorf("supervisor: %w", err)
+	}
+	pr, pw := io.Pipe()
+	var (
+		read int64
+		c    scrub.Counts
+	)
+	go func() {
+		var err error
+		read, c, err = sc.Copy(pw, r)
+		pw.CloseWithError(err)
+	}()
+	ref, err := s.opt.Blobs.Put(pr, "text/plain")
+	pr.CloseWithError(err) // unblocks the copy if Put stopped early
+	if err != nil {
+		return blob.Ref{}, 0, fmt.Errorf("supervisor: storing %s of %s: %w", name, filepath.Base(dir), err)
+	}
+	counts.Add(c)
+	return ref, read, nil
+}
+
+// spoolCounts counts sc's values in the tool calls spooled in dir.
+func spoolCounts(dir string, sc *scrub.Scrubber) scrub.Counts {
+	c := scrub.Counts{}
+	if sc.Empty() {
+		return c
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	for _, p := range files {
+		if b, err := fsread.Read(p, mcp.MaxSpoolFile); err == nil {
+			_, n := sc.Bytes(b)
+			c.Add(n)
+		}
+	}
+	return c
 }
 
 // childLockHeld reports whether child.lock is still held after the shim

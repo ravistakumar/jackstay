@@ -100,9 +100,9 @@ func TestVerifyEveryBlobField(t *testing.T) {
 		}
 		return nil
 	})
-	// The workflow, the environment, the build's output, the manifest and
-	// its patch.
-	if len(paths) != 5 {
+	// The workflow, the environment, the build's output and its (empty)
+	// stderr, the manifest and its patch.
+	if len(paths) != 6 {
 		t.Fatalf("%d blobs: %q", len(paths), paths)
 	}
 	for _, p := range paths {
@@ -111,7 +111,11 @@ func TestVerifyEveryBlobField(t *testing.T) {
 			t.Fatal(err)
 		}
 		bad := slices.Clone(orig)
-		bad[len(bad)-1] ^= 1
+		if len(bad) == 0 {
+			bad = []byte("x") // an empty blob (a step that wrote no stderr)
+		} else {
+			bad[len(bad)-1] ^= 1
+		}
 		os.Chmod(p, 0o644)
 		os.WriteFile(p, bad, 0o644)
 		r := cliRun(t, f.env, "verify", f.run)
@@ -120,7 +124,7 @@ func TestVerifyEveryBlobField(t *testing.T) {
 		}
 		os.WriteFile(p, orig, 0o644)
 	}
-	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 || !strings.Contains(r.out, "5 blobs") {
+	if r := cliRun(t, f.env, "verify", f.run); r.code != 0 || !strings.Contains(r.out, "6 blobs") {
 		t.Fatalf("restored: %+v", r)
 	}
 }
@@ -709,7 +713,11 @@ func TestVerifyEveryBlobOfAnAgentRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		bad := slices.Clone(orig)
-		bad[len(bad)-1] ^= 1
+		if len(bad) == 0 {
+			bad = []byte("x") // an empty blob (a step that wrote no stderr)
+		} else {
+			bad[len(bad)-1] ^= 1
+		}
 		os.Chmod(p, 0o644)
 		os.WriteFile(p, bad, 0o644)
 		r := cliRun(t, f.env, "verify", f.run)

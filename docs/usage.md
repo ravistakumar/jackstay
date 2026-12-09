@@ -416,7 +416,7 @@ object; a `null` in a list is refused.
 | `allow_full_access` | no | `true` lets agent stages use `access: "full"`. Default `false`. |
 | `shell.allow` | no | Commands (globs) an agent's shell is limited to where the agent cannot sandbox its shell. |
 | `env.pass` | no | Names of environment variables to copy from the shell that ran `jackstay run` into every command. Their values are recorded permanently, in a blob the journal cites: never list a secret here. |
-| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run or `jackstay clean` it. jackstay does not scrub output: a command that prints a secret puts it in the recorded output. |
+| `env.secret` | no | Like `env.pass`, but the values are kept out of the journal's record of the environment. They are stored only in a private file (mode 0600) that is deleted when the run completes or is cancelled; a failed run keeps it, so that `jackstay retry` can use it, until you cancel the run or `jackstay clean` it. A value of 8 bytes or more is replaced by `[env.secret NAME]` in everything jackstay records from a stage (output, stderr, an agent's tool calls, artifacts, notes and summaries), and `jackstay show` says how many were masked; `jackstay run` and `jackstay doctor` warn about a shorter value, which is not masked. A value written into a file in the worktree is not masked (SECURITY.md). |
 | `workspace.root` | no | `"data"` (the default): worktrees live in the data directory. `"sibling"` is not supported yet, and refused. |
 | `workspace.setup` | no | Not supported yet, and refused: put setup commands in a first command stage. |
 
@@ -1653,9 +1653,12 @@ attempt check.1.a1 exited 1  11ms
   ! config.yaml: no such file
 ```
 
-Only stdout is hashed and recorded in the journal. stderr is kept in the
-attempt's `stderr.log` (see [Where things live](#where-things-live-and-cleaning-up)),
-which `verify` does not check.
+Both are stored as blobs that the journal cites and `verify` checks, with
+every `env.secret` value replaced by `[env.secret NAME]`; when any was,
+`show` adds a line such as `2 secret values masked (TOKEN)` (in `--json`,
+`scrubbed`, by name). An attempt still running, or one recorded before
+jackstay stored stderr, has its stderr read from the attempt's
+`stderr.log` (see [Where things live](#where-things-live-and-cleaning-up)).
 
 After the attempts, `show` prints each artifact the run's agents wrote, at
 its latest version, with its first lines (in `--json`, `artifacts`, with
@@ -1905,8 +1908,9 @@ worktree (`git worktree remove`), its refs under
 branch if it is merged into the repository's `HEAD`. `--force` deletes an
 unmerged branch too. For a failed run it also removes
 `runs/<run>/env.json`, where the values your workflow's `env.secret`
-names were kept so that `retry` could use them: without its worktree the
-run cannot be retried. A run that completed or was cancelled can be
+names were kept so that `retry` could use them, after rewriting the
+run's attempt logs and spooled tool calls with those values masked:
+without its worktree the run cannot be retried. A run that completed or was cancelled can be
 cleaned, and one that failed and rests; a run that is still going is
 refused by name, as is a failed run while a process it started still
 holds one of its attempts open. `--all` takes every run in the data
@@ -2132,8 +2136,8 @@ repeat across runs. Add `--run <run>`; the last few characters of the ID
 are enough.
 
 **A stage failed.** `jackstay show <run>` prints each attempt's commands,
-its output and the end of its stderr; the whole stderr is in the attempt's
-`stderr.log`. A command that works in your shell but not in a stage
+its output and the end of its stderr; the whole stderr is in the blob
+`show --json` names as `stderr`, and in the attempt's `stderr.log`. A command that works in your shell but not in a stage
 usually needs an environment variable: name it in `env.pass` and start a
 new run.
 
@@ -2184,8 +2188,6 @@ Stated plainly, so you do not go looking:
   workflow sets them; on the roadmap.
 - **A temporary directory per run** as the agent's writable temp space,
   in place of your `TMPDIR` (M3).
-- **stderr in the journal, and scrubbing secrets from recorded output**
-  (M3).
 - **Keeping a completed stage when its agent then fails.** An agent that
   called `jackstay_complete` with `done` and then exited non-zero, or was
   lost (a reboot), fails the stage; committing such a stage is planned

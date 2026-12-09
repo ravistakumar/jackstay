@@ -7,6 +7,26 @@ versioned on its own ([docs/journal-format.md](docs/journal-format.md)).
 
 ## [Unreleased]
 
+### Added
+
+- **Secret masking.** Every `env.secret` value of 8 bytes or more is
+  replaced by `[env.secret NAME]` in what jackstay records from a stage:
+  its stdout and stderr, an agent's tool calls, artifacts, notes,
+  summaries and questions. The raw attempt files are rewritten the same
+  way before the run's `env.json` is removed. `jackstay show` says how many
+  values were masked; `jackstay run` and `jackstay doctor` warn about a
+  value too short to mask.
+- **stderr is recorded.** A stage's stderr is stored as a blob, cited by
+  `attempt.exited` and checked by `jackstay verify`; `show` reads it from
+  there.
+
+### Changed
+
+- Journal format, version 1, additive: `attempt.requested` `spec.secret`,
+  `attempt.exited` `stderr` and `scrubbed`. `attempt.exited` `offset` is
+  the size of the output as written, which differs from the stored
+  output's size when a value was masked.
+
 ## [0.1.0] - 2026-12-06
 
 The first release. jackstay runs agent-driven software work as durable

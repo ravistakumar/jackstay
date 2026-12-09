@@ -289,8 +289,7 @@ written so that others can build independent verifiers.
 
 - Planned for M3 besides the table's items: a temporary directory per
   run, made by jackstay, as the agent's writable temp space instead of
-  your whole `TMPDIR`; stderr in the journal; scrubbing secrets from
-  recorded output; and committing a stage whose agent completed it
+  your whole `TMPDIR`; and committing a stage whose agent completed it
   (`done`) and then exited non-zero or was lost (a reboot), instead of
   failing the stage.
 - `workspace.root: "sibling"` (worktrees beside the repository) and

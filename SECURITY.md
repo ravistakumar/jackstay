@@ -46,12 +46,14 @@ Examples of what to report: escaping the worktree through git, symlinks or
 the mailboxes; forging or replaying a gate decision; making the daemon
 accept a corrupt journal; terminal escape sequences that reach your terminal
 through `attach`, `show` or `log`; a value named in `env.secret` reaching a
-journal, blob or log other than through a stage's own output.
+journal or blob, or an attempt's `stdout.log`, `stderr.log` or spooled
+tool calls once the run's `env.json` is gone.
 
 ## What jackstay enforces, and what it leaves to you
 
-These hold as of v0.1.0. Each "known limit" below is by design or on the
-roadmap; it is not a vulnerability.
+These hold as of v0.1.0, with the changes since listed in CHANGELOG.md.
+Each "known limit" below is by design or on the roadmap; it is not a
+vulnerability.
 
 **The data directory** (`~/.jackstay`, or `JACKSTAY_HOME`)
 
@@ -85,15 +87,37 @@ roadmap; it is not a vulnerability.
   does. A workflow you run chooses those commands and which of your
   environment variables they see. Run workflows you would run by hand.
 
-**Secrets** (known limits)
+**Secrets**
 
 - Values named in `env.secret` are kept only in `runs/<run>/env.json`
   (mode 0600), removed when the run completes or is cancelled. A failed run
   keeps the file so that `retry` can use it; `jackstay clean` removes it
   with the run's worktree (the run cannot be retried after that).
-- Output is stored as the stage wrote it. jackstay does not mask secrets: a
-  command that prints one (`set -x`, `curl -v`, an error message) records it
-  in the stage's stdout blob or `stderr.log`.
+- Every `env.secret` value of 8 bytes or more is replaced by
+  `[env.secret NAME]` in what jackstay records from a stage: the stdout and
+  stderr blobs, an agent's tool calls, artifacts, notes, summaries, results
+  and questions, and the reasons and warnings in the journal. A value with
+  line breaks is also matched line by line, and in the escaped form JSON
+  gives it. `attempt.exited` counts the replacements by name.
+- While a run is live, an attempt's `stdout.log`, `stderr.log` and spooled
+  tool calls (`out/`) hold what the stage wrote, as `env.json` holds the
+  values (both mode 0600 under the data directory). Before `env.json` is
+  removed they are rewritten with the values replaced.
+
+**Secrets** (known limits)
+
+- Values shorter than 8 bytes are not replaced: they would turn up inside
+  ordinary text. `jackstay run` and `jackstay doctor` name each one.
+- Only the values named in `env.secret` are replaced. A credential the
+  workflow does not name (one an agent reads from a file, say) is recorded
+  as written, and so is a value re-encoded in a way jackstay does not
+  match (base64, a URL-encoded form).
+- A secret written into a file in the worktree reaches the stage's commit
+  and the gate's patch, which jackstay cannot rewrite without changing what
+  the approver signs.
+- An agent's own session (its CLI's transcript and logs, outside jackstay)
+  is not scrubbed, and the tool server answers an agent from what it
+  spooled, so the agent sees its own words as it wrote them.
 - Values named in `env.pass`, and the variables every run gets (`PATH`,
   `HOME`, ...), are stored permanently in the run's environment blob. Never
   list a secret under `env.pass`.

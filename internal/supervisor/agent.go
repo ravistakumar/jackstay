@@ -671,34 +671,31 @@ func (a *agentStream) finish(e *shim.Exit) {
 	// The end of stderr.log is read here, once the agent has exited, so a
 	// later daemon that finishes the same attempt reads the same text.
 	exit := runner.Exit{Code: e.ExitCode, Signal: e.Signal, Error: e.Error, EndedAt: e.EndedAt,
-		Stderr: a.scrubbed(stderrTail(filepath.Dir(a.path)))}
+		Stderr: stderrTail(filepath.Dir(a.path), a.scrub)}
 	for _, ev := range a.dec.Finish(exit) {
 		a.take(ev)
 	}
 }
 
-// scrubbed returns x with the attempt's secret values replaced.
-func (a *agentStream) scrubbed(x string) string {
-	y, _ := a.scrub.String(x)
-	return y
-}
-
 // stderrTail returns the end of the stderr.log in the attempt directory
-// dir, at most runner.MaxExitStderr bytes, or nothing when it is missing,
-// not a regular file or unreadable: what it says only ever explains an
-// exit, so it never holds one up.
-func stderrTail(dir string) string {
+// dir, the last runner.MaxExitStderr bytes of it with sc's values replaced,
+// or nothing when it is missing, not a regular file or unreadable: what it
+// says only ever explains an exit, so it never holds one up. The bytes
+// just before the tail are read too, as context, so that a value the cut
+// runs through is replaced whole rather than leaving its end (sc.Tail).
+func stderrTail(dir string, sc *scrub.Scrubber) string {
 	f, fi, err := fsread.Open(filepath.Join(dir, shim.StderrFile))
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 	off := max(fi.Size()-runner.MaxExitStderr, 0)
-	b, err := io.ReadAll(io.NewSectionReader(f, off, runner.MaxExitStderr))
+	ctx := min(off, int64(max(sc.MaxLen()-1, 0)))
+	b, err := io.ReadAll(io.NewSectionReader(f, off-ctx, runner.MaxExitStderr+ctx))
 	if err != nil {
 		return ""
 	}
-	return string(b)
+	return string(sc.Tail(b, int(ctx)))
 }
 
 // artifactContent takes a jackstay_artifact_write's content out of its

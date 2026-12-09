@@ -210,6 +210,46 @@ func (s *Scrubber) Bytes(b []byte) ([]byte, Counts) {
 	return w.Bytes(), c
 }
 
+// MaxLen is the length of the longest value s replaces: a reader that cuts
+// a window out of a file reads MaxLen-1 bytes before it, so that Tail can
+// find a value the cut runs through.
+func (s *Scrubber) MaxLen() int {
+	if s.Empty() {
+		return 0
+	}
+	return s.maxLen
+}
+
+// Tail returns b[skip:] with every value replaced, where b[:skip] is
+// context read before the part wanted. A value that starts in the context
+// and ends after it is replaced whole, so no end of a value survives the
+// cut; the rest of the context is dropped. Give skip at least MaxLen-1
+// bytes of context, or all there is.
+func (s *Scrubber) Tail(b []byte, skip int) []byte {
+	skip = min(max(skip, 0), len(b))
+	if s.Empty() {
+		return b[skip:]
+	}
+	var w bytes.Buffer
+	i := 0
+	for {
+		pos, p := s.next(b, i)
+		if p == nil {
+			break
+		}
+		end := pos + len(p.val)
+		if end > skip {
+			if pos > skip {
+				w.Write(b[max(i, skip):pos])
+			}
+			w.Write(p.repl)
+		}
+		i = end
+	}
+	w.Write(b[max(i, skip):])
+	return w.Bytes()
+}
+
 // String is Bytes for a string.
 func (s *Scrubber) String(x string) (string, Counts) {
 	if s.Empty() {

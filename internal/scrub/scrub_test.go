@@ -258,3 +258,34 @@ func must(b []byte, err error) []byte {
 	}
 	return b
 }
+
+// TestTailMasksAValueThatStraddlesTheCut: a tail read from the middle of
+// a file must not keep the end of a value whose start was cut off.
+func TestTailMasksAValueThatStraddlesTheCut(t *testing.T) {
+	s := mustNew(t, map[string]string{"TOKEN": "hunter2-very-secret"}, "TOKEN")
+	b := []byte("xx hunter2-very-secret yy hunter2-very-secret")
+	for skip := 0; skip <= len(b); skip++ {
+		got := string(s.Tail(b, skip))
+		if strings.Contains(got, "secret") && !strings.Contains(got, "[env.secret") {
+			t.Fatalf("skip %d: %q keeps part of the value", skip, got)
+		}
+		for _, frag := range []string{"very-secret", "ry-secret", "-secret"} {
+			if strings.Contains(strings.ReplaceAll(got, "[env.secret TOKEN]", ""), frag) {
+				t.Fatalf("skip %d: %q keeps %q", skip, got, frag)
+			}
+		}
+	}
+	if got := string(s.Tail(b, 3)); got != "[env.secret TOKEN] yy [env.secret TOKEN]" {
+		t.Fatalf("skip 3: %q", got)
+	}
+	if got := string(s.Tail(b, 10)); got != "[env.secret TOKEN] yy [env.secret TOKEN]" {
+		t.Fatalf("skip 10: a straddling value is replaced whole: %q", got)
+	}
+	if got := string(s.Tail(b, 23)); got != "yy [env.secret TOKEN]" {
+		t.Fatalf("skip 23: %q", got)
+	}
+	var none *Scrubber
+	if got := string(none.Tail(b, 3)); got != string(b[3:]) || none.MaxLen() != 0 {
+		t.Fatalf("nil: %q", got)
+	}
+}

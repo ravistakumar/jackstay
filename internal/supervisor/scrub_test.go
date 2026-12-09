@@ -13,8 +13,10 @@ import (
 	"github.com/ravistakumar/jackstay/engine"
 	"github.com/ravistakumar/jackstay/internal/blob"
 	"github.com/ravistakumar/jackstay/internal/mailbox"
+	"github.com/ravistakumar/jackstay/internal/scrub"
 	"github.com/ravistakumar/jackstay/internal/shim"
 	"github.com/ravistakumar/jackstay/mcp"
+	"github.com/ravistakumar/jackstay/runner"
 )
 
 // TestSecretsScrubbed: a value named in env.secret that a step prints to
@@ -111,4 +113,24 @@ func blobText(t *testing.T, s *Supervisor, r blob.Ref) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestStderrTailMasksAStraddlingSecret: the agent's stderr tail is cut
+// from the end of stderr.log; a secret the cut runs through is masked
+// whole, never left as its last bytes.
+func TestStderrTailMasksAStraddlingSecret(t *testing.T) {
+	const secret = "hunter2-very-secret"
+	sc, _ := scrub.New(map[string]string{"TOKEN": secret}, []string{"TOKEN"})
+	dir := t.TempDir()
+	for cut := 1; cut < len(secret); cut++ {
+		// The tail starts cut bytes into the secret.
+		body := strings.Repeat("a", 100) + secret + strings.Repeat("b", runner.MaxExitStderr-(len(secret)-cut))
+		if err := os.WriteFile(filepath.Join(dir, shim.StderrFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := stderrTail(dir, sc)
+		if !strings.HasPrefix(got, "[env.secret TOKEN]") || strings.Contains(got, secret[cut:]+"b") {
+			t.Fatalf("cut %d: tail starts %q", cut, got[:min(40, len(got))])
+		}
+	}
 }

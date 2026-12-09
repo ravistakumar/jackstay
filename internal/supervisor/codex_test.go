@@ -200,13 +200,13 @@ func TestCodexResumeUnknownThread(t *testing.T) {
 func TestStderrTail(t *testing.T) {
 	dir := t.TempDir()
 	name := filepath.Join(dir, shim.StderrFile)
-	if got := stderrTail(dir); got != "" {
+	if got := stderrTail(dir, nil); got != "" {
 		t.Fatalf("no file: %q", got)
 	}
 	if err := os.WriteFile(name, []byte(strings.Repeat("a", runner.MaxExitStderr)+"the end\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := stderrTail(dir); len(got) != runner.MaxExitStderr || !strings.HasSuffix(got, "the end\n") {
+	if got := stderrTail(dir, nil); len(got) != runner.MaxExitStderr || !strings.HasSuffix(got, "the end\n") {
 		t.Fatalf("tail of %d bytes ending %q", len(got), got[len(got)-10:])
 	}
 	secret := filepath.Join(t.TempDir(), "secret")
@@ -219,7 +219,7 @@ func TestStderrTail(t *testing.T) {
 	if err := os.Symlink(secret, name); err != nil {
 		t.Fatal(err)
 	}
-	if got := stderrTail(dir); got != "" {
+	if got := stderrTail(dir, nil); got != "" {
 		t.Fatalf("read through a link: %q", got)
 	}
 }

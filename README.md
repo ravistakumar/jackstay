@@ -310,8 +310,17 @@ own sandbox is what keeps them out of the rest of your machine.
 
 ## How this was built
 
-With coding agents, and the commit history says so: the `Co-Authored-By`
-lines name Claude. What stands behind the code is the design and the checks:
+jackstay is Ravi Subedi's idea: work done by coding agents should survive a
+crash and leave a record anyone can check. The decisions that shaped it:
+
+- **The journal is the only source of truth.** It is both the state a run
+  resumes from and the audit log of what happened.
+- **Each step runs outside the daemon,** and its output goes to files, so it
+  keeps going when the daemon dies and the daemon catches up later.
+- **Fail closed.** If the journal cannot be written, the daemon stops instead
+  of carrying on without a record.
+
+How it is built and tested:
 
 - **Design first.** [docs/design.md](docs/design.md) is in the repository's
   first commit, before the journal, the daemon or the engine existed, and it

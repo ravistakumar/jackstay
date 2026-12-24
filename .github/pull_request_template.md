@@ -12,4 +12,4 @@
 - [ ] No new dependency: standard library only, and no `go.sum`.
 - [ ] If the journal format changed: `docs/journal-format.md` is updated and its version raised.
 - [ ] If behaviour changed: `docs/design.md` and `CHANGELOG.md` are updated.
-- [ ] If an AI agent wrote part of this: a person has read and run it, and the commit says so (for example with a `Co-Authored-By` trailer).
+- [ ] A person has read all of this change and run what can be run.

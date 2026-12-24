@@ -89,9 +89,8 @@ The body says why, when that is not obvious.
 ## Using AI agents
 
 You are welcome to use coding agents. You are responsible for what you
-submit: read it, run it, and be ready to explain it. Say so in the pull
-request, or with a `Co-Authored-By` trailer on the commits. Pull requests
-that are clearly unreviewed agent output may be closed.
+submit: read it, run it, and be ready to explain it. Pull requests that are
+clearly unreviewed agent output may be closed.
 
 ## License
 

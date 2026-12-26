@@ -230,8 +230,8 @@ review when you have it.** Its builder is `claude`; its reviewer is
 fresh session) when it is not. Which one a run chose is in its first
 record (`runners`). `jackstay run` refuses the workflow when `claude` is
 not on your `PATH`. Read [Claude Code](#claude-code) and [Codex](#codex)
-before you run it: neither runner has yet been run against a live
-session, and every agent turn spends money on your account with that
+before you run it: each runner has run live only in a short smoke
+test, and every agent turn spends money on your account with that
 agent. The workflow's `budget_usd` is not enforced for a stage Codex runs
 (see [Codex](#codex)).
 

@@ -22,6 +22,9 @@ versioned on its own ([docs/journal-format.md](docs/journal-format.md)).
 
 ### Changed
 
+- The README is shorter: one sentence, the demo film with a sharper copy
+  (`docs/demo.mp4`), the install and a first run. The details moved to
+  pages in `docs/`.
 - Journal format, version 1, additive: `attempt.requested` `spec.secret`,
   `attempt.exited` `stderr` and `scrubbed`. `attempt.exited` `offset` is
   the size of the output as written, which differs from the stored
@@ -121,7 +124,7 @@ library, for macOS and Linux.
 - An agent that completes its stage (`done`) and then exits non-zero, or
   is lost to a reboot, fails the stage rather than having it committed.
 - The macOS binaries are not signed or notarized; see the install notes in
-  [README.md](README.md#install).
+  [docs/install.md](docs/install.md).
 - Not supported yet: Windows; `workspace.root: sibling` and
   `workspace.setup` (refused); signed checkpoints and approvals, enforced
   budgets beyond Claude's own, and evidence export (planned).
